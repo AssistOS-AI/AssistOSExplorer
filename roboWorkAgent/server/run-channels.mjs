@@ -6,7 +6,7 @@ import { fail } from './robot-paths.mjs';
 
 const defaults = { 'ploinky-runtime': 'ploinky-runtime', 'human-input': 'roboflow-human-input', 'task-failure': 'roboteam-task-failure' };
 const routes = {
-    'ploinky-runtime': new Set(['/agent-call', '/ensure-agent', '/task-status', '/task-started', '/live-session']),
+    'ploinky-runtime': new Set(['/agent-call', '/ensure-agent', '/task-status', '/task-started', '/live-session', '/update-agent']),
     'human-input': new Set(['/require-human-input']),
     'task-failure': new Set(['/report-task-blocked']),
 };

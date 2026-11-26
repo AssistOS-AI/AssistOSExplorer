@@ -1,13 +1,18 @@
 import { loadAgentClient } from '../../../../server/run-client.mjs';
+import { applyAgentUpdate } from '../../../../server/agent-updates.mjs';
 import { createSanitizer } from '../skillRuntimePolicy.mjs';
 import { runWithSkillRuntimeOrigin } from '../skills/skillTaskOrigin.mjs';
 
 const name = value => typeof value === 'string' && value.length > 0;
 const refused = () => Object.assign(new Error('Task callback is not permitted'), { statusCode: 403 });
+const updateTarget = value => typeof value === 'string' && /^[^/:\\\s\u0000-\u001f\u007f]+$/u.test(value)
+    && Buffer.byteLength(value) <= 255 && value !== '.' && value !== '..';
+const callbackId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 
 // Only noncredential context crosses into a robot. The controller relays any
 // agent call a skill makes using its own verified MCP identity; the router authorizes it.
-export async function createPloinkyTaskContext({ context, robotId = null, env = process.env, onTask, createClient = null }) {
+export async function createPloinkyTaskContext({ context, robotId = null, env = process.env, onTask, createClient = null,
+    claimAgentUpdate, updateOwnerPrincipal = context.ownerPrincipal, updateAgent = target => applyAgentUpdate(target, { env }) }) {
     const sanitize = createSanitizer(context, env);
     const clients = new Map();
     const clientFor = async agent => {
@@ -18,8 +23,16 @@ export async function createPloinkyTaskContext({ context, robotId = null, env = 
     return {
         context: sanitize({ version: 3, workingDir: context.workingDir,
             resources: context.resources || [], paths: context.paths || [], origin: context.origin || {} }),
-        async dispatch({ path, body }) {
+        async dispatch({ id, path, body }) {
             if (!body || typeof body !== 'object' || Array.isArray(body)) throw refused();
+            if (path === '/update-agent') {
+                if (!robotId || typeof updateOwnerPrincipal !== 'string' || !/^user:\S/u.test(updateOwnerPrincipal)
+                    || !claimAgentUpdate || typeof id !== 'string' || !callbackId.test(id)
+                    || !updateTarget(body.repo) || !updateTarget(body.agent)) throw refused();
+                if (!await claimAgentUpdate(id)) return { ok: false, error: 'update_already_dispatched' };
+                try { return sanitize(await updateAgent({ repo: body.repo, agent: body.agent })); }
+                catch { return { ok: false, error: 'agent_update_result_unavailable' }; }
+            }
             if (path === '/agent-call') {
                 if (!name(body.agent) || !name(body.tool)) throw refused();
                 const given = body.payload ?? {};

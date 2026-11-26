@@ -18,6 +18,7 @@ import { webchatTurnLogUrl } from '../webchat/webchatTurnLog.mjs';
 import { codingAgentLabel } from '../webchat/webchatProgressState.mjs';
 import { createLiveTurn } from '../liveSessions/liveTurn.mjs';
 import { captureRunProducer } from './runProducer.mjs';
+import { claimAgentUpdateCallback } from '../../../../server/agent-updates.mjs';
 
 const BACKENDS = ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy'];
 const EVENT_PREFIX = '@@ALA_EVENT@@';
@@ -227,11 +228,13 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             if (selectedSkillName && !selected) throw new Error(`Skill "${selectedSkillName}" is missing or disabled.`);
             controller.signal.throwIfAborted();
             const savedRun = attach || config.session.remoteRun;
+            let callbackOwner = context.ownerPrincipal;
             if (savedRun) {
                 const runs = await roboWork.call('run_list', { robotId: config.robotId });
                 const trusted = runs.find(run => run.runId === savedRun.runId && run.robotId === config.robotId
                     && run.tag?.sessionId === sessionId && run.tag?.turnId === savedRun.turnId);
                 if (!trusted) throw new Error('The saved run is not owned by this conversation.');
+                callbackOwner = trusted.tag.ownerPrincipal ?? null;
                 turnId = savedRun.turnId;
                 turn = { turnId, userMessageId: savedRun.userMessageId, assistantMessageId: savedRun.assistantMessageId, session: config.session };
             } else turn = await sessionStore.beginTurn({ sessionId, turnId, text: sanitize(context.rawText || prompt),
@@ -245,6 +248,7 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
                     ? webchatTurnLogUrl(webchatLogsBase, sessionId, turn.assistantMessageId) : '',
                 abort: () => controller.abort(interrupted()) });
             await emit({ type: 'turn-started', ...turn, turnId });
+            const remoteRun = savedRun || { runId: randomUUID(), turnId, userMessageId: turn.userMessageId, assistantMessageId: turn.assistantMessageId };
             const captured = { ...context, workingDir: cwd, sessionId, turnId,
                 assistantMessageId: turn.assistantMessageId, signal: controller.signal,
                 resources: structuredClone(context.resources || context.webchatResources || []),
@@ -253,7 +257,8 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             // A turn that runs in another agent's container keeps its callback sockets under /data, which that
             // container sees through the workspace.
             scriptContext = await createPloinkyTaskContext({ context: captured, robotId: config.robotId,
-                env, onTask: (task) => backgroundTasks?.observeScriptTask(task, captured) });
+                env, onTask: (task) => backgroundTasks?.observeScriptTask(task, captured), updateOwnerPrincipal: callbackOwner,
+                claimAgentUpdate: id => claimAgentUpdateCallback(sessionStore, sessionId, remoteRun.runId, id) });
             let nativePrompt = buildNativePrompt({ prompt, resume: config.resume,
                 selectedSkillName: selected?.name, systemPrompt: execution.systemPrompt });
             controller.signal.throwIfAborted();
@@ -294,8 +299,9 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             }
             await emit({ type: 'progress', reason: 'Starting ALA' });
             const producer = savedRun ? null : await captureRunProducer();
-            const remoteRun = savedRun || { runId: randomUUID(), turnId, userMessageId: turn.userMessageId, assistantMessageId: turn.assistantMessageId };
-            await sessionStore.updateSession(sessionId, session => { session.remoteRun = remoteRun; });
+            await sessionStore.updateSession(sessionId, session => {
+                if (session.remoteRun?.runId !== remoteRun.runId) session.remoteRun = remoteRun;
+            });
             await emit({ type: 'run-started', runId: remoteRun.runId });
             const runTag = { kind: env.ROBOTEAM_TASK_TAG ? 'task' : 'copilot', sessionId, turnId,
                 userMessageId: turn.userMessageId, assistantMessageId: turn.assistantMessageId,

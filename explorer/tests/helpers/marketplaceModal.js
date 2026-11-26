@@ -15,7 +15,7 @@ export async function loadMarketplaceModal() {
     const activationUrl = pathToFileURL(path.resolve(path.dirname(sourcePath), '../../../../services/infrastructure/marketplaceActivation.mjs')).href;
     const dependencies = `
         import { fetchMarketplaceSnapshot, isRetryableMarketplaceStatusError } from '${statusUrl}';
-        import { activateMarketplaceAgent } from '${activationUrl}';
+        import { activateMarketplaceAgent, observeMarketplaceAgentUpdate } from '${activationUrl}';
         import { getVisibleMarketplaceCatalog, marketplaceAgentRepositoryName } from '${visibilityUrl}';
         const callExplorerTool = async () => ({});
         const parseToolResult = (value) => value;

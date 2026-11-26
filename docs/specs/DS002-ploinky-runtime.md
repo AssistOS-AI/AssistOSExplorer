@@ -143,6 +143,10 @@ Explicit local development verification uses `SMOKE_SOURCE_VERIFICATION=local-sn
 
 Hardware refusal propagates only across blocking dependency edges and consumers explicitly waiting on a no-wait result. A refused optional no-wait child retains an inactive route and visible reason without blocking [Explorer](wiki.html#definition-explorer). A genuinely required refused dependency blocks its transitive consumers; those consumers are never ready. Hardware policy and administration follow DS008.
 
+### Live agent updates
+
+With `PLOINKY_AGENT_LIVE_UPDATES=enabled`, the Router exposes `/api/marketplace/agent-updates`. Browser preview and apply require the authenticated session and its usual Marketplace CSRF proof. Apply is available to every signed-in user without administrator approval. The same apply route admits an agent bearer with the Router-verified `agentUpdateRequests` capability. The Router owns update admission, the workspace reservation and the restart outcome. [DS014](specsLoader.html?spec=DS014-live-agent-updates.md) specifies the Explorer interaction.
+
 ### Marketplace activation recovery
 
 A Marketplace activation timeout or abnormal worker exit does not prove that child processes or installer runtimes stopped. [Ploinky](wiki.html#definition-ploinky) retains mutation ownership and reports recovery required; subsequent conflicting mutations must fail rather than reclaim that lease from age or worker death alone. From the selected workspace on the physical host, the operator stops the exact owned Box with `ploinky stop`, verifies it is stopped, then runs `ploinky start explorer`. The inner stop may report an error even after the outer Box stops, so verify the actual state before continuing. The next start retires the retained lease only after the runtime proves the previous Box stopped or absent. A timed-out worker must not be described as having automatically terminated every descendant.

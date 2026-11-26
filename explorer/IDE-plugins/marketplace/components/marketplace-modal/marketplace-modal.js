@@ -17,7 +17,8 @@ import {
   fetchMarketplaceProof
 } from '/explorer/services/infrastructure/authApi.js';
 import {
-  activateMarketplaceAgent
+  activateMarketplaceAgent,
+  observeMarketplaceAgentUpdate
 } from '/explorer/services/infrastructure/marketplaceActivation.mjs';
 import {
   isRetryableMarketplaceStatusError
@@ -37,6 +38,21 @@ const MARKETPLACE_AGENT_STATUS_LABELS = Object.freeze({
   unknown: 'Unknown'
 });
 const MARKETPLACE_AGENT_STATUS_REFRESH_MS = 3000;
+const AGENT_UPDATE_RESOURCE = 'agent-updates';
+const AGENT_UPDATE_RESERVED = 'Another update is in progress.';
+const AGENT_UPDATE_RESERVED_CODES = new Set(['operation_reserved', 'PLOINKY_WORKSPACE_MUTATION_RESERVED', 'PLOINKY_HOST_MUTATION_ACTIVE']);
+const AGENT_UPDATE_OUTCOMES = Object.freeze({
+    0: 'Update applied.',
+    3: 'Update rolled back.',
+    4: 'Recovery required.',
+    5: 'Code activated, but the Router could not verify the running code.',
+});
+const AGENT_UPDATE_RESTART_SCOPES = Object.freeze({
+    none: 'No restart',
+    targeted: 'Targeted agents',
+    repo: 'Agents in this repository',
+    whole: 'Whole workspace',
+});
 
 export class MarketplaceModal {
   constructor(element, invalidate) {
@@ -57,7 +73,9 @@ export class MarketplaceModal {
       agentSettingsDataLoaded: false,
       agentSettingsBusyKey: '',
       agentMutationBusyRef: '',
-      agentMutationVerb: ''
+      agentMutationVerb: '',
+      agentUpdatesByRef: new Map(),
+      agentUpdate: null,
     };
     this.invalidate();
   }
@@ -110,6 +128,7 @@ export class MarketplaceModal {
     this.invalidateAgentStatusRefresh();
     this.marketplaceLoadController?.abort();
     this.agentActivationController?.abort();
+    this.agentUpdateObservation?.abort();
     if (this.statusClearTimer) {
       clearTimeout(this.statusClearTimer);
       this.statusClearTimer = null;
@@ -190,7 +209,10 @@ export class MarketplaceModal {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data?.ok === false) {
-      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status });
+      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {
+        status: response.status,
+        code: data?.error,
+      });
     }
     return data.marketplace || data;
   }
@@ -217,7 +239,8 @@ export class MarketplaceModal {
         if (this.agentActivationController === controller) this.agentActivationController = null;
       }
     }
-    const resource = ['enable_agent', 'disable_agent'].includes(actionBody.action) ? 'agents' : 'repos';
+    const isAgentUpdate = actionBody.action === 'update_agent';
+    const resource = isAgentUpdate ? AGENT_UPDATE_RESOURCE : actionBody.action === 'disable_agent' ? 'agents' : 'repos';
     const fetchOptions = {
       credentials: 'include',
       headers: { Accept: 'application/json' },
@@ -227,7 +250,7 @@ export class MarketplaceModal {
     fetchOptions.body = JSON.stringify(actionBody);
 
     const sendRequest = async () => {
-      const proof = await fetchMarketplaceProof();
+      const proof = await fetchMarketplaceProof({browserOnly: isAgentUpdate});
       delete fetchOptions.headers['x-ploinky-csrf-token'];
       delete fetchOptions.headers['x-ploinky-browser-csrf-token'];
       fetchOptions.headers[proof.header] = proof.csrfToken;
@@ -240,8 +263,16 @@ export class MarketplaceModal {
     if (response.status === 403 && ['csrf_invalid', 'browser_csrf_invalid'].includes(data?.error)) {
       ({ response, data } = await sendRequest());
     }
+    // The Router can return a structured apply outcome on a non-success HTTP status.
+    if (isAgentUpdate && [3, 4, 5].includes(data?.exit)
+      && data.error !== 'agent_updates_disabled' && !AGENT_UPDATE_RESERVED_CODES.has(data.error) && ![401, 403].includes(response.status)) {
+      return data;
+    }
     if (!response.ok || data?.ok === false) {
-      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {status: response.status});
+      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {
+        status: response.status,
+        code: data?.error,
+      });
     }
     return options.raw === true ? data : data.marketplace;
   }
@@ -251,11 +282,14 @@ export class MarketplaceModal {
     this.marketplaceLoadController = controller;
     this.setBusy(true);
     try {
-      const marketplace = await this.requestMarketplace(null, {signal: controller.signal});
+      const [marketplace, updateStatus] = await Promise.all([
+        this.requestMarketplace(null, {signal: controller.signal}),
+        this.loadAgentUpdates(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])),
+      ]);
       if (this.unloaded || controller.signal.aborted) return;
       this.state.marketplace = marketplace;
       if (this.canManageMarketplace()) await this.loadAgentSettingsData();
-      if (!this.unloaded) this.setStatus('');
+      if (!this.unloaded) this.setStatus(updateStatus);
     } catch (error) {
       if (!this.unloaded) this.setStatus(error?.message || 'Failed to load marketplace.', 'error');
     } finally {
@@ -264,6 +298,175 @@ export class MarketplaceModal {
       if (!this.unloaded) this.renderState();
     }
   }
+
+    async loadAgentUpdates(signal) {
+        try {
+            const listing = await this.fetchMarketplaceHalf(AGENT_UPDATE_RESOURCE, {signal});
+            if (signal?.aborted || this.unloaded) return '';
+            this.state.agentUpdatesByRef = new Map();
+            if (listing?.enabled === true && Array.isArray(listing.agents)) {
+                for (const entry of listing.agents) {
+                    if (entry?.updatable === true && typeof entry.repo === 'string' && typeof entry.agent === 'string') {
+                        this.state.agentUpdatesByRef.set(`${entry.repo}/${entry.agent}`, entry);
+                    }
+                }
+            }
+        } catch (error) {
+            if (signal?.aborted || this.unloaded) return '';
+            this.state.agentUpdatesByRef = new Map();
+            if (error.status === 409 && error.code === 'agent_updates_disabled') this.state.agentUpdate = null;
+            if (error.status === 409 && AGENT_UPDATE_RESERVED_CODES.has(error.code)) return AGENT_UPDATE_RESERVED;
+        }
+        return '';
+    }
+
+    async updateAgent(ref, preview) {
+        if (this.state.busy || this.state.agentMutationBusyRef) return;
+        const target = this.state.agentUpdatesByRef.get(ref);
+        if (!target || (!preview && (this.state.agentUpdate?.ref !== ref || !this.state.agentUpdate.preview))) return;
+
+        this.state.agentUpdate = {ref, message: preview ? 'Preparing update preview…' : 'Applying update…'};
+        this.setBusy(true);
+        this.syncAgentUpdateRows();
+        try {
+            let result = await this.requestMarketplace({
+                action: 'update_agent',
+                repo: target.repo,
+                agent: target.agent,
+                preview,
+            }, {raw: true});
+            if (this.unloaded) return;
+            if (!preview && result?.ok === true && result.outcome === 'running' && result.exit === null) {
+                this.state.agentUpdate = {ref, message: 'Update in progress. Waiting for the workspace to report the result…'};
+                this.syncAgentUpdateRows();
+                this.agentUpdateObservation = new AbortController();
+                result = await observeMarketplaceAgentUpdate(result.operationId, {signal: this.agentUpdateObservation.signal});
+                if (this.unloaded) return;
+            }
+
+            if (preview && result?.ok === true && result.exit === 0 && result.plan && result.plan.kind !== 'refused') {
+                this.state.agentUpdate = {ref, preview: result};
+            } else if (!preview && typeof result?.exit === 'number' && Object.hasOwn(AGENT_UPDATE_OUTCOMES, result.exit)
+                && (result.exit !== 0 || result.ok === true)) {
+                this.state.agentUpdate = {ref, result};
+                if (result.exit === 0) {
+                    this.syncAgentUpdateRows();
+                    const status = await this.loadAgentUpdates(AbortSignal.timeout(5000));
+                    if (status && !this.unloaded) this.setStatus(status);
+                }
+            } else if (!preview && result?.outcome === 'agent_update_worker_lost' && typeof result.recoveryId === 'string') {
+                this.state.agentUpdate = {ref, message: `The update result is unavailable. Recovery ID: ${result.recoveryId}`};
+            } else {
+                this.state.agentUpdate = {ref, message: preview ? 'The update preview is unavailable.' : 'The update result is unavailable.'};
+            }
+        } catch (error) {
+            if (this.unloaded) return;
+            if ((error.status === 409 && error.code === 'agent_updates_disabled') || error.status === 401) {
+                this.state.agentUpdatesByRef = new Map();
+                this.state.agentUpdate = null;
+            } else {
+                this.state.agentUpdate = {
+                    ref,
+                    message: error.status === 409 && AGENT_UPDATE_RESERVED_CODES.has(error.code)
+                        ? AGENT_UPDATE_RESERVED
+                        : preview ? 'The update preview is unavailable.' : 'The update result is unavailable.',
+                };
+            }
+        } finally {
+            this.agentUpdateObservation = null;
+            this.state.busy = false;
+            if (!this.unloaded) {
+                this.syncAgentUpdateRows();
+                this.syncInteractiveState();
+                this.scheduleAgentStatusRefresh();
+            }
+        }
+    }
+
+    makeAgentUpdateButton(ref, preview) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'marketplace-agent-update-button';
+        button.dataset.agentUpdateRef = ref;
+        button.dataset.agentUpdatePreview = String(preview);
+        button.disabled = this.state.busy || Boolean(this.state.agentMutationBusyRef);
+        button.textContent = preview ? 'Update' : 'Apply';
+        return button;
+    }
+
+    syncAgentUpdateRows() {
+        for (const row of this.agentsEl?.querySelectorAll('[data-marketplace-agent-ref]') || []) {
+            this.syncAgentUpdateRow(row, row.querySelector('.marketplace-agent-controls'));
+        }
+    }
+
+    syncAgentUpdateRow(row, controls) {
+        const ref = row.dataset.marketplaceAgentRef;
+        const button = controls?.querySelector('[data-agent-update-ref]');
+        if (this.state.agentUpdatesByRef?.has(ref)) {
+            if (!button) controls?.append(this.makeAgentUpdateButton(ref, true));
+        } else {
+            button?.remove();
+        }
+
+        row.querySelector('.marketplace-agent-update')?.remove();
+        if (this.state.agentUpdate?.ref === ref) row.append(this.renderAgentUpdate(this.state.agentUpdate));
+    }
+
+    renderAgentUpdate(update) {
+        const panel = document.createElement('section');
+        panel.className = 'marketplace-agent-update';
+        const feedback = document.createElement('div');
+        feedback.setAttribute('role', 'status');
+        panel.append(feedback);
+        const addText = text => {
+            const line = document.createElement('p');
+            line.textContent = text;
+            feedback.append(line);
+        };
+        if (update.message) {
+            addText(update.message);
+            return panel;
+        }
+
+        const payload = update.preview || update.result;
+        const scope = payload.restartScope ?? payload.plan?.kind;
+        const knownScope = typeof scope === 'string' && Object.hasOwn(AGENT_UPDATE_RESTART_SCOPES, scope);
+        if (update.result) addText(AGENT_UPDATE_OUTCOMES[payload.exit]);
+        if (update.preview || scope !== undefined) {
+            addText(`Restart scope: ${knownScope ? AGENT_UPDATE_RESTART_SCOPES[scope] : 'Unknown'}`);
+        }
+        if (update.preview) {
+            addText(knownScope
+                ? (scope === 'whole' ? 'Whole-workspace restart required.' : 'Whole-workspace restart not required.')
+                : 'Whole-workspace restart requirement unknown.');
+            const files = payload.plan.changedFiles ?? payload.plan.changedPaths;
+            const paths = Array.isArray(files)
+                ? files.map(file => typeof file === 'string' ? file : file?.path).filter(path => typeof path === 'string' && path)
+                : null;
+            addText(paths === null ? 'Changed files unavailable.' : paths.length ? 'Changed files' : 'No changed files.');
+            if (paths?.length) {
+                const list = document.createElement('ul');
+                for (const path of paths) {
+                    const item = document.createElement('li');
+                    item.textContent = path;
+                    list.append(item);
+                }
+                feedback.append(list);
+            }
+            panel.append(this.makeAgentUpdateButton(update.ref, false));
+        }
+        if (payload.exit === 4 && typeof payload.recoveryId === 'string' && payload.recoveryId) {
+            addText(`Recovery ID: ${payload.recoveryId}`);
+        }
+        if (update.result && payload.exit === 0 && ['staged', 'unsynced'].includes(payload.metadata)) {
+            addText('The code is live. Repository metadata still needs to be synchronized.');
+        }
+        for (const warning of Array.isArray(payload.warnings) ? payload.warnings : []) {
+            if (typeof warning === 'string' && warning) addText(warning);
+        }
+        return panel;
+    }
 
   invalidateAgentStatusRefresh() {
     this.agentStatusRevision = (this.agentStatusRevision || 0) + 1;
@@ -416,6 +619,14 @@ export class MarketplaceModal {
     const repoToggle = event.target?.closest?.('[data-repo-tree-toggle]');
     if (repoToggle) {
       this.toggleAgentRepo(repoToggle.dataset.repoName || '');
+      return;
+    }
+
+    const updateButton = event.target?.closest?.('[data-agent-update-ref]');
+    if (updateButton) {
+      if (!updateButton.disabled) {
+        await this.updateAgent(updateButton.dataset.agentUpdateRef, updateButton.dataset.agentUpdatePreview === 'true');
+      }
       return;
     }
 
@@ -647,6 +858,9 @@ export class MarketplaceModal {
     this.agentsEl?.querySelectorAll?.('[data-agent-ref]')?.forEach((button) => {
       button.disabled = busy || mutationBusy;
     });
+    this.agentsEl?.querySelectorAll?.('[data-agent-update-ref]')?.forEach((button) => {
+      button.disabled = busy || mutationBusy;
+    });
     this.agentsEl?.querySelectorAll?.('[data-agent-settings-key]')?.forEach((button) => {
       const isOperational = button.dataset.agentOperational === 'true';
       button.disabled = busy
@@ -849,6 +1063,8 @@ export class MarketplaceModal {
         this.agentStatusRefreshStopped = true;
         if (this.state.statusType !== 'error') this.setStatus(error?.message || 'Failed to refresh marketplace.', 'error');
         if ([401, 403].includes(Number(error?.status))) {
+          this.state.agentUpdatesByRef = new Map();
+          this.state.agentUpdate = null;
           this.state.marketplace = {
             ...this.state.marketplace,
             permissions: {...this.state.marketplace?.permissions, canManage: false},
@@ -1012,11 +1228,9 @@ export class MarketplaceModal {
           ? `${this.state.agentMutationVerb || (agent.active ? 'Disabling' : 'Enabling')}...`
           : (agent.active ? 'Disable' : 'Enable');
         controls.append(toggle);
-      } else {
-        // The mode selector has already been appended to controls.
       }
-
       row.append(controls);
+      this.syncAgentUpdateRow(row, controls);
       return row;
     };
 

@@ -9,6 +9,10 @@ RoboWork is a resident global Ploinky agent on the existing roboteam-agent runti
 
 ## Core Content
 
+### Live update callback
+
+The current run's capability-scoped `ploinky-runtime` socket accepts `/update-agent` and relays it to RoboTeam. RoboTeam determines eligibility from the run context, calls the Router with its own bearer, and returns the update result through the callback. RoboWork supplies the per-run transport and keeps Router credentials out of the robot's context. Applying the update requires no administrator approval.
+
 ### OpenCode installation migration
 
 OpenCode's listening endpoint is not proof that legacy history is ready. Startup waits for `/api/experimental/migration/v1` to report `completed` before checking session visibility or stopping the native server. An import error or a two-minute history-import deadline blocks activation.

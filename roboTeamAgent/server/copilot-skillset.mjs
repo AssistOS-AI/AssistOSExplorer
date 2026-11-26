@@ -5,7 +5,8 @@ import { skillError } from './skill-files.mjs';
 export const copilotSkillsRoot = path.resolve(fileURLToPath(new URL('../copilot/src/skills/', import.meta.url)));
 // Bundled skills RoboTeam mounts itself; they are never selectable in a skillset.
 export const WEBCHAT_WORKFLOW_SKILLS = Object.freeze(['list-workflows', 'launch-workflow']);
-const REQUIRED_ONLY_SKILLS = new Set(['report-task-blocked', 'workflow-creator', 'require-human-input', ...WEBCHAT_WORKFLOW_SKILLS]);
+export const AGENT_UPDATE_SKILL = 'update-agent';
+const REQUIRED_ONLY_SKILLS = new Set(['report-task-blocked', 'workflow-creator', 'require-human-input', AGENT_UPDATE_SKILL, ...WEBCHAT_WORKFLOW_SKILLS]);
 // The bundled skillset, selected as copilot/copilot.
 export const COPILOT_SKILLSETS = Object.freeze([Object.freeze({ name: 'copilot',
     description: 'Use in a workflow member robot for shell operations and research.',

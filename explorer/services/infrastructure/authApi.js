@@ -88,7 +88,8 @@ export async function fetchAdminControlProof({
 
 export async function fetchMarketplaceProof({
     fetchImplementation = globalThis.fetch,
-    expectedOrigin = globalThis.location?.origin
+    expectedOrigin = globalThis.location?.origin,
+    browserOnly = false,
 } = {}) {
     const response = await fetchImplementation('/auth/token', {
         cache: 'no-store',
@@ -99,7 +100,7 @@ export async function fetchMarketplaceProof({
     if (!response.ok || payload?.ok !== true) {
         throw new Error(payload?.message || payload?.error || `Authentication request failed (${response.status})`);
     }
-    const control = payload.adminControl !== undefined;
+    const control = !browserOnly && payload.adminControl !== undefined;
     const proof = control ? payload.adminControl : payload.browserMutation;
     const origin = String(expectedOrigin || '').trim();
     const csrfToken = String(proof?.csrfToken || '').trim();

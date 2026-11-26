@@ -113,7 +113,8 @@ marketplace-modal button {
 marketplace-modal #marketplaceAddRepo,
 marketplace-modal .marketplace-repo-toggle,
 marketplace-modal .marketplace-agent-toggle,
-marketplace-modal .marketplace-agent-settings{
+marketplace-modal .marketplace-agent-settings,
+marketplace-modal .marketplace-agent-update-button {
   border: 1px solid var(--border-strong, var(--border));
   background: var(--surface);
   color: var(--text);
@@ -152,7 +153,8 @@ marketplace-modal .marketplace-agent-toggle.active {
 marketplace-modal #marketplaceAddRepo:hover,
 marketplace-modal .marketplace-repo-toggle:hover,
 marketplace-modal .marketplace-agent-toggle:hover,
-marketplace-modal .marketplace-agent-settings:hover{
+marketplace-modal .marketplace-agent-settings:hover,
+marketplace-modal .marketplace-agent-update-button:hover:not(:disabled) {
   border-color: var(--accent, var(--border-strong));
   background: var(--bg);
 }
@@ -249,6 +251,34 @@ marketplace-modal .marketplace-row {
 
 marketplace-modal .marketplace-row + .marketplace-row {
   border-top: 1px solid var(--border);
+}
+
+marketplace-modal .marketplace-agent-row:has(.marketplace-agent-update) {
+  flex-wrap: wrap;
+}
+
+marketplace-modal .marketplace-agent-update {
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+marketplace-modal .marketplace-agent-update ul {
+  margin: 4px 0;
+  padding-inline-start: 22px;
+}
+
+marketplace-modal .marketplace-agent-update-button:disabled {
+  opacity: 1;
+  color: var(--text-soft);
+  background: var(--bg);
+  border-color: var(--border);
 }
 
 marketplace-modal .marketplace-repo-tree-node {
@@ -473,7 +503,8 @@ dialog.marketplace-agent-settings-dialog .modal-header {
   marketplace-modal .marketplace-agent-controls,
   marketplace-modal .marketplace-enable-mode,
   marketplace-modal .marketplace-agent-toggle,
-  marketplace-modal .marketplace-agent-settings {
+  marketplace-modal .marketplace-agent-settings,
+  marketplace-modal .marketplace-agent-update-button {
     width: 100%;
   }
 

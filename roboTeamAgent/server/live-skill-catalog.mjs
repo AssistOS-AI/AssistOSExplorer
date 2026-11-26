@@ -3,7 +3,8 @@ import { projectDirectories } from './project-storage.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { availableRepositories, availableSkillsets, copilotSkillsRoot, resolveSkillsetSelector, skillIsActive, WEBCHAT_WORKFLOW_SKILLS } from './copilot-skillset.mjs';
+import { availableRepositories, availableSkillsets, copilotSkillsRoot, resolveSkillsetSelector, skillIsActive, WEBCHAT_WORKFLOW_SKILLS, AGENT_UPDATE_SKILL } from './copilot-skillset.mjs';
+import { agentUpdatesEnabled } from './agent-updates.mjs';
 import { inspectSkill } from './workspace-skill-source.mjs';
 import { atomicJson, inside, hashValue, readRegularFile, readSkillTree, treeFingerprint, writeSkillTree, catalogDigest, skillError } from './skill-files.mjs';
 
@@ -34,11 +35,14 @@ function suppression(policy, entry) {
 }
 
 export class LiveSkillCatalog {
-    constructor(service) { this.service = service; }
+    constructor(service, { checkAgentUpdates = agentUpdatesEnabled } = {}) {
+        this.service = service;
+        this.checkAgentUpdates = checkAgentUpdates;
+    }
     root(robotId) { return path.join(this.service.robotStore.robotPath(robotId), 'runtime', 'skill-catalogs'); }
 
     // workflowSkills adds list-workflows and launch-workflow, which only WebChat conversations receive.
-    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false } = {}) {
+    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false, includeAgentUpdateSkill = true } = {}) {
         const workspace = await fs.realpath(this.service.workspaceRoot);
         const scope = await fs.realpath(policy.scopeRoot);
         if (scope !== path.resolve(policy.scopeRoot) || !inside(workspace, scope)) throw skillError('saved skill scope is outside the workspace');
@@ -147,6 +151,7 @@ export class LiveSkillCatalog {
         }
         entries.push(required);
         for (const name of [workflowExecution && 'report-task-blocked', policy.workflowCreator && 'workflow-creator', policy.allowsHumanInput && 'require-human-input',
+            includeAgentUpdateSkill && await this.checkAgentUpdates() && AGENT_UPDATE_SKILL,
             ...(workflowSkills ? WEBCHAT_WORKFLOW_SKILLS : [])].filter(Boolean)) {
             const root = await fs.realpath(copilotSkillsRoot);
             const sourcePath = await fs.realpath(path.join(root, name));
@@ -155,11 +160,10 @@ export class LiveSkillCatalog {
             for (const entry of entries) if (entry.name === name) {
                 entry.enabled = false; entry.readOnly = true; entry.state = 'shadowed';
             }
-            // The WebChat workflow skills install like the bundled copilot skills they were.
-            entries.push({ ...inspected, identity: `required/${name}`, source: 'RoboFlow', sourceId: 'required',
+            entries.push({ ...inspected, identity: `required/${name}`, source: name === AGENT_UPDATE_SKILL ? 'RoboTeam' : 'RoboFlow', sourceId: 'required',
                 sourcePath, owner: root, type: 'anthropic', required: true, readOnly: true,
                 ...(name === 'report-task-blocked' ? { executionOnly: true } : {}),
-                ...(name === 'report-task-blocked' || WEBCHAT_WORKFLOW_SKILLS.includes(name) ? { builtin: true } : {}),
+                ...(name === 'report-task-blocked' || name === AGENT_UPDATE_SKILL || WEBCHAT_WORKFLOW_SKILLS.includes(name) ? { builtin: true } : {}),
                 enabled: true, explicit: true, state: 'selected' });
         }
         const groups = new Map();
@@ -211,7 +215,9 @@ export class LiveSkillCatalog {
                     const records = policy.pinnedCatalog.entries || (policy.pinnedCatalog.resolvedSkills?.length === 0 ? [] : await service.discover(directory));
                     return { ...policy.pinnedCatalog, policyId, policyVersion: policy.policyVersion, revision: policy.pinnedCatalog.revision || policy.pinnedCatalog.digest, entries: policy.pinnedCatalog.entries || records.map((entry) => ({ identity: `pinned/${entry.name}`, name: entry.name, description: entry.description })), catalogPath: directory, release: () => fs.rm(leaseFile, { force: true }) };
                 }
-                const inventory = await this.resolve(robot, policy, cwd);
+                // The update skill depends on the live workspace switch, so it cannot be pinned.
+                const options = { includeAgentUpdateSkill: false };
+                const inventory = await this.resolve(robot, policy, cwd, options);
                 stage = path.join(parent, reservation.stage);
                 await fs.mkdir(stage, { mode: 0o700 });
                 const captured = [];
@@ -223,7 +229,7 @@ export class LiveSkillCatalog {
                     if (staged.fingerprint !== treeFingerprint(tree) || staged.name !== entry.name || staged.description !== entry.description) throw skillError('skill changed during capture');
                     captured.push({ identity: entry.identity, name: entry.name, description: entry.description, fingerprint: treeFingerprint(tree) });
                 }
-                const after = await this.resolve(await service.robotStore.get(robot.id), policy, cwd);
+                const after = await this.resolve(await service.robotStore.get(robot.id), policy, cwd, options);
                 const state = (value) => ({ entries: value.entries.map(({ identity, name, state, enabled, error }) => [identity, name, state, enabled, error]), diagnostics: value.diagnostics });
                 if (hashValue(state(inventory)) !== hashValue(state(after)) || hashValue(inventory.roots) !== hashValue(after.roots)
                     || captured.some((entry) => entry.fingerprint !== after.entries.find((item) => item.identity === entry.identity)?.fingerprint)) {
