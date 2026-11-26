@@ -13,7 +13,7 @@ export const AGENT_LISTING_ORIGIN = 'agent';
 export const ROBOFLOW_ENTITLEMENT_ERROR = 'Explorer access permission is required to use RoboFlow';
 export const ROBOTEAM_ENTITLEMENT_ERROR = 'Explorer access permission is required to use RoboTeam';
 
-function normalizedRoles(value) {
+export function normalizedRoles(value) {
     return Array.isArray(value)
         ? value.filter((role) => typeof role === 'string').map((role) => role.trim().toLowerCase())
         : [];

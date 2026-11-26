@@ -18,6 +18,7 @@ import {
 } from '/explorer/services/infrastructure/authApi.js';
 import {
   activateMarketplaceAgent,
+  isFailedMarketplaceAgentUpdate,
   observeMarketplaceAgentUpdate
 } from '/explorer/services/infrastructure/marketplaceActivation.mjs';
 import {
@@ -40,6 +41,7 @@ const MARKETPLACE_AGENT_STATUS_LABELS = Object.freeze({
 const MARKETPLACE_AGENT_STATUS_REFRESH_MS = 3000;
 const AGENT_UPDATE_RESOURCE = 'agent-updates';
 const AGENT_UPDATE_RESERVED = 'Another update is in progress.';
+const AGENT_UPDATE_LISTING_UNAVAILABLE = 'Update status temporarily unavailable';
 const AGENT_UPDATE_RESERVED_CODES = new Set(['operation_reserved', 'PLOINKY_WORKSPACE_MUTATION_RESERVED', 'PLOINKY_HOST_MUTATION_ACTIVE']);
 const AGENT_UPDATE_OUTCOMES = Object.freeze({
     0: 'Update applied.',
@@ -267,7 +269,8 @@ export class MarketplaceModal {
       return data;
     }
     // The Router can return a structured apply outcome on a non-success HTTP status.
-    if (isAgentUpdate && [3, 4, 5].includes(data?.exit)
+    const applyFailure = actionBody.preview === false && isFailedMarketplaceAgentUpdate(data);
+    if (isAgentUpdate && (applyFailure || [3, 4, 5].includes(data?.exit))
       && data.error !== 'agent_updates_disabled' && !AGENT_UPDATE_RESERVED_CODES.has(data.error) && ![401, 403].includes(response.status)) {
       return data;
     }
@@ -275,7 +278,11 @@ export class MarketplaceModal {
       throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {
         status: response.status,
         code: data?.error,
+        recoveryId: isAgentUpdate ? data?.recoveryId : undefined,
       });
+    }
+    if (isAgentUpdate && options.raw === true && response.status === 202) {
+      return {...data, retryAfter: response.headers?.get('Retry-After')};
     }
     return options.raw === true ? data : data.marketplace;
   }
@@ -316,6 +323,7 @@ export class MarketplaceModal {
             }
         } catch (error) {
             if (signal?.aborted || this.unloaded) return '';
+            if (error.status === 429) return AGENT_UPDATE_LISTING_UNAVAILABLE;
             this.state.agentUpdatesByRef = new Map();
             if (error.status === 409 && error.code === 'agent_updates_disabled') this.state.agentUpdate = null;
             if (error.status === 409 && AGENT_UPDATE_RESERVED_CODES.has(error.code)) return AGENT_UPDATE_RESERVED;
@@ -340,29 +348,35 @@ export class MarketplaceModal {
             }, {raw: true});
             if (this.unloaded) return;
             if (!preview && result?.ok === true && result.outcome === 'running' && result.exit === null) {
-                this.state.agentUpdate = {ref, message: 'Update in progress. Waiting for the workspace to report the result…'};
+                this.state.agentUpdate = {ref, message: 'Update in progress. Waiting for the workspace to report the result…', recoveryId: result.recoveryId};
                 this.syncAgentUpdateRows();
                 this.agentUpdateObservation = new AbortController();
-                result = await observeMarketplaceAgentUpdate(result.operationId, {signal: this.agentUpdateObservation.signal});
+                result = await observeMarketplaceAgentUpdate(result.operationId, {
+                    signal: this.agentUpdateObservation.signal,
+                    retryAfter: result.retryAfter,
+                });
                 if (this.unloaded) return;
             }
 
+            const hasApplyOutcome = isFailedMarketplaceAgentUpdate(result)
+                || (typeof result?.exit === 'number' && Object.hasOwn(AGENT_UPDATE_OUTCOMES, result.exit)
+                    && (result.exit !== 0 || result.ok === true));
             if (preview && result?.plan?.kind === 'refused') {
-                this.state.agentUpdate = {ref, refusal: result.plan};
+                this.state.agentUpdate = {ref, refusal: result.plan, recoveryId: result.recoveryId};
             } else if (preview && result?.ok === true && result.exit === 0 && result.plan) {
                 this.state.agentUpdate = {ref, preview: result};
-            } else if (!preview && typeof result?.exit === 'number' && Object.hasOwn(AGENT_UPDATE_OUTCOMES, result.exit)
-                && (result.exit !== 0 || result.ok === true)) {
+            } else if (!preview && hasApplyOutcome) {
                 this.state.agentUpdate = {ref, result};
                 if (result.exit === 0) {
                     this.syncAgentUpdateRows();
                     const status = await this.loadAgentUpdates(AbortSignal.timeout(5000));
-                    if (status && !this.unloaded) this.setStatus(status);
+                    if (!this.unloaded && (status || this.state.status === AGENT_UPDATE_LISTING_UNAVAILABLE)) this.setStatus(status);
                 }
-            } else if (!preview && result?.outcome === 'agent_update_worker_lost' && typeof result.recoveryId === 'string') {
-                this.state.agentUpdate = {ref, message: `The update result is unavailable. Recovery ID: ${result.recoveryId}`};
             } else {
-                this.state.agentUpdate = {ref, message: preview ? 'The update preview is unavailable.' : 'The update result is unavailable.'};
+                this.state.agentUpdate = {
+                    ref, message: preview ? 'The update preview is unavailable.' : 'The update result is unavailable.',
+                    recoveryId: result?.recoveryId,
+                };
             }
         } catch (error) {
             if (this.unloaded) return;
@@ -375,6 +389,7 @@ export class MarketplaceModal {
                     message: error.status === 409 && AGENT_UPDATE_RESERVED_CODES.has(error.code)
                         ? AGENT_UPDATE_RESERVED
                         : preview ? 'The update preview is unavailable.' : 'The update result is unavailable.',
+                    recoveryId: error.recoveryId,
                 };
             }
         } finally {
@@ -429,24 +444,35 @@ export class MarketplaceModal {
             line.textContent = text;
             feedback.append(line);
         };
+        const addRecoveryId = recoveryId => {
+            if (typeof recoveryId === 'string' && recoveryId) addText(`Recovery ID: ${recoveryId}`);
+        };
+        const addRefusalReasons = plan => {
+            const reasons = Array.isArray(plan?.reasons) ? plan.reasons : [];
+            for (const reason of reasons) {
+                if (typeof reason?.code === 'string' && reason.code) addText(reason.code);
+            }
+        };
         if (update.message) {
             addText(update.message);
+            addRecoveryId(update.recoveryId);
             return panel;
         }
         if (update.refusal) {
             addText('Update not possible');
-            const reasons = Array.isArray(update.refusal.reasons) ? update.refusal.reasons : [];
-            for (const reason of reasons) {
-                if (typeof reason?.code === 'string' && reason.code) addText(reason.code);
-            }
+            addRefusalReasons(update.refusal);
+            addRecoveryId(update.recoveryId);
             return panel;
         }
 
         const payload = update.preview || update.result;
         const scope = payload.restartScope ?? payload.plan?.kind;
         const knownScope = typeof scope === 'string' && Object.hasOwn(AGENT_UPDATE_RESTART_SCOPES, scope);
-        if (update.result) addText(AGENT_UPDATE_OUTCOMES[payload.exit]);
-        if (update.preview || scope !== undefined) {
+        if (update.result) {
+            addText(payload.exit === 1 ? `Update failed: ${payload.outcome}` : AGENT_UPDATE_OUTCOMES[payload.exit]);
+            if (payload.exit === 1 && payload.plan?.kind === 'refused') addRefusalReasons(payload.plan);
+        }
+        if (update.preview || (scope !== undefined && scope !== 'refused')) {
             addText(`Restart scope: ${knownScope ? AGENT_UPDATE_RESTART_SCOPES[scope] : 'Unknown'}`);
         }
         if (update.preview) {
@@ -475,9 +501,7 @@ export class MarketplaceModal {
             if (truncated) addText('and more');
             panel.append(this.makeAgentUpdateButton(update.ref, false));
         }
-        if (payload.exit === 4 && typeof payload.recoveryId === 'string' && payload.recoveryId) {
-            addText(`Recovery ID: ${payload.recoveryId}`);
-        }
+        addRecoveryId(payload.recoveryId);
         if (update.result && payload.exit === 0 && ['staged', 'unsynced'].includes(payload.metadata)) {
             addText('The code is live. Repository metadata still needs to be synchronized.');
         }

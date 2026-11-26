@@ -13,7 +13,7 @@ import { executeRuntimeCommand } from '../cli/cliRuntimeCommands.mjs';
 import { handleWebchatControlChunk, isWebchatEscapeControlChunk } from './webchatControl.mjs';
 import { createSanitizer } from '../skillRuntimePolicy.mjs';
 import { errorFields, logDiagnostic } from '../storage/copilotDiagnostics.mjs';
-import { verifiedDirectUser } from '../../../../server/listing-access.mjs';
+import { normalizedRoles, verifiedDirectUser } from '../../../../server/listing-access.mjs';
 
 function target(context) {
     return {
@@ -240,7 +240,8 @@ export function createWebchatDispatcher(runtime, { write = (value) => process.st
             if (runtime.ownerVerifier && message.invocationToken && message.signedArgs) {
                 try {
                     const verified = runtime.ownerVerifier(message.invocationToken, message.signedArgs);
-                    if (verified?.ok && verifiedDirectUser(verified.payload)) context.ownerPrincipal = verified.payload.actor.id;
+                    if (verified?.ok && verifiedDirectUser(verified.payload)
+                        && !normalizedRoles(verified.payload.actor.roles).includes('guest')) context.ownerPrincipal = verified.payload.actor.id;
                 } catch { /* Unverified callers remain system-owned. */ }
             }
             if (liveOwner) context.liveOwner = liveOwner;

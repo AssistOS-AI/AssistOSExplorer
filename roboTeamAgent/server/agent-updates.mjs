@@ -1,10 +1,17 @@
-import http from 'node:http';
+import http, { validateHeaderValue } from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ROUTE = '/api/marketplace/agent-updates';
+const OWNER_HEADER = 'x-ploinky-on-behalf-of';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+
+export function validAgentUpdateOwner(principal) {
+    if (typeof principal !== 'string' || !/^user:\S+$/u.test(principal) || Buffer.byteLength(principal) > 1024) return false;
+    try { validateHeaderValue(OWNER_HEADER, principal); return true; }
+    catch { return false; }
+}
 
 export async function agentUpdatesEnabled(env = process.env) {
     try {
@@ -30,13 +37,14 @@ export async function claimAgentUpdateCallback(sessionStore, sessionId, runId, c
 
 // Sign the exact request bytes with the controller's DS015 identity. The Router
 // serves the workspace switch and operation admission at this endpoint.
-export async function applyAgentUpdate({ repo, agent }, { env = process.env } = {}) {
+export async function applyAgentUpdate({ repo, agent }, { env = process.env, ownerPrincipal } = {}) {
+    if (!validAgentUpdateOwner(ownerPrincipal)) throw new Error('Agent update owner is invalid');
     const body = Buffer.from(JSON.stringify({ action: 'update_agent', repo, agent, preview: false }));
-    const { result } = await requestRouter({ method: 'POST', tool: 'agent-updates.update', body, timeout: 450000 }, env);
+    const { result } = await requestRouter({ method: 'POST', tool: 'agent-updates.update', body, timeout: 450000, ownerPrincipal }, env);
     return result;
 }
 
-async function requestRouter({ method, tool, body = Buffer.alloc(0), timeout }, env) {
+async function requestRouter({ method, tool, body = Buffer.alloc(0), timeout, ownerPrincipal }, env) {
     const runtimeRoot = env.PLOINKY_AGENT_LIB_DIR || '/Agent';
     const [descriptors, assertions] = await Promise.all([
         import(pathToFileURL(path.resolve(runtimeRoot, 'client/generatedRouterDescriptor.mjs')).href),
@@ -51,6 +59,7 @@ async function requestRouter({ method, tool, body = Buffer.alloc(0), timeout }, 
         const req = request(url, { method, signal: AbortSignal.timeout(timeout), headers: {
             host: descriptor.requestAuthority, authorization: `Bearer ${bearer}`, accept: 'application/json',
             ...(body.length ? { 'content-type': 'application/json', 'content-length': body.length } : {}),
+            ...(ownerPrincipal ? { [OWNER_HEADER]: ownerPrincipal } : {}),
         } }, async response => {
             try {
                 const chunks = [];

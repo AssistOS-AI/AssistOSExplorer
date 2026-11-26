@@ -32,6 +32,7 @@ class Element {
     setAttribute(name, value) { this[name] = value; }
     removeAttribute(name) { delete this[name]; }
     toggleAttribute(name, value) { this[name] = value; }
+    removeEventListener() {}
     querySelectorAll(selector) {
         return this.children.flatMap(elements).filter(element => {
             if (selector.startsWith('.')) return element.className.split(' ').includes(selector.slice(1));
@@ -383,11 +384,11 @@ const updateResource = '/api/marketplace/agent-updates';
 const updateEntry = {repo: 'AchillesIDE', agent: 'worker', updatable: true, drift: null};
 const enabledListing = () => Response.json({ok: true, enabled: true, agents: [updateEntry]});
 
-function updateResponse(exit, outcome, {plan = null, ...details} = {}, status = 200) {
+function updateResponse(exit, outcome, {plan = null, ...details} = {}, status = 200, headers) {
     return Response.json({
         ok: exit === 0 || outcome === 'running', exit, outcome, plan, restartScope: plan?.kind ?? null,
         metadata: null, codeActivated: false, warnings: [], ...details,
-    }, {status});
+    }, {status, headers});
 }
 
 async function createUpdateModal(t, {listing, preview, result, operation, canManage = false}) {
@@ -412,7 +413,7 @@ async function createUpdateModal(t, {listing, preview, result, operation, canMan
         calls.push({url, method: options.method || 'GET', credentials: options.credentials, headers: {...options.headers}, body});
         if (url === '/api/marketplace/repos') return Response.json({repositories: catalog.repositories});
         if (url === '/api/marketplace/agents') return Response.json({agents: catalog.agents, permissions: catalog.permissions});
-        if (url.startsWith(`${updateResource}?operation=`)) return operation(url, options);
+        if (url.startsWith(`${updateResource}?operation=`)) return operation(url, options, modal);
         assert.equal(url, updateResource);
         if (!body) return listing?.() || enabledListing();
         return (body.preview ? preview : result)?.();
@@ -443,6 +444,27 @@ const targetedPlan = {...wholePlan, kind: 'targeted'};
 const fullPreview = () => updateResponse(0, 'preview', {
     plan: {...wholePlan, changedPaths: [{path: 'worker/main.js', status: 'M'}, {path: 'worker/<img>.js', status: 'A'}]},
 });
+const operationId = '0123456789abcdef0123456789abcdef';
+
+function runningUpdate(retryAfter) {
+    return updateResponse(null, 'running', {plan: wholePlan, operationId}, 202,
+        retryAfter ? {'Retry-After': retryAfter} : undefined);
+}
+
+async function beginObservedUpdate(t, options) {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 10, 26)});
+    const fixture = await createUpdateModal(t, {preview: fullPreview, result: () => runningUpdate(), ...options});
+    t.after(() => fixture.modal.afterUnload());
+    await clickUpdateButton(fixture.modal, 'Update');
+    const apply = clickUpdateButton(fixture.modal, 'Apply');
+    await new Promise(resolve => setImmediate(resolve));
+    return {...fixture, apply};
+}
+
+async function tickObserver(t, milliseconds) {
+    t.mock.timers.tick(milliseconds);
+    await new Promise(resolve => setImmediate(resolve));
+}
 
 test('Marketplace offers non-admins Update for updatable rows and previews before applying with CSRF', async t => {
     const {modal, calls} = await createUpdateModal(t, {
@@ -628,11 +650,9 @@ test('Marketplace live update preserves success when the next listing is reserve
 });
 
 test('Marketplace live update reads the whole-workspace result without replaying Apply', async t => {
-    const operationId = '0123456789abcdef0123456789abcdef';
-    const {modal, calls} = await createUpdateModal(t, {
-        preview: fullPreview,
-        result: () => updateResponse(null, 'running', {plan: wholePlan, operationId}, 202),
-        operation: (url, options) => {
+    const {modal, calls, apply} = await beginObservedUpdate(t, {
+        result: () => runningUpdate('10'),
+        operation: (url, options, modal) => {
             assert.equal(url, `${updateResource}?operation=${operationId}`);
             assert.equal(options.credentials, 'include');
             assert.ok(!options.method || options.method === 'GET');
@@ -640,8 +660,8 @@ test('Marketplace live update reads the whole-workspace result without replaying
             return updateResponse(4, 'recovery-required', {plan: wholePlan, recoveryId: 'whole-recovery'});
         },
     });
-    await clickUpdateButton(modal, 'Update');
-    await clickUpdateButton(modal, 'Apply');
+    await tickObserver(t, 10_000);
+    await apply;
     assert.match(updateRowText(modal), /Recovery required.*whole-recovery/s);
     assert.equal(calls.filter(call => call.body?.preview === false).length, 1);
     assert.equal(calls.filter(call => call.url.includes('?operation=')).length, 1);
@@ -664,18 +684,159 @@ test('Marketplace live update uses the browser mutation proof even for a local a
 });
 
 test('Marketplace live update stops observing a reported terminal worker failure', async t => {
-    const operationId = '0123456789abcdef0123456789abcdef';
     let reads = 0;
-    const {modal} = await createUpdateModal(t, {
-        preview: fullPreview,
-        result: () => updateResponse(null, 'running', {plan: wholePlan, operationId}, 202),
+    const {modal, apply} = await beginObservedUpdate(t, {
         operation: () => {
             assert.equal(++reads, 1);
             return updateResponse(1, 'agent_update_worker_failed', {error: 'agent_update_worker_failed'}, 503);
         },
     });
+    await tickObserver(t, 10_000);
+    await apply;
+    assert.match(updateRowText(modal), /Update failed: agent_update_worker_failed/);
+    assert.equal(reads, 1);
+});
+
+test('Marketplace budget reports a limited listing and keeps the apply result and Update action', async t => {
+    let lists = 0;
+    const {modal} = await createUpdateModal(t, {
+        listing: () => ++lists === 1 ? enabledListing() : updateResponse(1, 'agent_update_rate_exceeded', {}, 429),
+        preview: fullPreview,
+        result: () => updateResponse(0, 'succeeded', {plan: targetedPlan, codeActivated: true}),
+    });
     await clickUpdateButton(modal, 'Update');
     await clickUpdateButton(modal, 'Apply');
-    assert.match(updateRowText(modal), /The update result is unavailable/);
+    assert.match(modal.state.status, /Update status temporarily unavailable/);
+    assert.match(updateRowText(modal), /Update applied/);
+    assert.ok(updateButton(modal, 'Update'));
+});
+
+test('Marketplace budget treats observation 429 as pending and waits for Retry-After before trying again', async t => {
+    let reads = 0;
+    const {modal, calls, apply} = await beginObservedUpdate(t, {
+        operation: () => ++reads === 1
+            ? updateResponse(1, 'agent_update_rate_exceeded', {}, 429, {'Retry-After': '17'})
+            : updateResponse(0, 'succeeded', {plan: wholePlan, codeActivated: true}),
+    });
+    await tickObserver(t, 10_000);
+    assert.equal(reads, 1);
+    assert.match(updateRowText(modal), /Update in progress/);
+    await tickObserver(t, 16_999);
+    assert.equal(reads, 1);
+    await tickObserver(t, 1);
+    await apply;
+    assert.equal(reads, 2);
+    assert.match(updateRowText(modal), /Update applied/);
+    assert.equal(calls.filter(call => call.body?.preview === false).length, 1);
+});
+
+test('Marketplace budget respects Retry-After and the 10-second floor across a long-running 202', async t => {
+    const reads = [];
+    const {modal, apply} = await beginObservedUpdate(t, {
+        result: () => runningUpdate('13'),
+        operation: () => {
+            reads.push(Date.now());
+            if (reads.length === 1) return runningUpdate('1');
+            if (reads.length === 2) return runningUpdate(new Date(Date.now() + 18_000).toUTCString());
+            return updateResponse(0, 'succeeded', {plan: wholePlan, codeActivated: true});
+        },
+    });
+    const start = Date.now();
+    for (const [index, interval] of [13_000, 10_000, 18_000].entries()) {
+        await tickObserver(t, interval - 1);
+        assert.equal(reads.length, index);
+        await tickObserver(t, 1);
+        assert.equal(reads.length, index + 1);
+    }
+    await apply;
+    assert.deepEqual(reads, [13_000, 23_000, 41_000].map(elapsed => start + elapsed));
+    assert.match(updateRowText(modal), /Update applied/);
+});
+
+test('Marketplace budget shows an exit-1 apply outcome and refusal reasons after a good preview', async t => {
+    const {modal, calls} = await createUpdateModal(t, {
+        preview: fullPreview,
+        result: () => updateResponse(1, 'host_only', {
+            plan: {kind: 'refused', instances: [], reasons: [{code: 'host_only'}, {code: 'image_rebuild_required'}]},
+        }),
+    });
+    await clickUpdateButton(modal, 'Update');
+    await clickUpdateButton(modal, 'Apply');
+    assert.match(updateRowText(modal), /Update failed: host_only.*image_rebuild_required/s);
+    assert.equal(updateButton(modal, 'Apply'), undefined);
+    assert.equal(calls.filter(call => call.body?.preview === false).length, 1);
+});
+
+test('Marketplace budget reports a recovery ID and outcome from a direct 503 apply', async t => {
+    const {modal} = await createUpdateModal(t, {
+        preview: fullPreview,
+        result: () => updateResponse(1, 'agent_update_worker_lost', {recoveryId: 'direct-recovery'}, 503),
+    });
+    await clickUpdateButton(modal, 'Update');
+    await clickUpdateButton(modal, 'Apply');
+    assert.match(updateRowText(modal), /Update failed: agent_update_worker_lost.*Recovery ID: direct-recovery/s);
+});
+
+test('Marketplace budget retains a recovery ID when the update response has no outcome', async t => {
+    const {modal} = await createUpdateModal(t, {
+        preview: fullPreview,
+        result: () => Response.json({recoveryId: 'error-recovery'}, {status: 503}),
+    });
+    await clickUpdateButton(modal, 'Update');
+    await clickUpdateButton(modal, 'Apply');
+    assert.match(updateRowText(modal), /The update result is unavailable.*Recovery ID: error-recovery/s);
+});
+
+test('Marketplace budget retains a recovery ID on a refused preview', async t => {
+    const {modal} = await createUpdateModal(t, {
+        preview: () => updateResponse(1, 'host_only', {
+            plan: {kind: 'refused', instances: [], reasons: [{code: 'host_only'}]},
+            recoveryId: 'preview-recovery',
+        }),
+    });
+    await clickUpdateButton(modal, 'Update');
+    assert.match(updateRowText(modal), /Update not possible.*host_only.*Recovery ID: preview-recovery/s);
+    assert.equal(updateButton(modal, 'Apply'), undefined);
+});
+
+test('Marketplace budget retains a recovery ID from a generic observation error', async t => {
+    const {modal, apply} = await beginObservedUpdate(t, {
+        operation: () => Response.json({recoveryId: 'poll-error'}, {status: 503}),
+    });
+    await tickObserver(t, 10_000);
+    assert.match(updateRowText(modal), /The update result is unavailable.*Recovery ID: poll-error/s);
+    await apply;
+});
+
+test('Marketplace budget hides update controls when the switch turns off during observation', async t => {
+    let reads = 0;
+    const {modal, calls, apply} = await beginObservedUpdate(t, {
+        operation: () => {
+            reads += 1;
+            return updateResponse(1, 'agent_updates_disabled', {error: 'agent_updates_disabled'}, 409);
+        },
+    });
+    await tickObserver(t, 10_000);
+    await apply;
+    assert.equal(modal.state.agentUpdate, null);
+    assert.equal(updateButton(modal, 'Update'), undefined);
+    assert.equal(updateButton(modal, 'Apply'), undefined);
+    await tickObserver(t, 20_000);
+    assert.equal(reads, 1);
+    assert.equal(calls.filter(call => call.body?.preview === false).length, 1);
+});
+
+test('Marketplace budget stops observing an exit-1 result with a stable outcome on a 503', async t => {
+    let reads = 0;
+    const {modal, apply} = await beginObservedUpdate(t, {
+        operation: () => {
+            reads += 1;
+            return updateResponse(1, 'edge_generation_changed', {recoveryId: 'observed-recovery'}, 503);
+        },
+    });
+    await tickObserver(t, 10_000);
+    assert.match(updateRowText(modal), /Update failed: edge_generation_changed.*Recovery ID: observed-recovery/s);
+    await apply;
+    await tickObserver(t, 20_000);
     assert.equal(reads, 1);
 });

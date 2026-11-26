@@ -3,10 +3,26 @@ import { fetchMarketplaceProof } from './authApi.js';
 const ENDPOINT = '/api/marketplace/agents';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const TRANSIENT = new Set([502, 503, 504]);
-const UPDATE_WORKER_FAILURES = new Set(['agent_update_worker_lost', 'agent_update_worker_failed', 'agent_update_response_timeout']);
+const UPDATE_POLL_MIN_INTERVAL_MS = 10_000;
+const UPDATE_OUTCOME_CODE = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/u;
 
 function requestError(response, data) {
-    return Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status });
+    return Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {
+        status: response.status,
+        code: data?.error,
+        recoveryId: data?.recoveryId,
+    });
+}
+
+export function isFailedMarketplaceAgentUpdate(data) {
+    return data?.exit === 1 && typeof data.outcome === 'string' && UPDATE_OUTCOME_CODE.test(data.outcome);
+}
+
+function updatePollDelay(retryAfter, pollIntervalMs) {
+    const value = retryAfter?.trim();
+    const retryAfterMs = /^\d+$/u.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now();
+    // Larger values would wrap the timer and poll before the observation deadline.
+    return Math.min(2_147_483_647, Math.max(UPDATE_POLL_MIN_INTERVAL_MS, pollIntervalMs, retryAfterMs || 0));
 }
 
 function validOperation(operation, expected, pendingOnly = false) {
@@ -111,7 +127,7 @@ export async function activateMarketplaceAgent(body, {
 }
 
 export async function observeMarketplaceAgentUpdate(operationId, {
-    signal, pollIntervalMs = 2_000, requestTimeoutMs = 5_000, observationTimeoutMs = 600_000,
+    signal, retryAfter, pollIntervalMs = UPDATE_POLL_MIN_INTERVAL_MS, requestTimeoutMs = 5_000, observationTimeoutMs = 600_000,
 } = {}) {
     if (typeof operationId !== 'string' || !/^[a-f0-9]{32}$/u.test(operationId)) {
         throw new Error('Invalid agent update operation.');
@@ -120,6 +136,7 @@ export async function observeMarketplaceAgentUpdate(operationId, {
     const observation = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const endpoint = `/api/marketplace/agent-updates?operation=${operationId}`;
     for (;;) {
+        await delay(updatePollDelay(retryAfter, pollIntervalMs), observation);
         let reply;
         try {
             reply = await requestJson(endpoint, {
@@ -129,12 +146,18 @@ export async function observeMarketplaceAgentUpdate(operationId, {
             observation.throwIfAborted();
             if (!(error instanceof TypeError) && error?.name !== 'TimeoutError') throw error;
         }
-        if (reply && ([0, 3, 4, 5].includes(reply.data?.exit)
-            || (reply.data?.exit === 1 && UPDATE_WORKER_FAILURES.has(reply.data.outcome)))) return reply.data;
-        if (reply && !TRANSIENT.has(reply.response.status)
-            && !(reply.response.status === 202 && reply.data?.outcome === 'running' && reply.data.operationId === operationId)) {
-            throw requestError(reply.response, reply.data);
+        retryAfter = reply?.response.headers?.get('Retry-After');
+        if (!reply || reply.response.status === 429) continue;
+        const {response, data} = reply;
+        // A request rejected before the operation lookup says nothing about the accepted apply.
+        if ([401, 403].includes(response.status) || (response.status === 409 && data?.error === 'agent_updates_disabled')) {
+            throw requestError(response, data);
         }
-        await delay(pollIntervalMs, observation);
+        const pending = response.status === 202 && data?.outcome === 'running' && data.operationId === operationId;
+        if (pending) continue;
+        if ([0, 3, 4, 5].includes(data?.exit) || isFailedMarketplaceAgentUpdate(data)) return data;
+        if (!TRANSIENT.has(response.status) || (typeof data?.recoveryId === 'string' && data.recoveryId)) {
+            throw requestError(response, data);
+        }
     }
 }

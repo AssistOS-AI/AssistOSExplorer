@@ -179,7 +179,8 @@ export class RobotSkillsets {
         const result = await this.live.resolve(robot, policy, cwd, { workflowSkills, workflowExecution });
         return { skills: result.entries.map((entry) => ({ ...entry, key: entry.identity, id: entry.identity,
             skillDir: entry.sourcePath, isInternal: Boolean(entry.builtin) })), diagnostics: result.diagnostics,
-            policyVersion: policy.policyVersion, policy, scopeRoot: result.scopeRoot, cwd: result.cwd };
+            policyVersion: policy.policyVersion, policy, scopeRoot: result.scopeRoot, cwd: result.cwd,
+            agentUpdatesAvailable: result.agentUpdatesAvailable };
     }
 
     async pinnedInventory(robot, policy) {

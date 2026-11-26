@@ -1,5 +1,5 @@
 import { loadAgentClient } from '../../../../server/run-client.mjs';
-import { applyAgentUpdate } from '../../../../server/agent-updates.mjs';
+import { applyAgentUpdate, validAgentUpdateOwner } from '../../../../server/agent-updates.mjs';
 import { createSanitizer } from '../skillRuntimePolicy.mjs';
 import { runWithSkillRuntimeOrigin } from '../skills/skillTaskOrigin.mjs';
 
@@ -12,7 +12,8 @@ const callbackId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f
 // Only noncredential context crosses into a robot. The controller relays any
 // agent call a skill makes using its own verified MCP identity; the router authorizes it.
 export async function createPloinkyTaskContext({ context, robotId = null, env = process.env, onTask, createClient = null,
-    claimAgentUpdate, updateOwnerPrincipal = context.ownerPrincipal, updateAgent = target => applyAgentUpdate(target, { env }) }) {
+    claimAgentUpdate, updateOwnerPrincipal = context.ownerPrincipal,
+    updateAgent = (target, ownerPrincipal) => applyAgentUpdate(target, { env, ownerPrincipal }) }) {
     const sanitize = createSanitizer(context, env);
     const clients = new Map();
     const clientFor = async agent => {
@@ -26,11 +27,11 @@ export async function createPloinkyTaskContext({ context, robotId = null, env = 
         async dispatch({ id, path, body }) {
             if (!body || typeof body !== 'object' || Array.isArray(body)) throw refused();
             if (path === '/update-agent') {
-                if (!robotId || typeof updateOwnerPrincipal !== 'string' || !/^user:\S/u.test(updateOwnerPrincipal)
+                if (!robotId || !validAgentUpdateOwner(updateOwnerPrincipal)
                     || !claimAgentUpdate || typeof id !== 'string' || !callbackId.test(id)
                     || !updateTarget(body.repo) || !updateTarget(body.agent)) throw refused();
                 if (!await claimAgentUpdate(id)) return { ok: false, error: 'update_already_dispatched' };
-                try { return sanitize(await updateAgent({ repo: body.repo, agent: body.agent })); }
+                try { return sanitize(await updateAgent({ repo: body.repo, agent: body.agent }, updateOwnerPrincipal)); }
                 catch { return { ok: false, error: 'agent_update_result_unavailable' }; }
             }
             if (path === '/agent-call') {
@@ -41,7 +42,7 @@ export async function createPloinkyTaskContext({ context, robotId = null, env = 
                 // robot as the only one a workflow it starts may use and, from the server-side context only, the run's owner.
                 if (body.tool === 'roboflow_start_flow' && !robotId) throw refused();
                 const forced = { roboflow_start_flow: { folder: context.workingDir, restrictToRobot: robotId,
-                    ownerPrincipal: typeof context.ownerPrincipal === 'string' && /^user:.+/u.test(context.ownerPrincipal) ? context.ownerPrincipal : null }, start_research: { workingDir: context.workingDir } }[body.tool];
+                    ownerPrincipal: typeof updateOwnerPrincipal === 'string' && /^user:.+/u.test(updateOwnerPrincipal) ? updateOwnerPrincipal : null }, start_research: { workingDir: context.workingDir } }[body.tool];
                 const payload = forced ? { ...given, ...forced } : given;
                 const result = await runWithSkillRuntimeOrigin(context, async () =>
                     (await clientFor(body.agent)).callToolWithoutWait(body.tool, payload));

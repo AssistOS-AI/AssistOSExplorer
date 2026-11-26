@@ -42,7 +42,8 @@ export class LiveSkillCatalog {
     root(robotId) { return path.join(this.service.robotStore.robotPath(robotId), 'runtime', 'skill-catalogs'); }
 
     // workflowSkills adds list-workflows and launch-workflow, which only WebChat conversations receive.
-    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false, includeAgentUpdateSkill = true } = {}) {
+    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false,
+        includeAgentUpdateSkill = true, agentUpdatesAvailable } = {}) {
         const workspace = await fs.realpath(this.service.workspaceRoot);
         const scope = await fs.realpath(policy.scopeRoot);
         if (scope !== path.resolve(policy.scopeRoot) || !inside(workspace, scope)) throw skillError('saved skill scope is outside the workspace');
@@ -150,8 +151,9 @@ export class LiveSkillCatalog {
             entry.reason = 'Provided automatically by DocumentationSkills';
         }
         entries.push(required);
+        const updatesAvailable = includeAgentUpdateSkill && (agentUpdatesAvailable ?? await this.checkAgentUpdates());
         for (const name of [workflowExecution && 'report-task-blocked', policy.workflowCreator && 'workflow-creator', policy.allowsHumanInput && 'require-human-input',
-            includeAgentUpdateSkill && await this.checkAgentUpdates() && AGENT_UPDATE_SKILL,
+            updatesAvailable && AGENT_UPDATE_SKILL,
             ...(workflowSkills ? WEBCHAT_WORKFLOW_SKILLS : [])].filter(Boolean)) {
             const root = await fs.realpath(copilotSkillsRoot);
             const sourcePath = await fs.realpath(path.join(root, name));
@@ -184,7 +186,7 @@ export class LiveSkillCatalog {
                 diagnostics.push({ identity: entry.identity, state: entry.state, message: entry.reason });
             }
         }
-        return { ...result, entries, diagnostics, cwd, policyVersion: policy.policyVersion };
+        return { ...result, entries, diagnostics, cwd, policyVersion: policy.policyVersion, agentUpdatesAvailable: updatesAvailable };
     }
 
     async capture(robot, policyId, cwd) {

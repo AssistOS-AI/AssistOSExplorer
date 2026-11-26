@@ -9,7 +9,7 @@ import test from 'node:test';
 import { createPloinkyTaskContext } from '../src/lib/ploinky/ploinkyTaskContext.mjs';
 
 const request = { id: randomUUID(), path: '/update-agent', body: { repo: 'repo', agent: 'agent',
-    ownerPrincipal: 'user:forged', workingDir: '/forged', runId: 'forged', robotId: 'forged', preview: true } };
+    ownerPrincipal: 'user:forged', 'x-ploinky-on-behalf-of': 'user:forged', workingDir: '/forged', runId: 'forged', robotId: 'forged', preview: true } };
 
 test('a signed-in user’s robot applies directly and repeated callback deliveries never repeat a POST', async () => {
     const sent = [], claimed = new Set();
@@ -35,6 +35,7 @@ test('only a valid, user-owned robot update reaches the Router and gets its disa
         claimAgentUpdate: async () => assert.fail('invalid callback claimed'),
         updateAgent: async () => assert.fail('invalid callback reached Router') };
     for (const relay of [await createPloinkyTaskContext({ ...defaults, context: { workingDir: context.workingDir } }),
+        await createPloinkyTaskContext({ ...defaults, context: { ...context, ownerPrincipal: 'user:regular\r\nX-Forged: yes' } }),
         await createPloinkyTaskContext({ ...defaults, robotId: null })]) {
         await assert.rejects(relay.dispatch(request), { statusCode: 403 });
     }
@@ -47,6 +48,68 @@ test('only a valid, user-owned robot update reaches the Router and gets its disa
     const authorized = await createPloinkyTaskContext({ ...defaults, claimAgentUpdate: async () => true,
         updateAgent: async () => disabled });
     assert.deepEqual(await authorized.dispatch(request), disabled);
+});
+
+test('a verified guest cannot supply a WebChat robot or its workflow with update ownership', async t => {
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-update-guest-'));
+    t.after(() => fs.rm(workingDir, { recursive: true, force: true }));
+    const transcriptDir = path.join(workingDir, 'src');
+    const command = path.join(workingDir, 'ala.mjs');
+    await fs.mkdir(transcriptDir);
+    await fs.writeFile(path.join(workingDir, 'package.json'), '{"name":"advanced-language-agent"}');
+    await fs.writeFile(command, '');
+    await fs.writeFile(path.join(transcriptDir, 'transcript.mjs'), ['readSessionSync', 'readTurnSync', 'readSessionSummarySync', 'listSessionsSync']
+        .map(name => `export function ${name}() { throw new Error('Unexpected transcript read'); }`).join('\n'));
+    const previousAla = process.env.ACHILLES_ALA_COMMAND;
+    let createWebchatDispatcher;
+    try {
+        process.env.ACHILLES_ALA_COMMAND = command;
+        ({ createWebchatDispatcher } = await import('../src/lib/webchat/webchatRuntime.mjs'));
+    } finally {
+        if (previousAla === undefined) delete process.env.ACHILLES_ALA_COMMAND;
+        else process.env.ACHILLES_ALA_COMMAND = previousAla;
+    }
+    const session = { sessionId: randomUUID(), messages: [] };
+    const dispatched = [], workflowOwners = [], attempts = [];
+    const dispatcher = createWebchatDispatcher({ workingDir,
+        ownerVerifier: token => ({ ok: true, payload: { sub: 'user:alice',
+            actor: { id: 'user:alice', kind: 'user', roles: [token === 'signed-guest' ? ' Guest ' : 'user'] } } }),
+        sessionStore: { ensureCurrentSession: async () => session, loadSession: () => session },
+        historyManager: { add: async () => {} },
+        engine: { async executeTurn({ context }) {
+            const relay = await createPloinkyTaskContext({ context, robotId: 'robot-a', claimAgentUpdate: async () => true,
+                updateAgent: async () => { dispatched.push(context.invocationToken); return { ok: true }; },
+                createClient: async () => ({ async callToolWithoutWait(_tool, payload) {
+                    workflowOwners.push(payload.ownerPrincipal);
+                    return {};
+                } }),
+            });
+            attempts.push(await relay.dispatch(request).then(() => 200, error => error.statusCode));
+            await relay.dispatch({ path: '/agent-call', body: { agent: 'roboTeamAgent', tool: 'roboflow_start_flow',
+                payload: { ownerPrincipal: 'user:forged' } } });
+            return { outputText: 'ok' };
+        } },
+    }, { write: () => {} });
+    t.after(() => dispatcher.cancel());
+    for (const token of ['signed-guest', 'signed-user']) {
+        dispatcher.receive(JSON.stringify({ __webchatMessage: 1, version: 1, text: 'Update an agent', invocation: { token },
+            ownerPrincipal: 'user:forged', roles: ['admin'] }));
+        await dispatcher.drain();
+    }
+    assert.deepEqual(attempts, [403, 200]);
+    assert.deepEqual(dispatched, ['signed-user']);
+    assert.deepEqual(workflowOwners, [null, 'user:alice']);
+});
+
+test('reattaching an ownerless run cannot use the viewer’s ownership in a workflow or update', async () => {
+    const relay = await createPloinkyTaskContext({ context: { workingDir: '/workspace/project', ownerPrincipal: 'user:viewer' },
+        updateOwnerPrincipal: null, robotId: 'robot-a', claimAgentUpdate: async () => assert.fail('ownerless callback claimed'),
+        createClient: async () => ({ async callToolWithoutWait(_tool, payload) { return payload; } }),
+    });
+    await assert.rejects(relay.dispatch(request), { statusCode: 403 });
+    const workflow = await relay.dispatch({ path: '/agent-call', body: { agent: 'roboTeamAgent', tool: 'roboflow_start_flow',
+        payload: { ownerPrincipal: 'user:forged' } } });
+    assert.equal(workflow.ownerPrincipal, null);
 });
 
 test('the controller claim stays bound to the same run across observers', async () => {
@@ -64,7 +127,7 @@ test('the controller claim stays bound to the same run across observers', async 
     assert.deepEqual(stored.remoteRun.agentUpdateCallbacks, [request.id]);
 });
 
-test('the controller sends exactly one signed Router POST and preserves operation results on non-2xx responses', async t => {
+test('the controller signs Router POSTs, claims the verified owner and preserves operation results', async t => {
     const { agentUpdatesEnabled, applyAgentUpdate } = await import('../../server/agent-updates.mjs');
     const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-update-router-'));
     t.after(() => fs.rm(runtime, { recursive: true, force: true }));
@@ -115,12 +178,19 @@ test('the controller sends exactly one signed Router POST and preserves operatio
     const env = { PLOINKY_AGENT_LIB_DIR: runtime, PLOINKY_AGENT_SECRET: 'mock-secret', PLOINKY_ROUTER_DESCRIPTOR_FILE: 'fixture' };
     for (const expected of [true, false, false, false]) assert.equal(await agentUpdatesEnabled(env), expected);
     assert.deepEqual(discovery, []);
-    for (const [, expected] of results) assert.deepEqual(await applyAgentUpdate({ repo: 'repo', agent: 'agent' }, { env }), expected);
+    const ownerPrincipal = 'user:regular';
+    const relay = await createPloinkyTaskContext({ context: { workingDir: '/workspace/project', ownerPrincipal },
+        robotId: 'robot-a', env, claimAgentUpdate: async () => true });
+    assert.deepEqual(await relay.dispatch(request), results[0][1]);
+    for (const [, expected] of results.slice(1)) {
+        assert.deepEqual(await applyAgentUpdate({ repo: 'repo', agent: 'agent' }, { env, ownerPrincipal }), expected);
+    }
     assert.equal(sent.length, results.length);
     for (const { url, options, signed, body } of sent) {
         assert.equal(url, 'http://127.0.0.1:12345/api/marketplace/agent-updates');
         assert.equal(options.method, 'POST');
         assert.equal(options.headers.host, 'router.example');
+        assert.equal(options.headers['x-ploinky-on-behalf-of'], ownerPrincipal);
         assert.match(options.headers.authorization, /^Bearer /u);
         assert.deepEqual(signed, body);
         assert.deepEqual(JSON.parse(body), { action: 'update_agent', repo: 'repo', agent: 'agent', preview: false });
