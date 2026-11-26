@@ -15,6 +15,8 @@ Marketplace reads `/api/marketplace/agent-updates` using the authenticated brows
 
 **Update** posts `action: "update_agent"`, the canonical `repo` and `agent`, and `preview: true` to the same route. Explorer reuses the Marketplace session-bound CSRF proof for this request and for apply. It presents the changed files, restart scope and whether the whole workspace needs to restart in the agent row. File names and diagnostics render as text.
 
+A plan with `kind: "refused"` shows **Update not possible**, followed by the Router's reason codes. The **Apply** action is absent for that plan. Other previews show each `changedPaths` entry as a status letter followed by its path. `changedPathsTruncated` adds “and more” to the list. `changedPathsUnavailable` shows “Changed files unavailable” in place of the list.
+
 ### Apply and report the result
 
 **Apply** sends `preview: false` to the same route. The Router plans, re-verifies and applies the update under its workspace reservation. The signed-in user can apply directly with no administrator approval. An apply can restart the whole workspace when the Router determines that scope is required. The preview describes the plan at the time of its request.

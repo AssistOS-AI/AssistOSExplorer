@@ -263,6 +263,9 @@ export class MarketplaceModal {
     if (response.status === 403 && ['csrf_invalid', 'browser_csrf_invalid'].includes(data?.error)) {
       ({ response, data } = await sendRequest());
     }
+    if (isAgentUpdate && actionBody.preview === true && response.ok && data?.plan?.kind === 'refused') {
+      return data;
+    }
     // The Router can return a structured apply outcome on a non-success HTTP status.
     if (isAgentUpdate && [3, 4, 5].includes(data?.exit)
       && data.error !== 'agent_updates_disabled' && !AGENT_UPDATE_RESERVED_CODES.has(data.error) && ![401, 403].includes(response.status)) {
@@ -344,7 +347,9 @@ export class MarketplaceModal {
                 if (this.unloaded) return;
             }
 
-            if (preview && result?.ok === true && result.exit === 0 && result.plan && result.plan.kind !== 'refused') {
+            if (preview && result?.plan?.kind === 'refused') {
+                this.state.agentUpdate = {ref, refusal: result.plan};
+            } else if (preview && result?.ok === true && result.exit === 0 && result.plan) {
                 this.state.agentUpdate = {ref, preview: result};
             } else if (!preview && typeof result?.exit === 'number' && Object.hasOwn(AGENT_UPDATE_OUTCOMES, result.exit)
                 && (result.exit !== 0 || result.ok === true)) {
@@ -428,6 +433,14 @@ export class MarketplaceModal {
             addText(update.message);
             return panel;
         }
+        if (update.refusal) {
+            addText('Update not possible');
+            const reasons = Array.isArray(update.refusal.reasons) ? update.refusal.reasons : [];
+            for (const reason of reasons) {
+                if (typeof reason?.code === 'string' && reason.code) addText(reason.code);
+            }
+            return panel;
+        }
 
         const payload = update.preview || update.result;
         const scope = payload.restartScope ?? payload.plan?.kind;
@@ -440,11 +453,16 @@ export class MarketplaceModal {
             addText(knownScope
                 ? (scope === 'whole' ? 'Whole-workspace restart required.' : 'Whole-workspace restart not required.')
                 : 'Whole-workspace restart requirement unknown.');
-            const files = payload.plan.changedFiles ?? payload.plan.changedPaths;
-            const paths = Array.isArray(files)
-                ? files.map(file => typeof file === 'string' ? file : file?.path).filter(path => typeof path === 'string' && path)
+            const files = payload.plan.changedPaths ?? payload.plan.changedFiles;
+            const paths = !payload.plan.changedPathsUnavailable && Array.isArray(files)
+                ? files.flatMap(file => {
+                    const path = typeof file === 'string' ? file : file?.path;
+                    if (typeof path !== 'string' || !path) return [];
+                    return [typeof file?.status === 'string' && file.status ? `${file.status} ${path}` : path];
+                })
                 : null;
-            addText(paths === null ? 'Changed files unavailable.' : paths.length ? 'Changed files' : 'No changed files.');
+            const truncated = paths !== null && payload.plan.changedPathsTruncated === true;
+            addText(paths === null ? 'Changed files unavailable.' : paths.length || truncated ? 'Changed files' : 'No changed files.');
             if (paths?.length) {
                 const list = document.createElement('ul');
                 for (const path of paths) {
@@ -454,6 +472,7 @@ export class MarketplaceModal {
                 }
                 feedback.append(list);
             }
+            if (truncated) addText('and more');
             panel.append(this.makeAgentUpdateButton(update.ref, false));
         }
         if (payload.exit === 4 && typeof payload.recoveryId === 'string' && payload.recoveryId) {

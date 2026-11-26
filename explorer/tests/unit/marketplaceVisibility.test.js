@@ -380,7 +380,15 @@ for (const status of [401, 403]) {
 }
 
 const updateResource = '/api/marketplace/agent-updates';
-const updateEntry = {repo: 'AchillesIDE', agent: 'worker', updatable: true, drift: 'content-changed'};
+const updateEntry = {repo: 'AchillesIDE', agent: 'worker', updatable: true, drift: null};
+const enabledListing = () => Response.json({ok: true, enabled: true, agents: [updateEntry]});
+
+function updateResponse(exit, outcome, {plan = null, ...details} = {}, status = 200) {
+    return Response.json({
+        ok: exit === 0 || outcome === 'running', exit, outcome, plan, restartScope: plan?.kind ?? null,
+        metadata: null, codeActivated: false, warnings: [], ...details,
+    }, {status});
+}
 
 async function createUpdateModal(t, {listing, preview, result, operation, canManage = false}) {
     const modal = await createModal(t);
@@ -406,9 +414,7 @@ async function createUpdateModal(t, {listing, preview, result, operation, canMan
         if (url === '/api/marketplace/agents') return Response.json({agents: catalog.agents, permissions: catalog.permissions});
         if (url.startsWith(`${updateResource}?operation=`)) return operation(url, options);
         assert.equal(url, updateResource);
-        if (!body) return listing?.() || Response.json({enabled: true, agents: [
-            updateEntry, {repo: 'AchillesCLI', agent: 'worker', updatable: false, drift: 'clean'},
-        ]});
+        if (!body) return listing?.() || enabledListing();
         return (body.preview ? preview : result)?.();
     };
     await modal.loadMarketplace();
@@ -432,23 +438,25 @@ function updateRowText(modal) {
     return elements(row).map(element => element.textContent).join('\n');
 }
 
-const fullPreview = () => Response.json({
-    ok: true, exit: 0, restartScope: 'whole', plan: {changedFiles: ['worker/main.js', {path: 'worker/<img>.js'}]},
+const wholePlan = {kind: 'whole', instances: ['AchillesIDE/worker']};
+const targetedPlan = {...wholePlan, kind: 'targeted'};
+const fullPreview = () => updateResponse(0, 'preview', {
+    plan: {...wholePlan, changedPaths: [{path: 'worker/main.js', status: 'M'}, {path: 'worker/<img>.js', status: 'A'}]},
 });
 
 test('Marketplace offers non-admins Update for updatable rows and previews before applying with CSRF', async t => {
     const {modal, calls} = await createUpdateModal(t, {
         preview: fullPreview,
-        result: () => Response.json({ok: true, exit: 0, restartScope: 'targeted', codeActivated: true, metadata: 'unsynced'}),
+        result: () => updateResponse(0, 'succeeded', {plan: targetedPlan, codeActivated: true, metadata: 'unsynced'}),
     });
     assert.equal(modal.canManageMarketplace(), false);
     assert.equal(elements(modal.agentsEl).filter(element => element.textContent === 'Update').length, 1);
     assert.equal(updateButton(modal, 'Apply'), undefined);
     await clickUpdateButton(modal, 'Update');
-    assert.match(updateRowText(modal), /Changed files.*worker\/main\.js.*worker\/<img>\.js/s);
+    assert.match(updateRowText(modal), /Changed files.*M worker\/main\.js.*A worker\/<img>\.js/s);
     assert.match(updateRowText(modal), /Restart scope.*Whole workspace/i);
     assert.match(updateRowText(modal), /Whole-workspace restart required/i);
-    assert.ok(elements(modal.agentsEl).some(element => element.tagName === 'li' && element.textContent === 'worker/<img>.js'));
+    assert.ok(elements(modal.agentsEl).some(element => element.tagName === 'li' && element.textContent === 'A worker/<img>.js'));
     assert.equal(calls.filter(call => call.method === 'POST').length, 1);
     await clickUpdateButton(modal, 'Apply');
     assert.match(updateRowText(modal), /Update applied/i);
@@ -464,9 +472,46 @@ test('Marketplace offers non-admins Update for updatable rows and previews befor
     })));
 });
 
+test('Marketplace shows refused plan codes and prevents Apply', async t => {
+    const {modal, calls} = await createUpdateModal(t, {
+        preview: () => updateResponse(1, 'host_only', {
+            plan: {kind: 'refused', instances: [], reasons: [{code: 'host_only'}, {code: 'image_rebuild_required'}]},
+        }),
+    });
+    await clickUpdateButton(modal, 'Update');
+    assert.match(updateRowText(modal), /Update not possible.*host_only.*image_rebuild_required/s);
+    assert.doesNotMatch(updateRowText(modal), /Restart scope/);
+    assert.equal(updateButton(modal, 'Apply'), undefined);
+    await modal.updateAgent(`${updateEntry.repo}/${updateEntry.agent}`, false);
+    assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('Marketplace marks a truncated changed-path list', async t => {
+    const {modal} = await createUpdateModal(t, {
+        preview: () => updateResponse(0, 'preview', {
+            plan: {...wholePlan, changedPaths: [{path: 'worker/deleted.js', status: 'D'}], changedPathsTruncated: true},
+        }),
+    });
+    await clickUpdateButton(modal, 'Update');
+    assert.match(updateRowText(modal), /worker\/deleted\.js.*and more/s);
+    assert.ok(updateButton(modal, 'Apply'));
+});
+
+test('Marketplace distinguishes unavailable changed paths from an empty list', async t => {
+    const {modal} = await createUpdateModal(t, {
+        preview: () => updateResponse(0, 'preview', {
+            plan: {...wholePlan, changedPaths: [], changedPathsUnavailable: true},
+        }),
+    });
+    await clickUpdateButton(modal, 'Update');
+    assert.match(updateRowText(modal), /Changed files unavailable/);
+    assert.doesNotMatch(updateRowText(modal), /No changed files/);
+    assert.ok(updateButton(modal, 'Apply'));
+});
+
 test('Marketplace checks the live update route and stays silent when it is disabled', async t => {
     const {modal, calls} = await createUpdateModal(t, {
-        listing: () => Response.json({error: 'agent_updates_disabled'}, {status: 409}),
+        listing: () => updateResponse(1, 'agent_updates_disabled', {error: 'agent_updates_disabled'}, 409),
     });
     const read = calls.find(call => call.url === updateResource);
     assert.equal(read?.method, 'GET');
@@ -475,15 +520,17 @@ test('Marketplace checks the live update route and stays silent when it is disab
     assert.equal(modal.state.status, '');
 });
 
-for (const [exit, outcome, status, expected] of [
-    [3, 'rolled-back', 500, /Update rolled back/i],
-    [4, 'recovery-required', 500, /Recovery required.*op-recovery/s],
-    [5, 'activated-unproven', 500, /Code activated.*could not.*verify/i],
+for (const [exit, outcome, expected] of [
+    [3, 'rolled-back', /Update rolled back/i],
+    [4, 'recovery-required', /Recovery required.*op-recovery/s],
+    [5, 'activated-unproven', /Code activated.*could not.*verify/i],
 ]) {
     test(`Marketplace displays the ${outcome} apply result`, async t => {
         const {modal} = await createUpdateModal(t, {
             preview: fullPreview,
-            result: () => Response.json({ok: false, exit, outcome, recoveryId: 'op-recovery'}, {status}),
+            result: () => updateResponse(exit, outcome, {
+                plan: targetedPlan, codeActivated: exit === 5, ...(exit === 4 ? {recoveryId: 'op-recovery'} : {}),
+            }),
         });
         await clickUpdateButton(modal, 'Update');
         await clickUpdateButton(modal, 'Apply');
@@ -494,7 +541,7 @@ for (const [exit, outcome, status, expected] of [
 
 test('Marketplace reports a reservation and never posts an apply for a refused preview', async t => {
     const {modal, calls} = await createUpdateModal(t, {
-        preview: () => Response.json({error: 'operation_reserved', reservationId: 'reservation-1'}, {status: 409}),
+        preview: () => updateResponse(1, 'operation_reserved', {error: 'operation_reserved'}, 409),
     });
     await clickUpdateButton(modal, 'Update');
     assert.match(updateRowText(modal), /Another update is in progress/i);
@@ -504,7 +551,7 @@ test('Marketplace reports a reservation and never posts an apply for a refused p
 
 test('Marketplace live update reports a reserved listing without offering an action', async t => {
     const {modal} = await createUpdateModal(t, {
-        listing: () => Response.json({error: 'operation_reserved', reservationId: 'reservation-1'}, {status: 409}),
+        listing: () => updateResponse(1, 'operation_reserved', {error: 'operation_reserved'}, 409),
     });
     assert.match(modal.state.status, /Another update is in progress/i);
     assert.equal(updateButton(modal, 'Update'), undefined);
@@ -513,7 +560,7 @@ test('Marketplace live update reports a reserved listing without offering an act
 test('Marketplace live update drops the preview when the switch is turned off before apply', async t => {
     const {modal, calls} = await createUpdateModal(t, {
         preview: fullPreview,
-        result: () => Response.json({error: 'agent_updates_disabled'}, {status: 409}),
+        result: () => updateResponse(1, 'agent_updates_disabled', {error: 'agent_updates_disabled'}, 409),
     });
     await clickUpdateButton(modal, 'Update');
     await clickUpdateButton(modal, 'Apply');
@@ -527,7 +574,7 @@ test('Marketplace live update suppresses duplicate apply while the Router is res
     let resolve;
     const promise = new Promise(done => { resolve = done; });
     const {modal, calls} = await createUpdateModal(t, {
-        preview: () => Response.json({ok: true, exit: 0, plan: {kind: 'targeted', changedPaths: []}}),
+        preview: () => updateResponse(0, 'preview', {plan: {...targetedPlan, changedPaths: []}}),
         result: () => promise,
     });
     await clickUpdateButton(modal, 'Update');
@@ -538,7 +585,7 @@ test('Marketplace live update suppresses duplicate apply while the Router is res
     const event = {target: {closest: selector => selector === '[data-agent-update-ref]' ? button : null}};
     const pending = modal.handleAgentClick(event);
     await modal.handleAgentClick(event);
-    resolve(Response.json({ok: true, exit: 0}));
+    resolve(updateResponse(0, 'succeeded', {plan: targetedPlan, codeActivated: true, metadata: 'synced'}));
     await pending;
     assert.equal(calls.filter(call => call.body?.preview === false).length, 1);
 });
@@ -566,12 +613,12 @@ test('Marketplace live update preserves success when the next listing is reserve
     let initial = true;
     const {modal} = await createUpdateModal(t, {
         listing: () => {
-            if (!initial) return Response.json({error: 'operation_reserved', reservationId: 'reservation-2'}, {status: 409});
+            if (!initial) return updateResponse(1, 'operation_reserved', {error: 'operation_reserved'}, 409);
             initial = false;
-            return Response.json({enabled: true, agents: [updateEntry]});
+            return enabledListing();
         },
         preview: fullPreview,
-        result: () => Response.json({ok: true, exit: 0}),
+        result: () => updateResponse(0, 'succeeded', {plan: targetedPlan, codeActivated: true, metadata: 'synced'}),
     });
     await clickUpdateButton(modal, 'Update');
     await clickUpdateButton(modal, 'Apply');
@@ -584,13 +631,13 @@ test('Marketplace live update reads the whole-workspace result without replaying
     const operationId = '0123456789abcdef0123456789abcdef';
     const {modal, calls} = await createUpdateModal(t, {
         preview: fullPreview,
-        result: () => Response.json({ok: true, exit: null, outcome: 'running', operationId}, {status: 202}),
+        result: () => updateResponse(null, 'running', {plan: wholePlan, operationId}, 202),
         operation: (url, options) => {
             assert.equal(url, `${updateResource}?operation=${operationId}`);
             assert.equal(options.credentials, 'include');
             assert.ok(!options.method || options.method === 'GET');
             assert.match(updateRowText(modal), /Update in progress/);
-            return Response.json({ok: false, exit: 4, outcome: 'recovery-required', recoveryId: 'whole-recovery'});
+            return updateResponse(4, 'recovery-required', {plan: wholePlan, recoveryId: 'whole-recovery'});
         },
     });
     await clickUpdateButton(modal, 'Update');
@@ -621,10 +668,10 @@ test('Marketplace live update stops observing a reported terminal worker failure
     let reads = 0;
     const {modal} = await createUpdateModal(t, {
         preview: fullPreview,
-        result: () => Response.json({ok: true, exit: null, outcome: 'running', operationId}, {status: 202}),
+        result: () => updateResponse(null, 'running', {plan: wholePlan, operationId}, 202),
         operation: () => {
             assert.equal(++reads, 1);
-            return Response.json({ok: false, exit: 1, outcome: 'agent_update_worker_failed'}, {status: 503});
+            return updateResponse(1, 'agent_update_worker_failed', {error: 'agent_update_worker_failed'}, 503);
         },
     });
     await clickUpdateButton(modal, 'Update');
