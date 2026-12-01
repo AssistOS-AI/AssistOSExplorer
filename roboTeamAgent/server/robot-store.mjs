@@ -247,9 +247,15 @@ export class RobotStore {
         return withRegistryMutation(this.robotsDir, async () => {
             const matches = (await this._allRobots({ strict: true })).filter((robot) => robot.name === DEFAULT_ROBOT_NAME);
             if (matches.length > 1) throw new Error('robot registry contains more than one robot named default');
-            // RoboWork repeats deferred robot preparation after its OpenCode migration, but it cannot create a robot it
-            // was never told about, so this creation waits for the migration; the RoboWork client bounds the wait.
-            return matches[0] || this._create({ name: DEFAULT_ROBOT_NAME }, { waitForMigration: true });
+            // Metadata is durable before RoboWork is called. Retry the same identity after an interrupted or failed ensure.
+            if (matches[0]) {
+                const robot = matches[0];
+                await this.roboWork.call('robot_ensure', {
+                    robotId: robot.id, name: robot.name, codingAgents: robot.codingAgents, seed: false,
+                }, { waitForMigration: true });
+                return robot;
+            }
+            return this._create({ name: DEFAULT_ROBOT_NAME }, { waitForMigration: true });
         });
     }
 

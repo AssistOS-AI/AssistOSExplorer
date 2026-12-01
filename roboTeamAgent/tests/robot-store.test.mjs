@@ -12,7 +12,7 @@ async function withStore(operation) {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'roboteam-robot-test-'));
     try {
         const calls = [];
-        const roboWork = { call: async (method, input) => { calls.push({ method, input }); return {}; } };
+        const roboWork = { call: async (method, input, options) => { calls.push({ method, input, options }); return {}; } };
         const store = new RobotStore({ dataDir, roboWork });
         await store.initialize();
         await operation(store, dataDir, calls);
@@ -104,8 +104,11 @@ test('startup reuses an ordinary default robot unchanged and refuses its deletio
         assert.deepEqual(await store.ensureDefaultRobot(), existing);
         assert.deepEqual(await new RobotStore({ dataDir, roboWork: store.roboWork }).ensureDefaultRobot(), existing);
         assert.equal(await fs.readFile(metadataFile, 'utf8'), before);
-        // The robot home belongs to RoboWork; reuse at startup asks it for nothing more.
-        assert.deepEqual(calls.map(call => call.method), ['robot_ensure']);
+        assert.deepEqual(calls.map(call => call.method), ['robot_ensure', 'robot_ensure', 'robot_ensure']);
+        for (const call of calls.slice(1)) {
+            assert.deepEqual(call.input, { robotId: existing.id, name: existing.name, codingAgents: existing.codingAgents, seed: false });
+            assert.deepEqual(call.options, { waitForMigration: true });
+        }
         await assert.rejects(store.assertDeletable(existing.id), { code: 'ROBOT_PROTECTED', statusCode: 409 });
         await assert.rejects(store.delete(existing.id), /default robot cannot be deleted/);
         assert.deepEqual(await store.getByName('default'), existing);
@@ -113,6 +116,23 @@ test('startup reuses an ordinary default robot unchanged and refuses its deletio
         assert.deepEqual(Object.keys(existing).sort(),
             ['codingAgents', 'createdAt', 'id', 'name', 'schema', 'updatedAt']);
         assert.equal((await store.list()).length, 1);
+    });
+});
+
+test('startup retries a failed default ensure with its persisted identity', async () => {
+    await withStore(async (store, dataDir) => {
+        const attempts = [];
+        const failure = Object.assign(new Error('migration pending'), { code: 'OPENCODE_MIGRATING' });
+        store.roboWork = { call: async (_method, input) => { attempts.push(input); throw failure; } };
+        await assert.rejects(store.ensureDefaultRobot(), failure);
+        const [saved] = await store.list();
+        const restarted = new RobotStore({ dataDir, roboWork: { call: async (_method, input, options) => {
+            attempts.push(input);
+            assert.deepEqual(options, { waitForMigration: true });
+        } } });
+        assert.deepEqual(await restarted.ensureDefaultRobot(), saved);
+        assert.deepEqual(attempts[1], attempts[0]);
+        assert.equal((await restarted.list()).length, 1);
     });
 });
 
