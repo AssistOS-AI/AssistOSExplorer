@@ -15,7 +15,8 @@ for (const options of [{}, { selectedRepoPath: '/workspace/project', openConflic
         let synced = 0;
         let timers = 0;
         const open = vm.runInNewContext(`(${launcher})`, {
-            ensureAutocommitTimer: () => { timers++; },
+            ensureAutocommitTimer: async () => { timers++; },
+            clearAutocommitTimer: () => {},
             syncConflictFlagFromRepos: async () => { synced++; },
             assistOS: { UI: { openPluginPanel: (key, context) => { descriptor = { key, context }; return closed; } } },
         });
