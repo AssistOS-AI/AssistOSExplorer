@@ -168,6 +168,7 @@ test('context menu publishes dynamically resolved contributions after its synchr
     const fileExp = {
         state: { workspaceVersion: 4, openMenuPath: target.path, clipboard: null },
         normalizePath(value) { return String(value || ''); },
+        getContextMenuItemsForEntry: FileExp.prototype.getContextMenuItemsForEntry,
         getEntryByPath() { return target; },
         getContextAppMenu() { return null; },
         publishMenuItems(_menu, items) { publishedSnapshots.push(items); }

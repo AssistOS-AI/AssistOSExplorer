@@ -319,6 +319,10 @@ export function getBuiltInContextMenuItems(fileExp, target) {
 
 export function resolveFileExpMenuItems(slot, target = null, builtInItems = []) {
     const pluginItems = getPluginMenuItems(slot, target);
+    return mergeFileExpMenuItems(slot, builtInItems, pluginItems);
+}
+
+export function mergeFileExpMenuItems(slot, builtInItems, pluginItems) {
     const items = [...(Array.isArray(builtInItems) ? builtInItems : [])];
     const copilot = slot === FILE_EXP_MENU_SLOTS.contextDirectory
         ? pluginItems.find(item => item.pluginId === 'achilles-cli-copilot') : null;
@@ -327,31 +331,26 @@ export function resolveFileExpMenuItems(slot, target = null, builtInItems = []) 
     return [...items, ...pluginItems.filter(item => item !== copilot || terminal < 0)];
 }
 
-export async function resolveDynamicFileExpMenuItems(fileExp, slot, target = null, builtInItems = []) {
+export async function resolveDynamicFileExpMenuItems(fileExp, slot, target = null, builtInItems = [], onUpdate = null) {
     const context = await buildFileExpMenuContext(fileExp, slot, target);
     const plugins = getApplicationPluginsForSlot(slot, { contributionType: MENU_CONTRIBUTION_TYPE });
     const staticItems = getPluginMenuItems(slot, target);
-    const groups = await Promise.all(plugins.map(async (plugin, index) => {
+    const groups = plugins.map(() => []);
+    await Promise.all(plugins.map(async (plugin, index) => {
         try {
             const module = await loadMenuContributionModule(plugin);
-            if (typeof module.getMenuItems !== 'function') return [staticItems[index]];
-            const items = await module.getMenuItems({ slot, context, plugin });
-            return (Array.isArray(items) ? items : []).map(item => ({
+            const items = typeof module.getMenuItems === 'function'
+                ? await module.getMenuItems({ slot, context, plugin }) : [staticItems[index]];
+            groups[index] = (Array.isArray(items) ? items : []).map(item => ({
                 ...staticItems[index], ...item, slot, source: 'plugin',
                 pluginId: normalizePath(plugin?.id), pluginAgent: normalizePath(plugin?.agent)
             }));
         } catch (error) {
             console.error(encodeMenuPluginError(plugin, error));
-            return [];
         }
+        onUpdate?.(mergeFileExpMenuItems(slot, builtInItems, groups.flat()));
     }));
-    const pluginItems = groups.flat();
-    const items = [...builtInItems];
-    const copilot = slot === FILE_EXP_MENU_SLOTS.contextDirectory
-        ? pluginItems.find(item => item.pluginId === 'achilles-cli-copilot') : null;
-    const terminal = items.findIndex(item => item.action === 'openTerminalHere');
-    if (copilot && terminal >= 0) items.splice(terminal + 1, 0, copilot);
-    return [...items, ...pluginItems.filter(item => item !== copilot || terminal < 0)];
+    return mergeFileExpMenuItems(slot, builtInItems, groups.flat());
 }
 
 export async function executeFileExpMenuItem(fileExp, item, context = null, options = {}) {
@@ -379,6 +378,7 @@ export async function executeFileExpMenuItem(fileExp, item, context = null, opti
         }),
         loadMenuPluginDependencies(plugin)
     ]);
+    if (options.isCurrent && !options.isCurrent()) return false;
     await options.onReady?.();
 
     const activation = {

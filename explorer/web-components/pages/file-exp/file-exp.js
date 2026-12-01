@@ -38,7 +38,7 @@ import {
     FILE_EXP_MENU_SLOTS,
     getBuiltInContextMenuItems,
     getBuiltInNewMenuItems,
-    resolveFileExpMenuItems,
+    mergeFileExpMenuItems,
     resolveDynamicFileExpMenuItems,
     executeFileExpMenuItem
 } from "./file-exp-menu-contributions.js";
@@ -98,6 +98,17 @@ import {
 import { emitAuditEvent } from "../../../services/audit/auditService.js";
 
 const LARGE_FILE_PREVIEW_LIMIT_BYTES = 1.5 * 1024 * 1024; // ~1.5MB safety window before transport limits
+
+function contextMenuKey(fileExp, path, type, name) {
+    const normalizedPath = fileExp.normalizePath(path || '');
+    return JSON.stringify([normalizedPath, type || 'file', name || normalizedPath.split('/').pop() || '',
+        fileExp.normalizePath(fileExp.state.path || '/'), fileExp.state.workspaceVersion || 0]);
+}
+
+function showMenuLoading(items, selection) {
+    return items.map(item => selection && item.id === selection.id && item.menuEpoch === selection.menuEpoch
+        && item.slot === selection.slot ? { ...item, loading: true } : item);
+}
 const LARGE_FILE_PREVIEW_LINES = 400;
 const EDITOR_EXTERNAL_CHECK_INTERVAL_MS = 30000;
 
@@ -628,10 +639,11 @@ export class FileExp {
         const slot = String(type || targetEntry?.type || 'file') === 'directory'
             ? FILE_EXP_MENU_SLOTS.contextDirectory
             : FILE_EXP_MENU_SLOTS.contextFile;
-        return resolveFileExpMenuItems(slot, targetEntry || {
-            path: normalizedPath,
-            type: type || 'file'
-        }, builtInItems);
+        const key = contextMenuKey(this, normalizedPath, type || targetEntry?.type, targetEntry?.name);
+        const cached = this.contextMenuCache;
+        const plugins = this.state.openMenuPath === normalizedPath && cached?.key === key
+            && cached.epoch === this.contextMenuRequest ? cached.items : [];
+        return showMenuLoading(mergeFileExpMenuItems(slot, builtInItems, plugins), this.loadingMenuSelection);
     }
 
     renderToolbarMenuItems() {
@@ -655,14 +667,20 @@ export class FileExp {
         const builtInItems = getBuiltInNewMenuItems(this);
         const request = this.toolbarMenuRequest = (this.toolbarMenuRequest || 0) + 1;
         const path = this.state.path;
+        const workspaceVersion = this.state.workspaceVersion;
+        this.toolbarMenuContext = { path, workspaceVersion, epoch: request };
         this.toolbarMenuResolved = false;
         this.toolbarMenuItems = builtInItems;
         this.renderToolbarMenuItems();
-        resolveDynamicFileExpMenuItems(this, FILE_EXP_MENU_SLOTS.newMenu, null, builtInItems).then(items => {
-            if (request !== this.toolbarMenuRequest || path !== this.state.path) return;
-            this.toolbarMenuItems = items;
-            this.toolbarMenuResolved = true;
+        const publish = items => {
+            if (request !== this.toolbarMenuRequest || path !== this.state.path || workspaceVersion !== this.state.workspaceVersion) return;
+            this.toolbarMenuItems = showMenuLoading(items.map(item => item.source === 'plugin' ? { ...item, menuEpoch: request } : item), this.loadingMenuSelection);
             this.renderToolbarMenuItems();
+        };
+        resolveDynamicFileExpMenuItems(this, FILE_EXP_MENU_SLOTS.newMenu, null, builtInItems, publish).then(items => {
+            if (request !== this.toolbarMenuRequest || path !== this.state.path || workspaceVersion !== this.state.workspaceVersion) return;
+            publish(items);
+            this.toolbarMenuResolved = true;
         }).catch(error => console.error('[menu plugins]', error));
         return this.toolbarMenuItems;
     }
@@ -679,12 +697,25 @@ export class FileExp {
         const builtInItems = getBuiltInContextMenuItems(this, targetEntry);
         const request = this.contextMenuRequest = (this.contextMenuRequest || 0) + 1;
         this.contextMenuResolved = null;
+        this.contextMenuCache = null;
+        const key = contextMenuKey(this, normalizedPath, targetEntry.type, targetEntry.name);
         const items = builtInItems;
         this.publishMenuItems(this.getContextAppMenu(normalizedPath), items);
-        resolveDynamicFileExpMenuItems(this, slot, targetEntry, builtInItems).then(resolved => {
-            if (request !== this.contextMenuRequest || this.state.openMenuPath !== normalizedPath) return;
+        const publish = resolved => {
+            const currentEntry = this.getEntryByPath(normalizedPath) || { path: normalizedPath, type: 'file' };
+            if (request !== this.contextMenuRequest || this.state.openMenuPath !== normalizedPath
+                || key !== contextMenuKey(this, normalizedPath, currentEntry.type, currentEntry.name)) return;
+            this.contextMenuCache = { key, epoch: request,
+                items: resolved.filter(item => item.source === 'plugin').map(item => ({ ...item, menuEpoch: request })) };
+            this.publishMenuItems(this.getContextAppMenu(normalizedPath),
+                this.getContextMenuItemsForEntry(normalizedPath, targetEntry.type, targetEntry));
+        };
+        resolveDynamicFileExpMenuItems(this, slot, targetEntry, builtInItems, publish).then(resolved => {
+            const currentEntry = this.getEntryByPath(normalizedPath) || { path: normalizedPath, type: 'file' };
+            if (request !== this.contextMenuRequest || this.state.openMenuPath !== normalizedPath
+                || key !== contextMenuKey(this, normalizedPath, currentEntry.type, currentEntry.name)) return;
+            publish(resolved);
             this.contextMenuResolved = normalizedPath;
-            this.publishMenuItems(this.getContextAppMenu(normalizedPath), resolved);
         }).catch(error => console.error('[menu plugins]', error));
         return items;
     }
@@ -755,17 +786,29 @@ export class FileExp {
             const appMenu = event?.target?.closest?.('app-menu') || event?.target;
             const currentItems = item.slot === FILE_EXP_MENU_SLOTS.newMenu
                 ? this.getToolbarMenuItems()
-                : this.getContextMenuItemsForEntry(item.entryPath, item.entryType).filter(entry => entry.source !== 'plugin').concat(item);
+                : this.getContextMenuItemsForEntry(item.entryPath, item.entryType);
+            const matches = entry => entry.source === 'plugin' && entry.id === item.id
+                && entry.pluginId === item.pluginId && entry.pluginAgent === item.pluginAgent
+                && entry.action === item.action && entry.slot === item.slot && entry.menuEpoch === item.menuEpoch;
+            const selected = currentItems.find(matches);
+            const isCurrent = () => isContextMenu
+                ? this.state.openMenuPath === item.entryPath && this.contextMenuCache?.epoch === item.menuEpoch
+                    && this.getContextMenuItemsForEntry(item.entryPath, item.entryType).some(matches)
+                : item.slot === FILE_EXP_MENU_SLOTS.newMenu && this.toolbarMenuContext?.epoch === item.menuEpoch
+                    && this.toolbarMenuContext.path === this.state.path
+                    && this.toolbarMenuContext.workspaceVersion === this.state.workspaceVersion
+                    && this.getToolbarMenuItems().some(matches);
+            if (!selected || !isCurrent() || (this.loadingMenuSelection && matches(this.loadingMenuSelection))) return false;
+            this.loadingMenuSelection = selected;
             this.publishMenuItems(appMenu, currentItems.map((entry) => (
                 entry.id === item.id ? { ...entry, loading: true } : entry
             )));
             try {
-                return await executeFileExpMenuItem(this, item, null, {
+                return await executeFileExpMenuItem(this, selected, null, {
+                    isCurrent,
                     onReady: () => {
                         if (isContextMenu) {
                             this.closeActionMenu(false);
-                        } else {
-                            this.publishMenuItems(appMenu, currentItems);
                         }
                     }
                 });
@@ -774,10 +817,14 @@ export class FileExp {
                 this.showStatus(error?.message || 'Plugin action failed.', true);
                 return false;
             } finally {
+                if (this.loadingMenuSelection === selected) this.loadingMenuSelection = null;
                 if (isContextMenu) {
-                    if (this.state.openMenuPath === item.entryPath) this.closeActionMenu(false);
+                    if (this.state.openMenuPath === item.entryPath && this.contextMenuRequest === item.menuEpoch) this.closeActionMenu(false);
                 } else {
-                    this.publishMenuItems(appMenu, currentItems);
+                    if (isCurrent()) {
+                        this.toolbarMenuItems = this.toolbarMenuItems.map(entry => matches(entry) ? { ...entry, loading: false } : entry);
+                        this.publishMenuItems(appMenu, this.toolbarMenuItems);
+                    }
                 }
             }
         }
@@ -1873,6 +1920,11 @@ export class FileExp {
     }
 
     setOpenMenuPath(pathValue, options = {}) {
+        if ((pathValue || null) !== (this.state.openMenuPath || null)) {
+            this.contextMenuRequest = (this.contextMenuRequest || 0) + 1;
+            this.contextMenuCache = null;
+            this.contextMenuResolved = null;
+        }
         return this.dispatchUi({
             type: FILE_EXP_UI_ACTIONS.SET_OPEN_MENU_PATH,
             payload: { path: pathValue }
