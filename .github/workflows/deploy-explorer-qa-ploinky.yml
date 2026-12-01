@@ -1661,7 +1661,10 @@ jobs:
           # enabled agents with the Router.
           update_kept_repos
           # Check the populated registry only after all retained and copied sources have been refreshed.
-          ploinky_locked profile check
+          if ! ploinky_locked profile check; then
+            echo "::error::Profile check failed after source refresh and image preparation; repositories and runtime tags may have changed. No restart has occurred."
+            exit 1
+          fi
           # Check the exact selected source and its dependency fingerprint after repository updates and before restart.
           # Both values arrive on stdin and are checked again inside the Box.
           if ! printf '%s\n%s\n' "$SCRIPTA_HEAD" "$SCRIPTA_DEPENDENCY_FINGERPRINT" | run_in_box 'set -eu

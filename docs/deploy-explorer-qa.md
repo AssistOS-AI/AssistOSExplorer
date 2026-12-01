@@ -166,7 +166,7 @@ owner of any architecture change needed to activate that lane.
 | Work | Command |
 | --- | --- |
 | Save the publication document | `ploinky edge set -` |
-| Select QA mode | Before recreating a present Box, `ploinky var PROD false` repairs retained production mode. On an existing Box, `ploinky var PROD false` then `ploinky profile qa` before any first start; repeat after the first-start block, including when the Box is newly created. After sources and enabled agents are refreshed, `ploinky profile check` refuses a missing profile before the restart |
+| Select QA mode | Before recreating a present Box, `ploinky var PROD false` repairs retained production mode. On an existing Box, `ploinky var PROD false` then `ploinky profile qa` before any first start; repeat after the first-start block, including when the Box is newly created. After sources and enabled agents are refreshed, `ploinky profile check` refuses a missing profile before the restart. Sources and runtime image tags may already have changed on failure; no restart has occurred |
 | Store Cloudflare and UserPersisto values | `ploinky var NAME --stdin`, with values only on SSH stdin |
 | Update the repository sources | `ploinky update repo` for each installed repository except the Bizanso and CSV Mail copies and PromotionScoutV2, then a fast-forward of the RoboTeam `link-install` checkouts `AdvancedLanguageAgent` and `DocumentationSkills` at the workspace root (each only when it exists), then `ploinky restart`, on every deploy |
 | Start | `ploinky --port 8097 start explorer --profile qa`, first when the graph is not running and again after the publication is saved |

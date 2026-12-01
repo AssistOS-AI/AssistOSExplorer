@@ -166,14 +166,16 @@ test('deploy: inventory sees refreshed sources and a populated registry before a
     const copies = body.indexOf('git -C "$GITHUB_WORKSPACE/.qa-bizanso-source" archive');
     const enabled = body.indexOf('ploinky_locked enable agent ScriptaHubAgent/scriptahubAgent');
     const refreshed = body.indexOf('\n          update_kept_repos\n');
-    const checks = [...body.matchAll(/^\s*ploinky_locked profile check$/gm)].map((match) => match.index);
+    const checks = [...body.matchAll(/^\s*if ! ploinky_locked profile check; then$/gm)].map((match) => match.index);
     const restart = body.indexOf('\n          ploinky_locked restart\n');
     assert.equal(checks.length, 1);
     assert.ok(first < copies && copies < enabled && enabled < refreshed && refreshed < checks[0] && checks[0] < restart);
 
     // Execute the actual profile commands in their workflow order with old or absent manifests.
     // Refresh replaces them; a genuinely incomplete refreshed source must still stop activation.
-    const commands = body.split('\n').filter((line) => /^\s*(?:ploinky_locked (?:var PROD false|profile qa|profile check)|update_kept_repos)$/.test(line)).map((line) => line.trim());
+    const commands = body.split('\n').filter((line) => /^\s*(?:ploinky_locked (?:var PROD false|profile qa)|update_kept_repos|if ! ploinky_locked profile check; then)$/.test(line))
+        .map((line) => line.trim() === 'if ! ploinky_locked profile check; then' ? 'ploinky_locked profile check' : line.trim());
+    assert.match(body, /Profile check failed after source refresh and image preparation; repositories and runtime tags may have changed\. No restart has occurred\./);
     for (const missing of ['false', 'true']) {
         const script = `set -e
 registry=old
