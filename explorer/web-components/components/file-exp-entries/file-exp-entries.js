@@ -101,7 +101,16 @@ export class FileExpEntries {
         if (this.pendingPatchFrame !== null) return;
         this.pendingPatchFrame = requestAnimationFrame(() => {
             this.pendingPatchFrame = null;
+            const host = this.getHostPresenter();
+            if (host?.stateStore && typeof host.stateStore.getState === 'function') {
+                this.snapshot = host.stateStore.getState();
+            } else if (host?.state) {
+                this.snapshot = host.state;
+            }
             this.patchRows();
+            if (host?.state?.openMenuPath) {
+                host.scheduleOpenActionMenuPosition?.();
+            }
         });
     }
 
@@ -458,7 +467,10 @@ export class FileExpEntries {
         if (!this.tbody) return;
         const host = this.getHostPresenter();
         if (!host) return;
-        const state = this.snapshot || host.state || {};
+        const liveState = host.stateStore && typeof host.stateStore.getState === 'function'
+            ? host.stateStore.getState()
+            : null;
+        const state = liveState || this.snapshot || host.state || {};
         const isTreeView = state.directoryViewMode === 'tree';
         const entries = Array.isArray(state.entries) ? state.entries : [];
         const items = isTreeView

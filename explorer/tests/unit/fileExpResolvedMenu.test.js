@@ -143,3 +143,64 @@ test('selection abandoned during dependency loading cannot activate after reopen
         delete globalThis.testMenuActivations;
     }
 });
+
+test('resize repatch reads live openMenuPath from stateStore instead of stale renderEntries snapshot', () => {
+    const target = { path: '/folder', name: 'folder', type: 'directory' };
+    let liveState = { path: '/', entries: [target], openMenuPath: null, directoryViewMode: 'list' };
+    let repositionCalls = 0;
+    const toggleCalls = [];
+    const ariaValues = [];
+    const appMenu = { getAttribute: () => null, setAttribute() {}, webSkelPresenter: { applyItems() {} } };
+    const trigger = { dataset: {}, setAttribute(name, value) { if (name === 'aria-expanded') ariaValues.push(value); } };
+    const dropdown = { id: '', querySelector: () => appMenu };
+    const container = {
+        dataset: {},
+        classList: { toggle(name, force) { if (name === 'open') toggleCalls.push(force); } },
+        querySelector(selector) {
+            return selector === '.action-menu-trigger' ? trigger : selector === '.action-menu-dropdown' ? dropdown : null;
+        },
+    };
+    const actionsCell = { classList: { contains: name => name === 'actions-cell' }, querySelector: () => container };
+    const cell = () => ({ replaceWith() {} });
+    const row = {
+        dataset: { entryPath: target.path, type: target.type },
+        classList: { toggle() {} },
+        removeAttribute() {},
+        children: [cell(), cell(), cell(), cell(), actionsCell],
+    };
+    const host = {
+        stateStore: { getState: () => liveState },
+        get state() { return liveState; },
+        normalizePath: value => String(value || ''),
+        joinPath: (base, name) => `${base === '/' ? '' : base}/${name}`,
+        formatBytes: () => '—',
+        formatDate: () => '—',
+        getContextMenuItemsForEntry: () => [{ id: 'achilles-cli:open-copilot-here', label: 'Open Copilot here' }],
+        scheduleOpenActionMenuPosition() { repositionCalls += 1; },
+    };
+    const entries = new FileExpEntries({ closest: () => ({ webSkelPresenter: host }) }, () => {});
+    entries.tbody = { children: [row], replaceChildren() {}, insertBefore() {} };
+    entries.scrollContainer = { clientHeight: 500, scrollTop: 0 };
+    entries.rowsByPath.set(target.path, row);
+    entries.createSelectCell = () => cell();
+    entries.applyColumnVisibility = () => {};
+
+    // First render captures an immutable snapshot before the context menu opens.
+    entries.renderEntries(liveState);
+    assert.deepEqual(toggleCalls, [false]);
+    assert.deepEqual(ariaValues, ['false']);
+
+    // Opening the menu updates stateStore to a new object without re-running renderEntries.
+    liveState = { ...liveState, openMenuPath: target.path };
+    const previousRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = callback => { callback(); return 1; };
+    try {
+        entries.handleResize();
+    } finally {
+        globalThis.requestAnimationFrame = previousRaf;
+    }
+
+    assert.equal(toggleCalls.at(-1), true);
+    assert.equal(ariaValues.at(-1), 'true');
+    assert.equal(repositionCalls, 1);
+});
