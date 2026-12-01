@@ -55,3 +55,12 @@ test('commit and conflict settings follow their own tool capabilities', async ()
     prompt.setState({ syncAvailable: false, resolveAvailable: true });
     assert.equal(prompt.conflictGroup.hidden, false);
 });
+
+test('the credentials template restricts conflict controls independently of repository visibility', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const template = await readFile(new URL('../../IDE-plugins/git-tool-button/components/git-credentials-prompt/git-credentials-prompt.html', import.meta.url), 'utf8');
+    const group = template.match(/<section[^>]*data-conflict-group[^>]*>([\s\S]*?)<\/section>/);
+    assert.ok(group);
+    assert.match(group[1], /id="gitCredentialsAutoresolve"/);
+    assert.doesNotMatch(group[1], /id="gitCredentialsShowAgentRepos"/);
+});
