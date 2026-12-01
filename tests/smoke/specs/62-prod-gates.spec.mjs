@@ -102,11 +102,15 @@ test('captured production policy controls Git and Marketplace', async ({ page },
     else await expect(item).toBeVisible();
   }
   await page.locator('#toolbarMenuButton').click();
-  const directory = await fileExp.evaluate(element => {
-    const state = element.webSkelPresenter?.state;
-    const entry = state?.entries?.find(item => item.type === 'directory' && item.name !== 'Confidential');
-    return entry ? `${String(state.path || '/').replace(/\/$/, '')}/${entry.name}` : null;
-  });
+  let directory;
+  await expect.poll(async () => {
+    directory = await fileExp.evaluate(element => {
+      const state = element.webSkelPresenter?.state;
+      const entry = state?.entries?.find(item => item.type === 'directory' && item.name !== 'Confidential');
+      return entry ? `${String(state.path || '/').replace(/\/$/, '')}/${entry.name}` : null;
+    });
+    return Boolean(directory);
+  }, { message: 'the smoke fixture must contain a non-confidential directory' }).toBe(true);
   expect(directory, 'the smoke fixture must contain a non-confidential directory').toBeTruthy();
   const row = page.locator('tr[data-entry-path]').filter({ has: page.locator('.action-menu-trigger') })
     .filter({ has: page.locator(`[data-action-menu="true"][data-entry-path=${JSON.stringify(directory)}]`) });
