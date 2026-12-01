@@ -16,6 +16,7 @@ export class GitCommitActions {
 
     afterRender() {
         this.commitMessageInput = this.element.querySelector('#gitCommitMessage');
+        this.commitMessageGroup = this.element.querySelector('.git-commit-message');
         this.syncButton = this.element.querySelector('.git-sync-button');
         this.actionsMenu = this.element.querySelector('#gitActionsMenu');
         this.actionsButton = this.element.querySelector('#gitActionsButton');
@@ -101,6 +102,8 @@ export class GitCommitActions {
             this.state.syncAvailable = next.syncAvailable === true;
         }
         if (this.syncButton) this.syncButton.hidden = !this.state.syncAvailable;
+        if (Object.prototype.hasOwnProperty.call(next, 'commitAvailable')) this.state.commitAvailable = next.commitAvailable === true;
+        if (this.commitMessageGroup) this.commitMessageGroup.hidden = this.state.commitAvailable !== true;
         if (Object.prototype.hasOwnProperty.call(next, 'hiddenActions')) {
             this.state.hiddenActions = Array.isArray(next.hiddenActions) ? [...next.hiddenActions] : [];
         }

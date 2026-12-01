@@ -45,7 +45,35 @@ test('captured production policy controls Git and Marketplace', async ({ page },
   const list = await send('tools/list', {}, session);
   expect(list.status()).toBe(200);
   const tools = (await list.json()).result.tools.map((tool) => tool.name);
-  expect(tools.includes('git_pull')).toBe(!production);
+  for (const name of ['git_pull', 'git_commit', 'git_push', 'git_branch_checkout', 'git_branch_create',
+    'git_branch_merge', 'git_init_repository', 'git_create_github_repository', 'git_clone_repository',
+    'git_submodule_add', 'git_resolve_conflict', 'git_remote_set', 'git_restore', 'git_checkout_conflict',
+    'git_stash', 'git_stash_pop']) {
+    expect(tools.includes(name), name).toBe(!production);
+  }
+  const explorerProofResponse = await page.request.get('/auth/token?agent=explorer');
+  expect(explorerProofResponse.ok()).toBe(true);
+  const explorerProof = (await explorerProofResponse.json()).browserMutation;
+  expect(explorerProof?.origin).toBe(origin);
+  const explorerHeaders = { ...headers, 'x-ploinky-browser-csrf-token': explorerProof.csrfToken };
+  const explorerSend = (method, params, extra = {}) => page.request.post('/explorer/mcp', {
+    headers: { ...explorerHeaders, ...extra },
+    data: { jsonrpc: '2.0', id: 2, method, params },
+  });
+  const explorerInit = await explorerSend('initialize', {
+    protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prod-gates-smoke', version: '1.0.0' },
+  });
+  expect(explorerInit.status()).toBe(200);
+  const explorerInitBody = await explorerInit.json();
+  const explorerSession = { 'mcp-session-id': explorerInit.headers()['mcp-session-id'],
+    'mcp-protocol-version': explorerInitBody.result.protocolVersion };
+  expect(explorerSession['mcp-session-id']).toBeTruthy();
+  const explorerList = await explorerSend('tools/list', {}, explorerSession);
+  expect(explorerList.status()).toBe(200);
+  const explorerTools = (await explorerList.json()).result.tools.map(tool => tool.name);
+  for (const name of ['add_skills_manifest_repo', 'set_skills_manifest_skill_enabled', 'remove_skills_manifest_repo']) {
+    expect(explorerTools.includes(name), name).toBe(!production);
+  }
   const repoPath = process.env.SMOKE_GIT_STATUS_PATH || '.';
   const status = await send('tools/call', { name: 'git_status', arguments: { path: repoPath } }, session);
   expect(status.status()).toBe(200);
@@ -64,6 +92,30 @@ test('captured production policy controls Git and Marketplace', async ({ page },
     expect(pull.status()).toBe(403);
     expect((await pull.json())?.error?.data?.code).toBe('PROD_DISABLED');
   }
+
+  const fileExp = page.locator('file-exp');
+  await expect.poll(() => fileExp.evaluate(element => element.webSkelPresenter?.toolbarMenuResolved === true)).toBe(true);
+  await page.locator('#toolbarMenuButton').click();
+  for (const label of ['Clone repository', 'Add new repository']) {
+    const item = page.getByRole('menuitem', { name: label, exact: true });
+    if (production) await expect(item).toHaveCount(0);
+    else await expect(item).toBeVisible();
+  }
+  await page.locator('#toolbarMenuButton').click();
+  const directory = await fileExp.evaluate(element => {
+    const state = element.webSkelPresenter?.state;
+    const entry = state?.entries?.find(item => item.type === 'directory' && item.name !== 'Confidential');
+    return entry ? `${String(state.path || '/').replace(/\/$/, '')}/${entry.name}` : null;
+  });
+  expect(directory, 'the smoke fixture must contain a non-confidential directory').toBeTruthy();
+  const row = page.locator('tr[data-entry-path]').filter({ has: page.locator('.action-menu-trigger') })
+    .filter({ has: page.locator(`[data-action-menu="true"][data-entry-path=${JSON.stringify(directory)}]`) });
+  await row.locator('.action-menu-trigger').click();
+  await expect.poll(() => fileExp.evaluate((element, selected) => element.webSkelPresenter?.contextMenuResolved === selected, directory)).toBe(true);
+  const skills = row.getByRole('menuitem', { name: 'Manage skills', exact: true });
+  if (production) await expect(skills).toHaveCount(0);
+  else await expect(skills).toBeVisible();
+  await row.locator('.action-menu-trigger').click();
 
   const launcher = page.locator('#fileExpToolbarPluginsDropdown [data-app-plugin-key="gitAgent/git"] #gitButton[data-local-action="openGitPanel"]');
   await expect(launcher).toBeAttached({ timeout: 30000 });

@@ -165,6 +165,7 @@ export function createGitCommitUI(ctx) {
             credentialsDirty: Boolean(state.credentialsDirty),
             credentialsAuthAction: pendingTokenRemoval ? state.credentialsAuthAction : null,
             syncAvailable: state.syncAvailable === true,
+            resolveAvailable: (state.availableGitTools || []).includes('git_resolve_conflict'),
             autocommitDirty: Boolean(state.autocommitDirty),
             autoresolveDirty: Boolean(state.autoresolveDirty),
             tokenStored,
@@ -502,6 +503,7 @@ export function createGitCommitUI(ctx) {
         if (presenter?.setState) {
             presenter.setState({
                 syncAvailable: state.syncAvailable === true,
+                commitAvailable: (state.availableGitTools || []).includes('git_commit'),
                 actionsDisabled: disabled,
                 hiddenActions: [...new Set([
                     ...(actionHasPendingMerge ? ['push', 'stash', 'unstash'] : []),

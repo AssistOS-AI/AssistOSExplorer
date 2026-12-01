@@ -21,10 +21,11 @@ async function openEditSkillsManifestModal(context) {
 
 async function canEditSkillsManifest() {
     try {
-        const response = await fetch('/api/marketplace/agents', { credentials: 'include', headers: { Accept: 'application/json' } });
-        if (!response.ok) return false;
-        const data = await response.json();
-        return data?.marketplace?.permissions?.production === false;
+        const tools = await assistOS.appServices.getClient('explorer').listTools();
+        if (!Array.isArray(tools)) return false;
+        const names = new Set(tools.map(tool => tool?.name));
+        return ['add_skills_manifest_repo', 'set_skills_manifest_skill_enabled', 'remove_skills_manifest_repo']
+            .every(name => names.has(name));
     } catch {
         return false;
     }

@@ -327,6 +327,33 @@ export function resolveFileExpMenuItems(slot, target = null, builtInItems = []) 
     return [...items, ...pluginItems.filter(item => item !== copilot || terminal < 0)];
 }
 
+export async function resolveDynamicFileExpMenuItems(fileExp, slot, target = null, builtInItems = []) {
+    const context = await buildFileExpMenuContext(fileExp, slot, target);
+    const plugins = getApplicationPluginsForSlot(slot, { contributionType: MENU_CONTRIBUTION_TYPE });
+    const staticItems = getPluginMenuItems(slot, target);
+    const groups = await Promise.all(plugins.map(async (plugin, index) => {
+        try {
+            const module = await loadMenuContributionModule(plugin);
+            if (typeof module.getMenuItems !== 'function') return [staticItems[index]];
+            const items = await module.getMenuItems({ slot, context, plugin });
+            return (Array.isArray(items) ? items : []).map(item => ({
+                ...staticItems[index], ...item, slot, source: 'plugin',
+                pluginId: normalizePath(plugin?.id), pluginAgent: normalizePath(plugin?.agent)
+            }));
+        } catch (error) {
+            console.error(encodeMenuPluginError(plugin, error));
+            return [];
+        }
+    }));
+    const pluginItems = groups.flat();
+    const items = [...builtInItems];
+    const copilot = slot === FILE_EXP_MENU_SLOTS.contextDirectory
+        ? pluginItems.find(item => item.pluginId === 'achilles-cli-copilot') : null;
+    const terminal = items.findIndex(item => item.action === 'openTerminalHere');
+    if (copilot && terminal >= 0) items.splice(terminal + 1, 0, copilot);
+    return [...items, ...pluginItems.filter(item => item !== copilot || terminal < 0)];
+}
+
 export async function executeFileExpMenuItem(fileExp, item, context = null, options = {}) {
     const pluginId = normalizePath(item?.pluginId);
     const pluginAgent = normalizePath(item?.pluginAgent);
@@ -372,6 +399,10 @@ export async function executeFileExpMenuItem(fileExp, item, context = null, opti
             }
         }
     };
+    if (item.action && typeof module?.executeMenuAction === 'function') {
+        await module.executeMenuAction({ ...activation, action: item.action });
+        return true;
+    }
     if (typeof module?.activateMenuItem === 'function') {
         await module.activateMenuItem(activation);
         return true;

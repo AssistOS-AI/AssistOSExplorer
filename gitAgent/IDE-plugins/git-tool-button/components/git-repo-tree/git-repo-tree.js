@@ -345,7 +345,11 @@ export class GitRepoTree {
             ['createBranchFromRepoRow', 'New branch...', 'git_branch_create'],
             ['mergeBranchFromRepoRow', 'Merge into current...', 'git_branch_merge']
         ].filter(([, , tool]) => !Array.isArray(this.state.availableGitTools) || this.state.availableGitTools.includes(tool));
-        if (!branchActions.length) return null;
+        if (!branchActions.length) {
+            branchMenu.appendChild(gitIcon);
+            branchMenu.appendChild(branchName);
+            return branchMenu;
+        }
         for (const [action, text] of branchActions) {
             const item = document.createElement('div');
             item.className = 'git-file-menu-item git-branch-menu-item';

@@ -6,6 +6,10 @@ git-commit-actions {
     display: none;
 }
 
+.git-commit-message[hidden] {
+    display: none;
+}
+
 .git-menu-item[hidden] {
     display: none;
 }

@@ -32,7 +32,26 @@ test('Git action controls follow the filtered tool list', async () => {
     });
     ui.updateCommitButtons();
     assert.deepEqual(updates.at(-1).hiddenActions, ['commit', 'commitPush', 'push', 'stash', 'unstash', 'pull', 'pullRebase']);
+    assert.equal(updates.at(-1).commitAvailable, false);
     state.availableGitTools = ['git_commit', 'git_push', 'git_pull', 'git_stash', 'git_stash_pop'];
     ui.updateCommitButtons();
     assert.deepEqual(updates.at(-1).hiddenActions, []);
+    assert.equal(updates.at(-1).commitAvailable, true);
+});
+
+test('commit and conflict settings follow their own tool capabilities', async () => {
+    const { GitCommitActions } = await import('../../IDE-plugins/git-tool-button/components/git-commit-actions/git-commit-actions.js');
+    const { GitCredentialsPrompt } = await import('../../IDE-plugins/git-tool-button/components/git-credentials-prompt/git-credentials-prompt.js');
+    const commit = new GitCommitActions({}, () => {});
+    commit.commitMessageGroup = { hidden: false };
+    commit.setState({ syncAvailable: false, commitAvailable: true });
+    assert.equal(commit.commitMessageGroup.hidden, false);
+    commit.setState({ commitAvailable: false });
+    assert.equal(commit.commitMessageGroup.hidden, true);
+    const prompt = new GitCredentialsPrompt({ classList: { toggle() {} } }, () => {});
+    prompt.conflictGroup = { hidden: false };
+    prompt.setState({ syncAvailable: true, resolveAvailable: false });
+    assert.equal(prompt.conflictGroup.hidden, true);
+    prompt.setState({ syncAvailable: false, resolveAvailable: true });
+    assert.equal(prompt.conflictGroup.hidden, false);
 });

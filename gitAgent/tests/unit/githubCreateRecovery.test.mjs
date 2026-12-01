@@ -263,3 +263,30 @@ test('executed menu releases loader after unknown creation outcome without refre
     } }), { message: unknownOutcome });
     assert.equal(loaders, 0);
 });
+
+test('repository menus use capabilities for the selected operation, without coupling unrelated tools', async () => {
+    const cloneSource = (await fs.readFile(new URL('../../IDE-plugins/git-clone-repository/menu-contributions.js', import.meta.url), 'utf8'))
+        .replace(/^import[^\n]*\n/gm, '').replaceAll('export async function', 'async function');
+    for (const [source, outside, inside] of [
+        [menuSource, 'git_init_repository', 'git_submodule_add'],
+        [cloneSource, 'git_clone_repository', 'git_submodule_add'],
+    ]) {
+        let parent = false;
+        let available = [outside];
+        const getItems = vm.runInNewContext(`${source}\ngetMenuItems;`, {
+            callAgentTool: async () => parent ? { ok: true, repoPath: '/repo' } : { ok: false },
+            parseToolResult: raw => raw,
+            listAvailableGitTools: async () => available,
+            hasGitTools: async (_sdk, required) => required.every(name => available.includes(name)),
+            assistOS: { appServices: {} },
+        });
+        const input = { context: { slot: 'file-exp:new-menu', currentFsPath: '/workspace' }, plugin: {} };
+        assert.equal((await getItems(input)).length, 1);
+        parent = true;
+        assert.equal((await getItems(input)).length, 0);
+        available = [inside];
+        assert.equal((await getItems(input)).length, 1);
+        parent = false;
+        assert.equal((await getItems(input)).length, 0);
+    }
+});

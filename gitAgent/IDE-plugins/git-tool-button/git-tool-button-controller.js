@@ -612,7 +612,7 @@ export function attachGitController(fileExp) {
     };
 
     async function openGitPanel(options = {}) {
-        ensureAutocommitTimer();
+        ensureAutocommitTimer().catch(() => clearAutocommitTimer());
         const conflictSyncPromise = syncConflictFlagFromRepos();
         const closed = assistOS.UI.openPluginPanel('gitAgent/git', {
             panelNavigation: { path: options.selectedRepoPath || '' },
@@ -623,27 +623,27 @@ export function attachGitController(fileExp) {
     }
 
     updateGitButtonIndicator();
-    ensureAutocommitTimer();
+    ensureAutocommitTimer().catch(() => clearAutocommitTimer());
     const handleStorageEvent = (event) => {
         if (!event?.key) return;
         if (event.key.startsWith('webskel.git.autocommit.')) {
-            ensureAutocommitTimer();
+            ensureAutocommitTimer().catch(() => clearAutocommitTimer());
             return;
         }
         if (event.key === 'webskel.git.conflicts') {
             updateGitButtonIndicator();
-            ensureAutocommitTimer();
+            ensureAutocommitTimer().catch(() => clearAutocommitTimer());
         }
         if (event.key === 'webskel.git.errors') {
             updateGitButtonIndicator();
         }
     };
     const handleAutocommitSettingsChanged = () => {
-        ensureAutocommitTimer();
+        ensureAutocommitTimer().catch(() => clearAutocommitTimer());
     };
     const handleAutocommitReset = () => {
         clearAutocommitTimer();
-        ensureAutocommitTimer();
+        ensureAutocommitTimer().catch(() => clearAutocommitTimer());
     };
     const handleAutocommitStop = (event) => {
         clearAutocommitTimer();
@@ -659,14 +659,14 @@ export function attachGitController(fileExp) {
             await fileExp.refresh();
         }
         await syncConflictFlagFromRepos();
-        ensureAutocommitTimer();
+        ensureAutocommitTimer().catch(() => clearAutocommitTimer());
     };
     const handleGitPanelClosed = () => {
         updateGitButtonIndicator();
         syncConflictFlagFromRepos()
             .catch(() => {})
             .finally(() => {
-                ensureAutocommitTimer();
+                ensureAutocommitTimer().catch(() => clearAutocommitTimer());
             });
     };
 

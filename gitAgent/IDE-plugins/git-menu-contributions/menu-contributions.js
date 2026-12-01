@@ -1,4 +1,4 @@
-import { hasGitTools } from '../git-tool-button/utils/git-sync-permission.mjs';
+import { hasGitTools, listAvailableGitTools } from '../git-tool-button/utils/git-sync-permission.mjs';
 import { callAgentTool, parseToolResult } from "/explorer/services/infrastructure/explorerApi.js";
 import { beginRepositoryLoader, endRepositoryLoader } from "../git-tool-button/components/git-repository-modal-shared/repository-loader.js";
 
@@ -62,6 +62,10 @@ async function executeAddRepository({ context, host }) {
     try {
         const parentRepoInfo = await callGitTool('git_info', { path: basePath });
         submoduleMode = Boolean(parentRepoInfo?.ok && parentRepoInfo?.repoPath);
+        if (submoduleMode && !await hasGitTools(assistOS.appServices, ['git_submodule_add'])) {
+            host?.showStatus?.('This repository action is unavailable.', true);
+            return;
+        }
         result = await openAddRepositoryModal(basePath, { submoduleMode });
     } finally {
         endRepositoryLoader();
@@ -99,6 +103,10 @@ async function executeAddRepository({ context, host }) {
 
         const githubTarget = parseGithubTarget(remoteUrl, owner, name);
         if (githubTarget) {
+            if (!await hasGitTools(assistOS.appServices, ['git_create_github_repository'])) {
+                host?.showStatus?.('This repository action is unavailable.', true);
+                return;
+            }
             const createResult = await callGitTool('git_create_github_repository', {
                 path: basePath,
                 owner: githubTarget.owner,
@@ -118,6 +126,10 @@ async function executeAddRepository({ context, host }) {
 
         if (!remoteUrl) {
             throw new Error('Remote URL is required.');
+        }
+        if (!await hasGitTools(assistOS.appServices, ['git_init_repository'])) {
+            host?.showStatus?.('This repository action is unavailable.', true);
+            return;
         }
         const initResult = await callGitTool('git_init_repository', {
             path: basePath,
@@ -162,7 +174,11 @@ export async function getMenuItems({ context, plugin }) {
         if (context?.isConfidential || !context?.currentFsPath) {
             return [];
         }
-        if (!await hasGitTools(assistOS.appServices, ["git_init_repository","git_create_github_repository","git_submodule_add"])) return [];
+        const parentRepo = await callGitTool('git_info', { path: context.currentFsPath });
+        const available = await listAvailableGitTools(assistOS.appServices);
+        const eligible = parentRepo?.ok && parentRepo?.repoPath
+            ? ['git_submodule_add'] : ['git_init_repository', 'git_create_github_repository'];
+        if (!eligible.some(name => available.includes(name))) return [];
         return [{
             id: 'git:add-repository',
             label: 'Add new repository',
@@ -201,7 +217,6 @@ export async function getMenuItems({ context, plugin }) {
 
 export async function executeMenuAction({ action, context, host }) {
     if (action === 'add-repository') {
-        if (!await hasGitTools(assistOS.appServices, ["git_init_repository","git_create_github_repository","git_submodule_add"])) return;
         await executeAddRepository({ context, host });
         return;
     }

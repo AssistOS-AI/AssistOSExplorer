@@ -18,7 +18,9 @@ export async function getMenuItems({ context, plugin }) {
     if (context?.isConfidential || !context?.currentFsPath) {
         return [];
     }
-    if (!await hasGitTools(assistOS.appServices, ["git_clone_repository","git_submodule_add"])) return [];
+    const parentRepo = await callGitTool('git_info', { path: context.currentFsPath });
+    const tool = parentRepo?.ok && parentRepo?.repoPath ? 'git_submodule_add' : 'git_clone_repository';
+    if (!await hasGitTools(assistOS.appServices, [tool])) return [];
     return [{
         id: 'git:clone-repository',
         label: 'Clone repository',
@@ -32,7 +34,6 @@ export async function executeMenuAction({ action, context, host }) {
         return;
     }
 
-    if (!await hasGitTools(assistOS.appServices, ["git_clone_repository","git_submodule_add"])) return;
     const basePath = String(context?.currentFsPath || context?.currentDirectory || context?.currentPath || '').trim();
     if (!basePath) {
         throw new Error('Missing target directory for repository clone.');
@@ -43,6 +44,10 @@ export async function executeMenuAction({ action, context, host }) {
     try {
         const parentRepoInfo = await callGitTool('git_info', { path: basePath });
         submoduleMode = Boolean(parentRepoInfo?.ok && parentRepoInfo?.repoPath);
+        if (!await hasGitTools(assistOS.appServices, [submoduleMode ? 'git_submodule_add' : 'git_clone_repository'])) {
+            host?.showStatus?.('This repository action is unavailable.', true);
+            return;
+        }
         result = await openCloneRepositoryModal(basePath, { submoduleMode });
     } finally {
         endRepositoryLoader();

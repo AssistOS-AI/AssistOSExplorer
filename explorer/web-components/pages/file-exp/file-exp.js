@@ -39,6 +39,7 @@ import {
     getBuiltInContextMenuItems,
     getBuiltInNewMenuItems,
     resolveFileExpMenuItems,
+    resolveDynamicFileExpMenuItems,
     executeFileExpMenuItem
 } from "./file-exp-menu-contributions.js";
 import { withGlobalLoader } from "../../../utils/globalLoader.js";
@@ -652,8 +653,17 @@ export class FileExp {
 
     refreshToolbarMenuItems() {
         const builtInItems = getBuiltInNewMenuItems(this);
-        this.toolbarMenuItems = resolveFileExpMenuItems(FILE_EXP_MENU_SLOTS.newMenu, null, builtInItems);
+        const request = this.toolbarMenuRequest = (this.toolbarMenuRequest || 0) + 1;
+        const path = this.state.path;
+        this.toolbarMenuResolved = false;
+        this.toolbarMenuItems = builtInItems;
         this.renderToolbarMenuItems();
+        resolveDynamicFileExpMenuItems(this, FILE_EXP_MENU_SLOTS.newMenu, null, builtInItems).then(items => {
+            if (request !== this.toolbarMenuRequest || path !== this.state.path) return;
+            this.toolbarMenuItems = items;
+            this.toolbarMenuResolved = true;
+            this.renderToolbarMenuItems();
+        }).catch(error => console.error('[menu plugins]', error));
         return this.toolbarMenuItems;
     }
 
@@ -667,8 +677,15 @@ export class FileExp {
             ? FILE_EXP_MENU_SLOTS.contextDirectory
             : FILE_EXP_MENU_SLOTS.contextFile;
         const builtInItems = getBuiltInContextMenuItems(this, targetEntry);
-        const items = resolveFileExpMenuItems(slot, targetEntry, builtInItems);
+        const request = this.contextMenuRequest = (this.contextMenuRequest || 0) + 1;
+        this.contextMenuResolved = null;
+        const items = builtInItems;
         this.publishMenuItems(this.getContextAppMenu(normalizedPath), items);
+        resolveDynamicFileExpMenuItems(this, slot, targetEntry, builtInItems).then(resolved => {
+            if (request !== this.contextMenuRequest || this.state.openMenuPath !== normalizedPath) return;
+            this.contextMenuResolved = normalizedPath;
+            this.publishMenuItems(this.getContextAppMenu(normalizedPath), resolved);
+        }).catch(error => console.error('[menu plugins]', error));
         return items;
     }
 
@@ -738,7 +755,7 @@ export class FileExp {
             const appMenu = event?.target?.closest?.('app-menu') || event?.target;
             const currentItems = item.slot === FILE_EXP_MENU_SLOTS.newMenu
                 ? this.getToolbarMenuItems()
-                : this.getContextMenuItemsForEntry(item.entryPath, item.entryType);
+                : this.getContextMenuItemsForEntry(item.entryPath, item.entryType).filter(entry => entry.source !== 'plugin').concat(item);
             this.publishMenuItems(appMenu, currentItems.map((entry) => (
                 entry.id === item.id ? { ...entry, loading: true } : entry
             )));

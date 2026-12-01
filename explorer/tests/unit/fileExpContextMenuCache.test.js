@@ -144,7 +144,7 @@ test('terminal directory canonicalization preserves literal Unicode, spaces, has
     assert.equal(canonicalTerminalDirectoryPath('/a/../b'), null);
 });
 
-test('context menu renders plugin metadata synchronously without loading plugin code', async () => {
+test('context menu publishes dynamically resolved contributions after its synchronous built-ins', async () => {
     const previousWindow = globalThis.window;
     globalThis.window = {
         assistOS: {
@@ -156,7 +156,7 @@ test('context menu renders plugin metadata synchronously without loading plugin 
                         contributionType: 'menu',
                         label: 'Calculated plugin',
                         icon: '/plugin.svg',
-                        menuModuleUrl: '/plugin.js'
+                        menuModuleUrl: 'data:text/javascript,export async function getMenuItems(){return [{id:%22dynamic%22,label:%22Dynamic plugin%22,action:%22open%22}]}',
                     }]
                 }
             }
@@ -175,11 +175,12 @@ test('context menu renders plugin metadata synchronously without loading plugin 
 
     try {
         const items = await FileExp.prototype.refreshContextMenuItems.call(fileExp, target.path);
-        const pluginItem = items.find((item) => item.source === 'plugin');
-        assert.equal(pluginItem.label, 'Calculated plugin');
+        assert.equal(items.some(item => item.source === 'plugin'), false);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const pluginItem = publishedSnapshots.at(-1).find(item => item.source === 'plugin');
+        assert.equal(pluginItem.label, 'Dynamic plugin');
+        assert.equal(pluginItem.action, 'open');
         assert.equal(pluginItem.icon, '/plugin.svg');
-        assert.equal(pluginItem.loading, undefined);
-        assert.deepEqual(publishedSnapshots.at(-1), items);
     } finally {
         globalThis.window = previousWindow;
     }

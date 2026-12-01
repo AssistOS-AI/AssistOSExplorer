@@ -63,6 +63,7 @@ export class GitCredentialsPrompt {
         this.githubActions = this.element.querySelector('.git-github-actions');
         this.githubDisconnectButton = this.element.querySelector('[data-local-action="disconnectGithubAuth"]');
         this.autosyncGroup = this.element.querySelector('[data-autosync-group]');
+        this.conflictGroup = this.element.querySelector('[data-conflict-group]');
         this.autocommitIntervalInput = this.element.querySelector('#gitCredentialsAutocommitInterval');
         this.autocommitReposContainer = this.element.querySelector('#gitCredentialsAutocommitRepos');
         this.autocommitToggleAllInput = this.element.querySelector('#gitCredentialsAutocommitToggleAll');
@@ -544,6 +545,8 @@ export class GitCredentialsPrompt {
             this.state.syncAvailable = next.syncAvailable === true;
         }
         if (this.autosyncGroup) this.autosyncGroup.hidden = this.state.syncAvailable !== true;
+        if (Object.prototype.hasOwnProperty.call(next, 'resolveAvailable')) this.state.resolveAvailable = next.resolveAvailable === true;
+        if (this.conflictGroup) this.conflictGroup.hidden = this.state.resolveAvailable !== true;
         if (Object.prototype.hasOwnProperty.call(next, 'credentialsAuthAction')) {
             this.state.credentialsAuthAction = next.credentialsAuthAction || null;
         }
