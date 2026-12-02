@@ -56,7 +56,7 @@ function createListener(id, socketPath, { store, log }) {
                         const body = await readJson(req);
                         if (body?.protocol !== 'https' || body?.host !== GIT_HOST) return send(res, 404, { error: 'Not found' });
                         const credential = await store.read(id);
-                        if (!credential.readable) return send(res, 404, { error: 'Not found' });
+                        if (!credential.readable || !credential.secret?.token) return send(res, 404, { error: 'Not found' });
                         log(`git credential served robot=${id} host=${GIT_HOST}`);
                         send(res, 200, { username: credential.secret.username, password: credential.secret.token });
                     } catch {

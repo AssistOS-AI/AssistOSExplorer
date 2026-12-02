@@ -3,7 +3,7 @@ import { isAdminActor } from './request-identity.mjs';
 
 // Robot git credentials (GitHub only). RoboWork stores the encrypted token and serves it to the robot's git
 // credential helper; RoboTeam decides who may save or remove it. The token passes through this module once,
-// on save, straight into the RoboWork call: it is never logged, stored, projected or returned.
+// on save into RoboWork, or on a dedicated read back to verified gitAgent execution. Public projections never include it.
 
 export const CREDENTIALS_FORBIDDEN = 'ROBOT_CREDENTIALS_FORBIDDEN';
 export const CREDENTIALS_INVALID = 'ROBOT_CREDENTIALS_INVALID';
@@ -49,6 +49,9 @@ export function publicCredentialMetadata(metadata) {
         email: text(metadata.email),
         savedBy: { id: normalizeUserId(savedBy.id), username: text(savedBy.username) },
         savedAt: text(metadata.savedAt),
+        activeMethod: metadata.activeMethod || 'token',
+        methods: { github: metadata.methods?.github === true, token: metadata.methods?.token === true },
+        githubUser: metadata.githubUser ? { login: text(metadata.githubUser.login), name: text(metadata.githubUser.name), email: text(metadata.githubUser.email) } : null,
     };
 }
 
@@ -59,20 +62,18 @@ export function credentialSummary(status) {
     return {
         configured: true,
         readable: status.readable !== false,
-        githubLogin: metadata.githubLogin,
-        savedBy: metadata.savedBy,
-        savedAt: metadata.savedAt,
+        ...metadata,
     };
 }
 
-// Only administrators configure robot git credentials: they list, save, overwrite and remove them.
+// Every signed-in workspace user can configure robot Git credentials.
 export function mayManageCredentials(user) {
-    return user?.canAdmin === true;
+    return Boolean(user?.id) && !user?.roles?.includes('guest');
 }
 
-function requireAdministrator(user) {
+function requireCredentialUser(user) {
     if (!mayManageCredentials(user)) {
-        throw failure('Only administrators can configure the git credentials of robots.', CREDENTIALS_FORBIDDEN, 403);
+        throw failure('Sign in to configure robot Git credentials.', CREDENTIALS_FORBIDDEN, 403);
     }
 }
 
@@ -130,14 +131,32 @@ export class RobotGitCredentials {
     }
 
     async targets(user) {
-        requireAdministrator(user);
+        requireCredentialUser(user);
         const robots = await this.robotStore.list();
         const listed = await Promise.all(robots.map(async (robot) => ({ ...robotReference(robot), credentials: await this.summary(robot.id) })));
         return { ok: true, robots: listed, canAdmin: user.canAdmin === true, userId: user.id };
     }
 
+    async read(user, input = {}) {
+        requireCredentialUser(user);
+        const robot = await this.robotById(input.robotId);
+        return this.roboWork.call('robot_git_credentials_read', { robotId: robot.id });
+    }
+
+    async update(user, input = {}) {
+        requireCredentialUser(user);
+        const robot = await this.robotById(input.robotId);
+        return this.withRobotLock(robot.id, async () => {
+            const result = await this.roboWork.call('robot_git_credentials_update', {
+                ...input, robotId: robot.id, savedBy: { id: user.id, username: user.username },
+                workspaceDefault: robot.name === DEFAULT_ROBOT_NAME,
+            });
+            return { ok: true, metadata: publicCredentialMetadata(result.metadata) };
+        });
+    }
+
     async save(user, input = {}) {
-        requireAdministrator(user);
+        requireCredentialUser(user);
         const robot = await this.robotById(input.robotId);
         const token = tokenField(input);
         const githubLogin = field(input, 'githubLogin', { required: true });
@@ -154,7 +173,7 @@ export class RobotGitCredentials {
     }
 
     async remove(user, robot) {
-        requireAdministrator(user);
+        requireCredentialUser(user);
         return this.withRobotLock(robot.id, async () => {
             const current = await this.summary(robot.id);
             const workspaceDefault = robot.name === DEFAULT_ROBOT_NAME;
@@ -167,7 +186,7 @@ export class RobotGitCredentials {
     }
 
     async removeById(user, robotId) {
-        requireAdministrator(user);
+        requireCredentialUser(user);
         return this.remove(user, await this.robotById(robotId));
     }
 }

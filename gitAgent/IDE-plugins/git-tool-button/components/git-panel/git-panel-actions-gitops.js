@@ -13,11 +13,6 @@ import {
     normalizeGitAuthMethod,
     normalizeGitStatusPayload
 } from "./git-panel-utils.js";
-import {
-    getGithubRepositoryApiUrl,
-    getGithubRepositoryCreateUrl,
-    parseGithubRepositoryRemote
-} from "./github-remote-utils.js";
 import { snapshotSelectionEntry, selectChangedPaths } from "./git-panel-selection.js";
 
 export function createGitOpsActions(ctx) {
@@ -134,126 +129,13 @@ export function createGitOpsActions(ctx) {
         };
     };
 
-    const assertGithubTokenAvailableForRemoteCreate = async () => {
-        const token = await service.getStoredGitToken?.();
-        if (!token) {
-            throw new Error('GitHub authentication is required to create the remote repository.');
-        }
-        return token;
-    };
-
     const gitPushWithToken = async (repoPath, _token = null) => {
         const payload = { path: repoPath };
         await service.gitPush(payload);
     };
 
     const gitPushAfterEnsuringRemote = async (repoPath) => {
-        await service.gitPush({ path: repoPath }, { beforeMutation: () => ensureRemoteExists(repoPath) });
-    };
-
-    const getRemoteUrl = async (repoPath) => {
-        try {
-            const infoText = await service.gitInfo(repoPath);
-            const info = parseJsonToolResult(infoText) || {};
-            return String(info.remoteUrl || info.remotes?.origin || '').trim();
-        } catch {
-            return '';
-        }
-    };
-
-    const getRepoNameFromRemote = (remoteUrl) => {
-        return parseGithubRepositoryRemote(remoteUrl)?.repo || '';
-    };
-
-    const getGithubOwnerAndRepo = (remoteUrl) => {
-        return parseGithubRepositoryRemote(remoteUrl);
-    };
-
-    const githubRepoExists = async (owner, repo) => {
-        const token = await service.getStoredGitToken?.();
-        if (!token) return false;
-        const response = await fetch(getGithubRepositoryApiUrl(owner, repo), {
-            method: 'HEAD',
-            headers: {
-                Accept: 'application/vnd.github+json',
-                Authorization: `Bearer ${token}`,
-                'User-Agent': 'ploinky-git-agent'
-            }
-        });
-        return response.ok;
-    };
-
-    const getAuthenticatedGithubLogin = async (token) => {
-        const response = await fetch('https://api.github.com/user', {
-            method: 'GET',
-            headers: {
-                Accept: 'application/vnd.github+json',
-                Authorization: `Bearer ${token}`,
-                'User-Agent': 'ploinky-git-agent'
-            }
-        });
-        if (!response.ok) {
-            throw new Error('GitHub authentication is required to create the remote repository.');
-        }
-        const payload = await response.json().catch(() => ({}));
-        const login = String(payload?.login || '').trim();
-        if (!login) {
-            throw new Error('GitHub authentication did not return an account login.');
-        }
-        return login;
-    };
-
-    const readGithubErrorMessage = async (response) => {
-        const text = await response.text().catch(() => '');
-        if (!text) return '';
-        try {
-            const payload = JSON.parse(text);
-            return String(payload?.message || text).trim();
-        } catch {
-            return text.trim();
-        }
-    };
-
-    const createGithubRepository = async (owner, repoName) => {
-        const token = await assertGithubTokenAvailableForRemoteCreate();
-        const login = await getAuthenticatedGithubLogin(token);
-        const createUrl = getGithubRepositoryCreateUrl(owner, login);
-        const response = await fetch(createUrl, {
-            method: 'POST',
-            headers: {
-                Accept: 'application/vnd.github+json',
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': 'ploinky-git-agent'
-            },
-            body: JSON.stringify({
-                name: repoName,
-                auto_init: false
-            })
-        });
-        if (!response.ok) {
-            const message = await readGithubErrorMessage(response);
-            throw new Error(message || `Cannot create GitHub repository ${owner}/${repoName} (${response.status}).`);
-        }
-        const result = await response.json();
-        return { ok: true, htmlUrl: result?.html_url || '', cloneUrl: result?.clone_url || '' };
-    };
-
-    const ensureRemoteExists = async (repoPath) => {
-        const remoteUrl = await getRemoteUrl(repoPath);
-        if (!remoteUrl) return;
-        const parsed = getGithubOwnerAndRepo(remoteUrl);
-        if (!parsed) return;
-        if (parsed.canonicalUrl && remoteUrl !== parsed.canonicalUrl) {
-            await service.gitRemoteSet?.({ path: repoPath, remote: 'origin', url: parsed.canonicalUrl });
-        }
-        const exists = await githubRepoExists(parsed.owner, parsed.repo);
-        if (!exists) {
-            await assertGithubTokenAvailableForRemoteCreate();
-            setStatusLine(`Remote "${parsed.owner}/${parsed.repo}" not found on GitHub. Creating...`);
-            await createGithubRepository(parsed.owner, parsed.repo);
-            setStatusLine(`Created remote "${parsed.owner}/${parsed.repo}".`);
-        }
+        await service.gitPush({ path: repoPath });
     };
 
     const applyGitIdentityForRepo = async (repoPath) => {
@@ -266,12 +148,7 @@ export function createGitOpsActions(ctx) {
         if (!name || !email) {
             return false;
         }
-        try {
-            await service.gitSetIdentity({ path: repoPath, name, email });
-            return true;
-        } catch {
-            return false;
-        }
+        return true;
     };
 
     const gitPullWithToken = async (repoPath, _token = null) => {

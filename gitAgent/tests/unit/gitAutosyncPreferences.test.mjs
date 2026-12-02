@@ -43,3 +43,18 @@ test('AutoSync preferences start unchecked and display saved repository selectio
         assert.equal(prompt.autocommitToggleAllInput.indeterminate, indeterminate);
     }
 });
+
+test('AutoSync is disabled without a saved choice and preserves an explicitly saved choice', async t => {
+    const { getAutocommitSettings, setAutocommitSettings } = await import('../../IDE-plugins/git-tool-button/components/git-panel/git-panel-utils.js');
+    const previous = globalThis.localStorage;
+    const values = new Map();
+    globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    t.after(() => { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous; });
+    assert.equal(getAutocommitSettings().enabled, false);
+    setAutocommitSettings({ enabled: true });
+    assert.equal(getAutocommitSettings().enabled, true);
+    setAutocommitSettings({ intervalMinutes: 10 });
+    assert.equal(getAutocommitSettings().enabled, true);
+    setAutocommitSettings({ enabled: false });
+    assert.equal(getAutocommitSettings().enabled, false);
+});

@@ -765,11 +765,13 @@ export function createRoboTeamServer(options) {
 
             // Robot git credentials for gitAgent. control.mjs calls these only after it verified that the
             // AgentServer grant names gitAgent acting for a delegated non-guest user, whose identity it forwards.
-            const gitCredentialsOperation = pathname.match(/^\/api\/git-credentials\/(targets|save|delete)$/)?.[1];
+            const gitCredentialsOperation = pathname.match(/^\/api\/git-credentials\/(targets|save|delete|read|update)$/)?.[1];
             if (gitCredentialsOperation && req.method === 'POST') {
                 const user = actor.internal ? credentialUser(actor) : null;
                 if (!user) return sendJson(res, 403, { ok: false, code: CALLER_REFUSED, error: 'robot git credentials are available only to gitAgent acting for a signed-in user' });
                 const body = await readJsonBody(req);
+                if (gitCredentialsOperation === 'read') return sendJson(res, 200, await gitCredentials.read(user, body));
+                if (gitCredentialsOperation === 'update') return sendJson(res, 200, await gitCredentials.update(user, body));
                 if (gitCredentialsOperation === 'targets') return sendJson(res, 200, await gitCredentials.targets(user));
                 if (gitCredentialsOperation === 'save') return sendJson(res, 200, await gitCredentials.save(user, body));
                 return sendJson(res, 200, await gitCredentials.removeById(user, body.robotId));

@@ -91,20 +91,18 @@ export function createGitCommitService({ callTool, callAgentTool, isActive, onAb
         readTextFile: (path) => callTool('read_text_file', { path }),
         writeFile: (path, content) => callTool('write_file', { path, content }),
         generateCommitMessage: (diffs) => callAgentTool('gitAgent', 'git_commit_message', { diffs }),
-        githubAuthStatus: () => callGitAuthJson('git_auth_status'),
-        startGithubDeviceFlow: () => callGitAuthJson('git_auth_begin'),
-        pollGithubDeviceFlow: () => callGitAuthJson('git_auth_poll'),
-        disconnectGithubAuth: () => callGitAuthJson('git_auth_disconnect'),
-        storeManualGitToken: (token) => callGitAuthJson('git_auth_store_token', { token }),
+        githubAuthStatus: (args = {}) => callGitAuthJson('git_auth_status', args),
+        startGithubDeviceFlow: (args = {}) => callGitAuthJson('git_auth_begin', args),
+        pollGithubDeviceFlow: (args = {}) => callGitAuthJson('git_auth_poll', args),
+        disconnectGithubAuth: (args = {}) => callGitAuthJson('git_auth_disconnect', args),
+        storeManualGitToken: (token, args = {}) => callGitAuthJson('git_auth_store_token', { ...args, token }),
         robotCredentialsTargets: () => callRobotCredentialsJson('git_robot_credentials_targets'),
-        saveRobotCredentials: ({ robotId, name = '', email = '' }) => callRobotCredentialsJson(
+        selectGitRobot: (robotId) => callRobotCredentialsJson('git_robot_select', { robotId }),
+        saveRobotCredentials: ({ robotId, name, email, activeMethod }) => callRobotCredentialsJson(
             'git_robot_credentials_save',
-            compact({ robotId, name: name || null, email: email || null })
+            compact({ robotId, name, email, activeMethod })
         ),
         deleteRobotCredentials: (robotId) => callRobotCredentialsJson('git_robot_credentials_delete', { robotId }),
-        getStoredGitToken: async () => {
-            const result = await callGitAuthJson('git_auth_status');
-            return result?.token || '';
-        }
+
     };
 }

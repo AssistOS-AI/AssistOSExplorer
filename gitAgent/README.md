@@ -21,15 +21,13 @@ Model Context Protocol (MCP) agent for Git operations inside a Ploinky workspace
 
 ## Runtime
 
-The agent is started through [manifest.json](./manifest.json) with:
+The agent uses Ploinky’s default AgentServer with the tools declared in [mcp-config.json](./mcp-config.json). The manifest install step checks or installs Git.
 
-```sh
-sh /code/scripts/startAgent.sh
-```
+## Git robot settings
 
-The start script loads application programming interface (API) keys from process env first and then falls back to `.ploinky/.secrets`.
+Open Authentication to inspect your Git robot. New users start with `default`. Choose another robot from the select control and click **Use as my git robot** to save your personal selection. Each robot owns its commit name/email, GitHub connection, personal token and active authentication method. Every signed-in user can configure or overwrite any robot’s Git credentials; changes affect everyone using that robot. Ploinky continues to use the default robot for workspace operations.
 
-The same `manifest.json` also declares the agent permission identity used for DPU-backed secret access. That identity is the source of truth for the principal granted remote-token read access.
+GitHub and a personal token can coexist. Save identity, connect GitHub or save a token directly on the displayed robot, then choose which method Git uses. Credentials stay encrypted in RoboWork; the browser sees status only. Retired per-user credentials are ignored and are not migrated. RoboTeam and RoboWork must be available for authentication and Git operations that need the robot’s identity or token.
 
 ## Environment
 

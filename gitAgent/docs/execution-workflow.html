@@ -47,15 +47,15 @@
                         <li><strong>Tool resolution:</strong> tool identity is resolved from <code>TOOL_NAME</code> and envelope fallback fields; unsupported names fail explicitly.</li>
                         <li><strong>Path policy:</strong> repository path arguments are constrained to allowed roots from <code>ASSISTOS_FS_ROOT</code>, <code>WORKSPACE_ROOT</code>, or <code>PLOINKY_WORKSPACE_ROOT</code>.</li>
                         <li><strong>Operation execution:</strong> Git tools call <code>createGitService</code>; auth tools call GitHub auth handlers.</li>
-                        <li><strong>Remote token fallback:</strong> push and pull can resolve tokens from auth metadata or stored token state.</li>
-                        <li><strong>Delegated DPU call:</strong> when GitHub auth or token storage needs a user-owned secret operation, the client forwards the router-minted <code>dpuGitSecrets</code> grant as <code>x-ploinky-user-delegation</code>, signs a DS013 Agent Assertion with <code><a href="wiki.html#definition-gitagent">gitAgent</a></code>'s own <code>PLOINKY_AGENT_SECRET</code>, and calls only DPU's canonical authenticated <code>dpu_secret_*</code> tools through the router. The router verifies the source agent assertion and user delegation, applies <a href="wiki.html#definition-mcp">MCP</a> policy, and mints the DPU-audience invocation used by domain code.</li>
+                        <li><strong>Git robot:</strong> the server resolves the caller’s selected robot and uses its active credential and commit identity.</li>
+                        <li><strong>Delegated robot access:</strong> gitAgent forwards the router-issued <code>roboTeamGitCredentials</code> grant through Ploinky’s signed agent client. RoboTeam verifies the exact gitAgent caller and non-guest delegated user before calling RoboWork. Stored tokens stay server-side.</li>
                         <li><strong>Response emission:</strong> tool result is serialized to stdout; failures return <code>{ "ok": false, "error": ... }</code>.</li>
                     </ol>
                 </section>
 
                 <section>
                     <h2>Process and Safety Notes</h2>
-                    <p>The wrapper is stateless per invocation, while long-lived auth state is persisted under user-scoped files in <code>.data/gitAgent/github-auth/</code> and DPU-backed secret storage. Git subprocesses run with explicit timeout control and error normalization for UI-friendly diagnostics.</p>
+                    <p>The wrapper is stateless per invocation, while robot preferences and temporary device state use managed <code>git-robots</code> storage, while RoboWork owns encrypted credentials. Git subprocesses run with explicit timeout control and error normalization for UI-friendly diagnostics.</p>
                     <div class="doc-callout">
                         <p>This design keeps invocation isolation while still preserving required auth and workspace state continuity across calls.</p>
                     </div>

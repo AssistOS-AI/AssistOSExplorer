@@ -54,3 +54,41 @@ test('updated conflict request waits for initial load and preserves the commit d
     assert.equal(opened, 1);
     assert.equal(panel.state.selectedRepoPath, 'repos/b');
 });
+
+test('Git opens the repository view even when authentication status is unavailable', async () => {
+    const GitPanel = vm.runInNewContext(`${source}\nGitPanel;`, {
+        assistOS: { appServices: {} }, listAvailableGitTools: async () => [], includesSyncTools: () => false,
+    });
+    const panel = Object.create(GitPanel.prototype);
+    panel.element = { isConnected: true };
+    panel.state = { credentialsOpen: false };
+    panel.bindEvents = panel.syncStaticUI = panel.updateCommitButtons = panel.updateIdentityPrompt = () => {};
+    panel.ui = { updateRepoTree() {} };
+    panel.withPanelLoader = async callback => callback();
+    panel.refreshGithubAuthStatus = async () => { throw new Error('RoboTeam unavailable'); };
+    panel.ensureCredentialsGate = async () => { throw new Error('Opening Commit must not request authentication'); };
+    panel.setState = patch => Object.assign(panel.state, patch);
+    let loaded = false;
+    panel.refreshAll = async () => { loaded = true; };
+    panel.afterRender();
+    await panel.initialLoad;
+    assert.equal(loaded, true);
+    assert.equal(panel.state.credentialsOpen, false);
+});
+
+test('switching Git tabs preserves the commit draft and clears an authentication gate when returning to Commit', () => {
+    const GitPanel = vm.runInNewContext(`${source}\nGitPanel;`);
+    const panel = Object.create(GitPanel.prototype);
+    panel.state = { commitMessage: 'Keep my draft', credentialsGate: true, identityPrompt: { visible: true }, authPrompt: { visible: true } };
+    panel.closeActionsMenu = panel.syncStaticUI = panel.updateIdentityPrompt = () => {};
+    panel.switchGitTab(null, 'preferences');
+    assert.equal(panel.state.credentialsTab, 'preferences');
+    assert.equal(panel.state.credentialsOpen, true);
+    panel.switchGitTab(null, 'authentication');
+    assert.equal(panel.state.credentialsTab, 'authentication');
+    panel.switchGitTab(null, 'commit');
+    assert.equal(panel.state.credentialsOpen, false);
+    assert.equal(panel.state.credentialsGate, false);
+    assert.equal(panel.state.identityPrompt.visible, false);
+    assert.equal(panel.state.commitMessage, 'Keep my draft');
+});

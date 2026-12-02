@@ -47,11 +47,6 @@ export function createGitCommitUI(ctx) {
     };
 
     const syncStaticUI = () => {
-        const subtitle = element.querySelector('#gitRepoSubtitle');
-        if (subtitle) {
-            subtitle.textContent = `Repository: ${state.repoPath}`;
-        }
-
         const modalRoot = element.classList.contains('git-panel') ? element : element.querySelector('.git-panel');
         if (modalRoot) {
             const gateActive = Boolean(state.credentialsGate);
@@ -61,6 +56,13 @@ export function createGitCommitUI(ctx) {
                 || Boolean(state.authPrompt?.visible);
             modalRoot.classList.toggle('git-credentials-only', gateActive);
             modalRoot.classList.toggle('git-credentials-open', credentialsVisible);
+            const authenticationRequired = gateActive || state.identityPrompt?.visible || state.authPrompt?.visible;
+            const tab = credentialsVisible ? (authenticationRequired ? 'authentication' : state.credentialsTab || 'authentication') : 'commit';
+            for (const button of element.querySelectorAll('[data-git-tab]')) {
+                const selected = button.dataset.gitTab === tab;
+                button.classList.toggle('active', selected);
+                button.setAttribute('aria-selected', String(selected));
+            }
             modalRoot.classList.toggle('git-conflict-mutations-hidden', !(state.availableGitTools || []).includes('git_checkout_conflict'));
         }
 
@@ -157,6 +159,8 @@ export function createGitCommitUI(ctx) {
         const resolvedEmail = identityState.email || rememberedIdentity.email || (fallbackToGithubIdentity ? githubIdentity.email : '');
         const detail = {
             visible,
+            activeTab: state.credentialsGate || identityState.visible || authState.visible ? 'authentication' : state.credentialsTab || 'authentication',
+            autocommitEnabled: useDraft && typeof autocommitDraft.enabled === 'boolean' ? autocommitDraft.enabled : autocommit.enabled,
             name: resolvedName,
             email: resolvedEmail,
             authMethod,
@@ -190,7 +194,11 @@ export function createGitCommitUI(ctx) {
         const presenter = getCredentialsPromptPresenter();
         if (!presenter?.setState) return;
         if (options.focus) detail.focus = options.focus;
-        if (options.activeTab) detail.activeTab = options.activeTab;
+        if (options.activeTab) {
+            detail.activeTab = options.activeTab;
+            state.credentialsTab = options.activeTab;
+            syncStaticUI();
+        }
         presenter.setState(detail);
     };
 

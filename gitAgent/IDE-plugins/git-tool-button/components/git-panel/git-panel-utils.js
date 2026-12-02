@@ -334,87 +334,19 @@ export function extractGitPullBlockedFiles(message) {
     return files;
 }
 
-const GIT_IDENTITY_NAME_KEY = 'webskel.git.identity.name';
-const GIT_IDENTITY_EMAIL_KEY = 'webskel.git.identity.email';
-const GIT_AUTH_METHOD_STORAGE_KEY = 'webskel.git.auth.method';
-const GITHUB_CONNECTION_STORAGE_KEY = 'webskel.git.github.connection';
-
 export function normalizeGitAuthMethod(value) {
     return String(value || '').trim().toLowerCase() === 'github' ? 'github' : 'token';
 }
 
-function sanitizeRememberedGithubConnection(connection = null) {
-    if (!connection || typeof connection !== 'object') return null;
-    const user = connection.user && typeof connection.user === 'object'
-        ? {
-            id: connection.user.id || null,
-            login: String(connection.user.login || '').trim(),
-            name: String(connection.user.name || '').trim(),
-            email: String(connection.user.email || '').trim(),
-            avatarUrl: String(connection.user.avatarUrl || '').trim(),
-            profileUrl: String(connection.user.profileUrl || '').trim()
-        }
-        : null;
-    const sanitized = {
-        provider: 'github',
-        connectedAt: connection.connectedAt || null,
-        updatedAt: connection.updatedAt || null,
-        tokenType: String(connection.tokenType || 'bearer').trim() || 'bearer',
-        scope: String(connection.scope || '').trim(),
-        user
-    };
-    const hasUser = Boolean(user?.login || user?.name || user?.email);
-    if (!hasUser && !sanitized.scope) {
-        return null;
-    }
-    return sanitized;
-}
-
-export function getRememberedGithubConnection() {
-    try {
-        const raw = localStorage.getItem(GITHUB_CONNECTION_STORAGE_KEY);
-        if (!raw) return null;
-        return sanitizeRememberedGithubConnection(JSON.parse(raw));
-    } catch {
-        return null;
-    }
-}
-
-export function setRememberedGithubConnection(connection) {
-    try {
-        const value = sanitizeRememberedGithubConnection(connection);
-        if (!value) {
-            localStorage.removeItem(GITHUB_CONNECTION_STORAGE_KEY);
-            return;
-        }
-        localStorage.setItem(GITHUB_CONNECTION_STORAGE_KEY, JSON.stringify(value));
-    } catch {
-        // ignore
-    }
-}
-
-export function clearRememberedGithubConnection() {
-    try {
-        localStorage.removeItem(GITHUB_CONNECTION_STORAGE_KEY);
-    } catch {
-        // ignore
-    }
-}
-
-export function getRememberedGitIdentity() {
-    try {
-        return {
-            name: String(localStorage.getItem(GIT_IDENTITY_NAME_KEY) || ''),
-            email: String(localStorage.getItem(GIT_IDENTITY_EMAIL_KEY) || '')
-        };
-    } catch {
-        return { name: '', email: '' };
-    }
-}
+let robotIdentity = { name: '', email: '' };
+export function getRememberedGithubConnection() { return null; }
+export function setRememberedGithubConnection() {}
+export function clearRememberedGithubConnection() {}
+export function getRememberedGitIdentity() { return { ...robotIdentity }; }
 
 export function getGithubIdentityFallback(user = {}) {
     return {
-        name: String(user?.login || user?.name || '').trim(),
+        name: String(user?.name || user?.login || '').trim(),
         email: String(user?.email || '').trim()
     };
 }
@@ -474,39 +406,12 @@ export function buildPrefilledGitIdentityState({
 }
 
 export function setRememberedGitIdentity({ name = '', email = '' } = {}) {
-    try {
-        const trimmedName = String(name || '').trim();
-        const trimmedEmail = String(email || '').trim();
-        if (trimmedName) {
-            localStorage.setItem(GIT_IDENTITY_NAME_KEY, trimmedName);
-        } else {
-            localStorage.removeItem(GIT_IDENTITY_NAME_KEY);
-        }
-        if (trimmedEmail) {
-            localStorage.setItem(GIT_IDENTITY_EMAIL_KEY, trimmedEmail);
-        } else {
-            localStorage.removeItem(GIT_IDENTITY_EMAIL_KEY);
-        }
-    } catch {
-        // ignore
-    }
+    robotIdentity = { name, email };
 }
 
-export function getRememberedGitAuthMethod() {
-    try {
-        return normalizeGitAuthMethod(localStorage.getItem(GIT_AUTH_METHOD_STORAGE_KEY) || '');
-    } catch {
-        return 'token';
-    }
-}
-
-export function setRememberedGitAuthMethod(value) {
-    try {
-        localStorage.setItem(GIT_AUTH_METHOD_STORAGE_KEY, normalizeGitAuthMethod(value));
-    } catch {
-        // ignore
-    }
-}
+let robotAuthMethod = 'token';
+export function getRememberedGitAuthMethod() { return robotAuthMethod; }
+export function setRememberedGitAuthMethod(value) { robotAuthMethod = normalizeGitAuthMethod(value); }
 
 const AUTOCOMMIT_ENABLED_STORAGE_KEY = 'webskel.git.autocommit.enabled';
 const AUTOCOMMIT_INTERVAL_STORAGE_KEY = 'webskel.git.autocommit.intervalMinutes';
@@ -518,7 +423,7 @@ const GIT_CONFLICT_FLAG_STORAGE_KEY = 'webskel.git.conflicts';
 const GIT_ERROR_FLAG_STORAGE_KEY = 'webskel.git.errors';
 
 export function getAutocommitSettings() {
-    let enabled = true;
+    let enabled = false;
     let intervalMinutes = 15;
     let repos = null;
     try {

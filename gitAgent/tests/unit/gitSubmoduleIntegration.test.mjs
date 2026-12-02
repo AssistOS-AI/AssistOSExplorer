@@ -18,8 +18,8 @@ test('MCP config declares the git_submodule_add contract and secret delegation',
     assert.equal(tool.inputSchema.path.optional, false);
     assert.equal(tool.inputSchema.name.optional, false);
     assert.equal(tool.inputSchema.remoteUrl.optional, false);
-    assert.deepEqual(tool.delegations[0].tools, ['dpu_secret_get']);
-    assert.deepEqual(tool.delegations[0].scopes, ['secret:read']);
+    assert.deepEqual(tool.delegations[0].tools, ['robot_git_credentials_targets', 'robot_git_credentials_read']);
+    assert.deepEqual(tool.delegations[0].scopes, ['robot:git-credentials']);
 });
 
 test('Add repository flow creates or initializes a repository and becomes a submodule inside a worktree', async () => {

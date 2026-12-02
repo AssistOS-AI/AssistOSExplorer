@@ -5,9 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { getGithubAuthStateFilePath, getGithubAuthStatus } from '../../lib/github-auth.mjs';
+import { stateFile, readJsonFile, writeJsonFile } from '../../lib/robot-state.mjs';
+const getGithubAuthStateFilePath = (root, auth) => stateFile(root, auth, 'selection');
+const getGithubAuthStatus = async ({ workspaceRoot, authInfo }) => {
+    const file = getGithubAuthStateFilePath(workspaceRoot, authInfo);
+    const state = await readJsonFile(workspaceRoot, file, { pending: null, connected: false, ok: true });
+    await writeJsonFile(workspaceRoot, file, state);
+    return state;
+};
 
-const authInfo = { user: { id: 'storage-test', roles: ['guest'] } };
+const authInfo = { user: { id: 'storage-test', roles: ['user'] } };
 const policyViolation = { code: 'PLOINKY_AGENT_DATA_POLICY_VIOLATION', statusCode: 422 };
 
 async function createFixture(t) {
@@ -20,7 +27,7 @@ async function createFixture(t) {
     return { workspaceRoot, outsideRoot, statePath: getGithubAuthStateFilePath(workspaceRoot, authInfo) };
 }
 
-for (const segments of [['.data'], ['.data', 'agents', 'gitAgent'], ['.data', 'agents', 'gitAgent', 'github-auth']]) {
+for (const segments of [['.data'], ['.data', 'agents', 'gitAgent'], ['.data', 'agents', 'gitAgent', 'git-robots']]) {
     test(`Git auth rejects a symlink at ${segments.join('/')} without creating outside state`, async (t) => {
         const { workspaceRoot, outsideRoot } = await createFixture(t);
         const link = path.join(workspaceRoot, ...segments);
@@ -76,7 +83,7 @@ test('Git auth revalidates its data root after successful use and never consults
 
     await assert.rejects(getGithubAuthStatus({ workspaceRoot, authInfo }), policyViolation);
 
-    assert.equal(await fs.readFile(path.join(movedData, 'agents', 'gitAgent', 'github-auth', path.basename(statePath)), 'utf8'), originalState);
+    assert.equal(await fs.readFile(path.join(movedData, 'agents', 'gitAgent', 'git-robots', path.basename(statePath)), 'utf8'), originalState);
     assert.equal(await fs.readFile(legacyFile, 'utf8'), 'retired auth state must stay untouched');
     assert.deepEqual(await fs.readdir(legacyRoot), [path.basename(statePath)]);
 });

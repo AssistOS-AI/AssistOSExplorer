@@ -16,9 +16,6 @@
                 },
                 "PLOINKY_AGENT_PRINCIPAL": {
                     "required": false
-                },
-                "PLOINKY_DPU_ROUTE": {
-                    "required": false
                 }
             }
         },

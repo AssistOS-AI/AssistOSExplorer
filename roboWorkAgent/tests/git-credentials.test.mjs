@@ -154,7 +154,7 @@ test('the workspace git credential file has the A2 format and AAD and is written
 
 test('the git credential operations are internal tools that only the exact RoboTeam controller may call', async t => {
     const config = JSON.parse(await fs.readFile(new URL('../mcp-config.json', import.meta.url), 'utf8'));
-    const names = ['robot_git_credentials_status', 'robot_git_credentials_set', 'robot_git_credentials_delete'];
+    const names = ['robot_git_credentials_status', 'robot_git_credentials_set', 'robot_git_credentials_delete', 'robot_git_credentials_read', 'robot_git_credentials_update'];
     for (const name of names) {
         const tool = config.tools.find(entry => entry.name === name);
         assert.ok(tool, name);
@@ -162,7 +162,7 @@ test('the git credential operations are internal tools that only the exact RoboT
         assert.deepEqual(tool.args, ['tools/robowork.mjs', name]);
     }
     const calls = [];
-    const robots = Object.fromEntries(['gitCredentialsStatus', 'gitCredentialsSet', 'gitCredentialsDelete']
+    const robots = Object.fromEntries(['gitCredentialsStatus', 'gitCredentialsSet', 'gitCredentialsDelete', 'gitCredentialsRead', 'gitCredentialsUpdate']
         .map(method => [method, async input => { calls.push({ method, input }); return { ok: true }; }]));
     const server = createRoboWorkServer({ robots, runs: {}, environment: {}, internalToken: 'fixture-capability' });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -175,7 +175,7 @@ test('the git credential operations are internal tools that only the exact RoboT
         for (const metadata of refused) await assert.rejects(invoke({ tool: name, input: savedInput, metadata }, name, { env }), { code: 'CALLER_REFUSED' });
         assert.deepEqual(await invoke({ tool: name, input: savedInput, metadata: controller }, name, { env }), { ok: true });
     }
-    assert.deepEqual(calls.map(call => call.method), ['gitCredentialsStatus', 'gitCredentialsSet', 'gitCredentialsDelete']);
+    assert.deepEqual(calls.map(call => call.method), ['gitCredentialsStatus', 'gitCredentialsSet', 'gitCredentialsDelete', 'gitCredentialsRead', 'gitCredentialsUpdate']);
     // The loopback route still requires the per-launch capability.
     const response = await fetch(`http://127.0.0.1:${env.ROBOWORK_SERVICE_PORT}/internal/robot_git_credentials_status`, { method: 'POST', body: '{}' });
     assert.equal(response.status, 403);
@@ -450,4 +450,97 @@ test('delete follows the record to the workspace file even without the default f
     await robots.gitCredentialsSet({ ...savedInput, workspaceDefault: true });
     assert.deepEqual(await robots.gitCredentialsDelete({ robotId: 'robot-a' }), { ok: true, deleted: true });
     await assert.rejects(fs.access(path.join(root, 'mirror', 'credentials.json')));
+});
+
+
+test('robot methods, identity edits and workspace credentials share the selected active method', async t => {
+    const { robots, store, paths } = await managerFixture(t);
+    const base = { robotId: 'robot-a', workspaceDefault: true, savedBy: { id: 'ordinary-user', username: 'alice' } };
+    await robots.gitCredentialsUpdate({ ...base, name: 'Git Robot', email: 'robot@example.com' });
+    assert.equal((await robots.gitCredentialsRead(base)).token, '');
+    const emptyCredential = await request(path.join(paths.soul('robot-a'), 'git-credentials.sock'), { body: { protocol: 'https', host: 'github.com' } });
+    assert.equal(emptyCredential.status, 404);
+    await robots.gitCredentialsUpdate({ ...base, token: TOKEN, method: 'github', activeMethod: 'github', githubUser: { login: 'alice', name: 'Alice', email: 'alice@example.com' } });
+    await robots.gitCredentialsUpdate({ ...base, token: 'manual-sentinel', method: 'token', activeMethod: 'token' });
+    assert.equal((await store.readWorkspaceToken()).token, 'manual-sentinel');
+    await robots.gitCredentialsUpdate({ ...base, activeMethod: 'github' });
+    assert.equal((await store.readWorkspaceToken()).token, TOKEN);
+    await robots.gitCredentialsUpdate({ ...base, name: 'Changed', email: 'changed@example.com' });
+    const status = await robots.gitCredentialsStatus(base);
+    assert.equal(status.metadata.name, 'Changed');
+    assert.deepEqual(status.metadata.methods, { github: true, token: true });
+    assert.equal(JSON.stringify(status).includes(TOKEN), false);
+    assert.equal((await robots.gitCredentialsRead(base)).token, TOKEN);
+    const record = await fs.readFile(store.file('robot-a'), 'utf8');
+    assert.equal(record.includes(TOKEN), false);
+    assert.equal(record.includes('manual-sentinel'), false);
+    await robots.gitCredentialsUpdate({ ...base, method: 'github', removeMethod: true });
+    assert.equal((await store.readWorkspaceToken()).token, 'manual-sentinel');
+    await robots.gitCredentialsUpdate({ ...base, method: 'token', removeMethod: true });
+    assert.equal(await store.readWorkspaceToken(), null);
+    assert.equal((await robots.gitCredentialsRead(base)).token, '');
+    assert.equal((await robots.gitCredentialsStatus(base)).metadata.name, 'Changed');
+    await assert.rejects(robots.gitCredentialsUpdate({ ...base, activeMethod: 'github' }), /Configure this authentication method first/);
+    await assert.rejects(robots.gitCredentialsUpdate({ ...base, name: 'bad\nname' }), /Invalid name/);
+});
+
+
+test('a new login can replace an unreadable record without reusing its secrets', async t => {
+    const { robots, store } = await managerFixture(t);
+    const base = { robotId: 'robot-a', savedBy: { id: 'ordinary-user', username: 'alice' } };
+    await store.write('robot-a', { name: 'Old', email: 'old@example.com' }, TOKEN);
+    const record = JSON.parse(await fs.readFile(store.file('robot-a'), 'utf8'));
+    record.secret.data = 'invalid';
+    await fs.writeFile(store.file('robot-a'), JSON.stringify(record));
+    await assert.rejects(robots.gitCredentialsRead(base), /cannot be decrypted/);
+    await assert.rejects(robots.gitCredentialsUpdate({ ...base, name: 'New' }), /cannot be decrypted/);
+    await robots.gitCredentialsUpdate({ ...base, token: 'replacement-token', method: 'token', activeMethod: 'token' });
+    assert.equal((await robots.gitCredentialsRead(base)).token, 'replacement-token');
+});
+
+test('MCP schemas preserve the GitHub profile and verified saver through both robot agents', async t => {
+    const { importFromSibling } = await import('../../tests/helpers/sibling-roots.mjs');
+    const { getConfiguredToolInputSchema } = await importFromSibling('ploinky', 'Agent', 'server', 'toolInputSchemaCache.mjs');
+    const parse = async (agent, input) => {
+        const config = JSON.parse(await fs.readFile(new URL(`../../${agent}/mcp-config.json`, import.meta.url), 'utf8'));
+        const tool = config.tools.find(tool => tool.name === 'robot_git_credentials_update');
+        return getConfiguredToolInputSchema(config, tool).schema.parse(input);
+    };
+    const githubUser = { login: 'octocat', name: 'Octo Cat', email: 'octo@example.com' };
+    const delegated = await parse('roboTeamAgent', { robotId: 'robot-a', token: TOKEN, method: 'github', activeMethod: 'github', githubUser });
+    assert.deepEqual(delegated.githubUser, githubUser);
+    const input = await parse('roboWorkAgent', { ...delegated, savedBy: savedInput.savedBy });
+    assert.deepEqual(input.savedBy, savedInput.savedBy);
+    assert.deepEqual(input.githubUser, githubUser);
+    const { robots } = await managerFixture(t);
+    await robots.gitCredentialsUpdate(input);
+    const stored = await robots.gitCredentialsRead({ robotId: 'robot-a' });
+    assert.deepEqual(stored.metadata.githubUser, githubUser);
+    assert.deepEqual(stored.metadata.savedBy, savedInput.savedBy);
+    assert.equal(stored.token, TOKEN);
+});
+
+test('OAuth tokens mislabeled as PATs are corrected without removing real personal tokens', async t => {
+    const root = await tempRoot(t);
+    const store = new GitCredentialStore({ robotsDir: root, env: { ...keys(), ROBOWORK_GIT_MIRROR_DIR: path.join(root, 'mirror') } });
+    const oauth = 'gho_currentOAuthSentinel';
+    const oldOauth = 'gho_oldOAuthSentinel';
+    const metadata = { ...savedInput, activeMethod: 'github', methods: { github: true, token: true } };
+    delete metadata.token;
+    for (const workspace of [false, true]) {
+        const write = (...args) => workspace ? store.writeWorkspace(...args) : store.write(...args);
+        await write('robot-a', metadata, oauth, { github: oauth, token: oldOauth });
+        let result = await store.read('robot-a');
+        assert.deepEqual(result.metadata.methods, { github: true, token: false });
+        assert.deepEqual(result.secret.methods, { github: oauth });
+        assert.equal(result.secret.token, oauth);
+        await write('robot-a', metadata, oauth, { github: oauth, token: TOKEN });
+        result = await store.read('robot-a');
+        assert.equal(result.secret.methods.token, TOKEN);
+        assert.equal(result.metadata.methods.token, true);
+        await write('robot-a', { ...metadata, activeMethod: undefined, methods: undefined }, oldOauth);
+        result = await store.read('robot-a');
+        assert.equal(result.metadata.activeMethod, 'github');
+        assert.deepEqual(result.metadata.methods, { github: true, token: false });
+    }
 });

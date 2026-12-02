@@ -1,221 +1,197 @@
-import {
-    normalizeRobotTargets,
-    showRobotAccess,
-    describeRobotRow,
-    planAutomaticRobotSave,
-    describeRobotSaveResult,
-    describeRobotRemoveResult,
-    combineRobotResults
-} from './robot-credentials-state.js';
-
-// Robot access section of the Git credentials prompt. It lists every RoboTeam robot with its own actions to add or
-// remove the user's GitHub credentials through the git panel's service; sign-in also saves them to the default robot.
-// It is shown only to administrators, the only users RoboTeam lets configure robot git credentials.
-// The token never reaches the browser: gitAgent reads it from DPU on the server side.
 export class GitRobotCredentials {
     constructor(element, invalidate) {
         this.element = element;
         this.invalidate = invalidate;
-        this.state = {
-            visible: false,
-            connected: false,
-            loading: false,
-            loaded: false,
-            // { robot, kind } while one robot's save or removal runs; actions on every robot wait for it.
-            busy: null,
-            targets: normalizeRobotTargets(null),
-            // Last save or removal outcome per robot name, shown on that robot.
-            results: {}
-        };
-        this.loadVersion = 0;
+        this.version = 0;
+        this.visible = false;
         this.invalidate();
     }
-
     beforeRender() {}
-
+    node(role) { return this.element.querySelector(`[data-role="${role}"]`); }
+    button(action) { return this.element.querySelector(`[data-local-action="${action}"]`); }
+    get panel() { return this.element.closest('git-panel')?.webSkelPresenter; }
+    get service() { return this.panel?.service; }
     afterRender() {
-        this.root = this.element.querySelector('.git-robot-credentials');
-        this.listNode = this.element.querySelector('[data-role="list"]');
-        this.renderedListKey = '';
-        const context = this.element.closest('git-credentials-prompt')?.webSkelPresenter?.getRobotCredentialsContext?.();
-        if (context) this.setContext(context);
-        this.project();
-    }
-
-    afterUnload() {
-        this.loadVersion += 1;
-    }
-
-    getPanelPresenter() {
-        return this.element.closest('git-panel')?.webSkelPresenter || null;
-    }
-
-    // Called by the credentials prompt whenever its visibility or sign-in state changes.
-    setContext({ visible = false, connected = false } = {}) {
-        const becameVisible = Boolean(visible) && !this.state.visible;
-        this.state.visible = Boolean(visible);
-        this.state.connected = Boolean(connected);
-        if (becameVisible) {
-            this.state.results = {};
-            void this.loadTargets();
-            return;
-        }
-        this.project();
-    }
-
-    async loadTargets() {
-        const panel = this.getPanelPresenter();
-        if (!panel?.listRobotCredentialTargets) return this.state.targets;
-        const version = ++this.loadVersion;
-        this.state.loading = true;
-        this.project();
-        let payload = null;
-        try {
-            payload = await panel.listRobotCredentialTargets();
-        } catch (_) {
-            payload = null;
-        }
-        if (version !== this.loadVersion) return this.state.targets;
-        this.state.targets = normalizeRobotTargets(payload);
-        this.state.loading = false;
-        this.state.loaded = true;
-        this.project();
-        return this.state.targets;
-    }
-
-    rowFor(robotId) {
-        const robot = this.state.targets.robots.find((entry) => entry.id === robotId);
-        return robot ? describeRobotRow(robot, this.state.targets, { connected: this.state.connected }) : null;
-    }
-
-    // Link actions carry the robot id in data-robot; the name is only shown.
-    async saveToRobot(target) {
-        const robotId = String(target?.dataset?.robot || '');
-        if (!this.rowFor(robotId)?.canSave || this.state.busy) return null;
-        const [outcome] = await this.runSave([robotId]);
-        return outcome;
-    }
-
-    async removeFromRobot(target) {
-        const robotId = String(target?.dataset?.robot || '');
-        const row = this.rowFor(robotId);
-        if (!row?.canRemove || this.state.busy) return null;
-        const panel = this.getPanelPresenter();
-        if (!panel?.deleteRobotCredentials) return null;
-        this.state.busy = { robot: robotId, kind: 'removing' };
-        delete this.state.results[robotId];
-        this.project();
-        const result = await panel.deleteRobotCredentials(robotId).catch((error) => ({ ok: false, message: error?.message }));
-        const outcome = describeRobotRemoveResult(result, row.name);
-        this.state.busy = null;
-        this.state.results[robotId] = outcome;
-        await this.loadTargets();
-        return outcome;
-    }
-
-    // Called after a successful GitHub sign-in or manual token save.
-    async saveAfterSignIn() {
-        this.state.connected = true;
-        if (!this.state.loaded) await this.loadTargets();
-        const plan = planAutomaticRobotSave({ targets: this.state.targets });
-        if (!plan.save) {
-            if (plan.message && plan.robotId) {
-                this.state.results[plan.robotId] = { tone: plan.tone || 'warning', text: plan.message };
-                this.project();
-            }
-            return { saved: false, message: plan.message };
-        }
-        const outcomes = await this.runSave(plan.robotIds);
-        return {
-            saved: outcomes.length > 0 && outcomes.every((outcome) => outcome.tone === 'success'),
-            message: combineRobotResults(outcomes)?.text || ''
+        this.select = this.element.querySelector('#gitRobotSelect');
+        this.onChange = () => {
+            this.robotId = this.select.value;
+            this.node('token').value = '';
+            void this.load(this.robotId);
         };
+        this.select.addEventListener('change', this.onChange);
+        this.onMethodChange = () => { void this.saveMethod(); };
+        this.node('method').addEventListener('change', this.onMethodChange);
+        this.onVerificationClick = () => { void this.copyGithubCode(); };
+        this.node('verification-link').addEventListener('click', this.onVerificationClick);
+        const context = this.element.closest('git-credentials-prompt')?.webSkelPresenter?.getRobotCredentialsContext?.();
+        if (context) { this.visible = false; this.setContext(context); }
     }
-
-    async runSave(robotIds) {
-        const panel = this.getPanelPresenter();
-        if (!panel?.saveRobotCredentials) return [];
-        const outcomes = [];
-        for (const robotId of robotIds) {
-            const robotName = this.rowFor(robotId)?.name || robotId;
-            this.state.busy = { robot: robotId, kind: 'saving' };
-            delete this.state.results[robotId];
-            this.project();
-            const result = await panel.saveRobotCredentials(robotId).catch((error) => ({ ok: false, message: error?.message }));
-            const outcome = describeRobotSaveResult(result, robotName);
-            this.state.results[robotId] = outcome;
-            outcomes.push(outcome);
+    afterUnload() {
+        this.version++;
+        clearTimeout(this.timer);
+        this.select?.removeEventListener('change', this.onChange);
+        this.node('method')?.removeEventListener('change', this.onMethodChange);
+        this.node('verification-link')?.removeEventListener('click', this.onVerificationClick);
+    }
+    setContext({ visible = false } = {}) {
+        const opening = visible && !this.visible;
+        this.visible = visible;
+        if (opening && this.select) void this.load();
+        if (!visible) { clearTimeout(this.timer); this.version++; }
+    }
+    message(text) { if (this.node('message')) this.node('message').textContent = text; }
+    async load(robotId) {
+        const version = ++this.version;
+        clearTimeout(this.timer);
+        this.node('configuration').disabled = true;
+        this.button('useRobot').disabled = true;
+        this.loadingRobotId = robotId;
+        this.node('content').hidden = true;
+        this.node('loading').hidden = false;
+        this.button('retryLoad').hidden = true;
+        this.message('');
+        try {
+            const { github } = await this.service.githubAuthStatus(robotId ? { robotId } : {});
+            if (version !== this.version) return;
+            this.project(github);
+            this.node('loading').hidden = true;
+            this.node('content').hidden = false;
+            this.message(github.selectionReset ? 'Your previous Git robot was removed. Using the workspace default.' : '');
+            return true;
+        } catch (error) {
+            if (version !== this.version) return false;
+            this.node('loading').hidden = true;
+            this.button('retryLoad').hidden = false;
+            this.message(error.message || 'Could not load Git robots.');
+            return false;
         }
-        this.state.busy = null;
-        await this.loadTargets();
-        return outcomes;
     }
-
-    buildLink(action, robotId, label, busyLabel, isBusy, disabled) {
-        const link = document.createElement('button');
-        link.type = 'button';
-        link.className = 'git-robot-credentials-link';
-        link.dataset.localAction = action;
-        link.dataset.robot = robotId;
-        link.textContent = isBusy ? busyLabel : label;
-        link.disabled = disabled;
-        link.setAttribute('aria-busy', isBusy ? 'true' : 'false');
-        return link;
-    }
-
-    buildRow(row) {
-        const busy = this.state.busy;
-        const anyBusy = Boolean(busy) || this.state.loading;
-        const item = document.createElement('li');
-        item.className = 'git-robot-credentials-item';
-        item.dataset.tone = row.tone;
-        if (row.isDefault) item.dataset.default = 'true';
-        const name = document.createElement('span');
-        name.className = 'git-robot-credentials-item-name';
-        name.textContent = row.label;
-        const status = document.createElement('span');
-        status.className = 'git-robot-credentials-item-status';
-        status.textContent = row.note ? `${row.status}. ${row.note}` : row.status;
-        item.append(name, status);
-        const actions = document.createElement('div');
-        actions.className = 'git-robot-credentials-item-actions';
-        const mine = busy?.robot === row.id;
-        if (row.canSave) {
-            actions.append(this.buildLink('saveToRobot', row.id, row.saveLabel, 'Adding…', mine && busy.kind === 'saving', anyBusy));
+    retryLoad() { return this.load(this.loadingRobotId); }
+    project(status, updateIdentity = true) {
+        this.status = status;
+        this.robotId = status.robot.id;
+        this.select.replaceChildren(...status.robots.map(robot => {
+            const option = document.createElement('option');
+            option.value = robot.id;
+            option.textContent = robot.name;
+            return option;
+        }));
+        this.select.value = this.robotId;
+        const active = status.robots.find(robot => robot.id === status.activeRobotId);
+        this.node('active').textContent = active?.name || 'default';
+        const selected = this.robotId === status.activeRobotId;
+        this.button('useRobot').hidden = selected;
+        this.button('useRobot').disabled = selected;
+        this.node('workspace').hidden = !status.robot.isDefault;
+        const credentials = status.robot.credentials || {};
+        const methods = credentials.methods || {};
+        if (updateIdentity) {
+            this.node('name').value = credentials.name || '';
+            this.node('email').value = credentials.email || '';
         }
-        if (row.canRemove) {
-            actions.append(this.buildLink('removeFromRobot', row.id, 'Remove', 'Removing…', mine && busy.kind === 'removing', anyBusy));
+        this.node('github-status').textContent = methods.github ? `Connected as ${credentials.githubUser?.login || credentials.githubLogin || 'GitHub user'}` : 'Not connected';
+        this.node('token-status').textContent = methods.token ? 'Stored securely on this robot' : 'Not configured';
+        this.node('github-check').hidden = !methods.github;
+        this.node('token-check').hidden = !methods.token;
+        this.button('disconnectGithub').hidden = !methods.github;
+        this.button('connectGithub').hidden = Boolean(methods.github);
+        this.node('method').value = credentials.activeMethod || 'token';
+        for (const option of this.node('method').options) option.disabled = !methods[option.value];
+        this.node('pending').hidden = !status.pending;
+        this.node('code').textContent = status.pending?.userCode || '';
+        this.node('configuration').disabled = false;
+        clearTimeout(this.timer);
+        if (status.pending && this.visible) {
+            const robotId = this.robotId, version = this.version;
+            this.timer = setTimeout(() => this.poll(robotId, version), Math.max(5, status.pending.interval) * 1000);
         }
-        if (actions.childElementCount) item.append(actions);
-        const result = this.state.results[row.id];
-        if (result?.text) {
-            const note = document.createElement('span');
-            note.className = 'git-robot-credentials-item-result';
-            note.dataset.tone = result.tone;
-            note.setAttribute('role', 'status');
-            note.textContent = result.text;
-            item.append(note);
+    }
+    async poll(robotId, version) {
+        try {
+            const { github } = await this.service.pollGithubDeviceFlow({ robotId });
+            if (version !== this.version || !this.visible) return;
+            this.project(github, false);
+            if (!github.pending) { this.message(github.robot.credentials?.methods?.github ? 'GitHub connection updated.' : 'GitHub authorization ended. Connect again.'); await this.refreshActive(); }
+        } catch (error) { if (version === this.version) this.message(error.message); }
+    }
+    async refreshActive() {
+        await this.panel.refreshGithubAuthStatus({ silent: true });
+        const ready = await this.panel.ensureCredentialsGate();
+        if (!ready) {
+            this.panel.state.identityPrompt.visible = false;
+            this.panel.state.authPrompt.visible = false;
         }
-        return item;
+        this.panel.updateCommitButtons();
     }
-
-    syncList() {
-        if (!this.listNode) return;
-        const rows = this.state.targets.robots.map((robot) => describeRobotRow(robot, this.state.targets, { connected: this.state.connected }));
-        const key = JSON.stringify({ rows, busy: this.state.busy, loading: this.state.loading, results: this.state.results });
-        if (key === this.renderedListKey) return;
-        this.renderedListKey = key;
-        const scroll = this.listNode.scrollTop;
-        this.listNode.replaceChildren(...rows.map((row) => this.buildRow(row)));
-        this.listNode.scrollTop = scroll;
+    async run(action, success) {
+        if (this.busy || !this.robotId) return;
+        this.busy = true;
+        const robotId = this.robotId;
+        const version = ++this.version;
+        clearTimeout(this.timer);
+        this.select.disabled = true;
+        this.node('configuration').disabled = true;
+        this.button('useRobot').disabled = true;
+        this.message('Saving…');
+        try {
+            const result = await action(robotId);
+            if (result?.ok === false) throw new Error(result.message || result.error || 'Could not save.');
+            if (version !== this.version) return;
+            if (!await this.load(robotId)) return;
+            await this.refreshActive();
+            this.message(success);
+        } catch (error) {
+            this.message(error.message || 'Could not save robot settings.');
+        } finally {
+            this.busy = false;
+            this.select.disabled = false;
+            this.node('configuration').disabled = !this.status;
+            this.button('useRobot').disabled = !this.status || this.robotId === this.status.activeRobotId;
+        }
     }
-
-    project() {
-        if (!this.root) return;
-        const visible = showRobotAccess(this.state.targets);
-        // Hidden until RoboTeam confirms an administrator; everyone else never sees the section.
-        this.element.hidden = !visible;
-        this.root.dataset.state = visible ? 'ready' : 'hidden';
-        if (visible) this.syncList();
+    useRobot() { return this.run(robotId => this.service.selectGitRobot(robotId), 'This is now your Git robot.'); }
+    saveIdentity() {
+        const name = this.node('name').value.trim(), email = this.node('email').value.trim();
+        if (!name || !email || !this.node('email').checkValidity()) return this.message('Enter a name and valid email.');
+        return this.run(robotId => this.service.saveRobotCredentials({ robotId, name, email }), 'Robot identity saved.');
     }
+    async saveMethod() {
+        const credentials = this.status?.robot?.credentials;
+        const activeMethod = this.node('method').value;
+        if (this.busy || !credentials?.methods?.[activeMethod] || activeMethod === credentials.activeMethod) return;
+        const robotId = this.robotId;
+        await this.run(id => this.service.saveRobotCredentials({ robotId: id, activeMethod }), 'Authentication method saved.');
+        if (this.robotId === robotId) this.node('method').value = this.status?.robot?.credentials?.activeMethod || 'token';
+    }
+    saveToken() {
+        const token = this.node('token').value.trim();
+        if (!token) return this.message('Enter a token.');
+        this.node('token').value = '';
+        return this.run(robotId => this.service.storeManualGitToken(token, { robotId }), 'Token saved on this robot.');
+    }
+    async copyGithubCode() {
+        const code = this.status?.pending?.userCode;
+        if (!code) return false;
+        let copied = false;
+        try {
+            await navigator.clipboard.writeText(code);
+            copied = true;
+        } catch {
+            const previousFocus = document.activeElement;
+            const field = document.createElement('textarea');
+            field.value = code;
+            field.setAttribute('readonly', '');
+            field.style.cssText = 'position:fixed;left:-10000px;top:0';
+            document.body.appendChild(field);
+            try {
+                field.select();
+                copied = document.execCommand('copy');
+            } catch { copied = false; }
+            finally { field.remove(); previousFocus?.focus(); }
+        }
+        this.message(copied ? 'GitHub code copied.' : 'Could not copy automatically. Select and copy the code above.');
+        return copied;
+    }
+    connectGithub() { return this.run(robotId => this.service.startGithubDeviceFlow({ robotId }), 'Enter the code on GitHub to connect this robot.'); }
+    disconnectGithub() { return this.run(robotId => this.service.disconnectGithubAuth({ robotId, method: 'github' }), 'GitHub disconnected from this robot.'); }
 }

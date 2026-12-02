@@ -54,7 +54,7 @@ for (const scenario of ['local-only', 'incoming-approved', 'incoming-aborted', '
                 gitStageExact: async (repoPath, files) => { events.push('stage'); return backend.gitStageExact({ path: repoPath, files }); },
                 gitCommit: async args => { events.push('commit'); return backend.gitCommit(args); },
                 gitPush: async (args, options) => {
-                    await options.beforeMutation();
+                    await options?.beforeMutation?.();
                     events.push('push');
                     return backend.gitPush(args);
                 }

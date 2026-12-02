@@ -67,23 +67,20 @@ test('only a non-guest user with an id may act on robot credentials', () => {
     assert.equal(credentialUser({ id: 'a', roles: ['admin', 'Guest'] }), null);
     assert.deepEqual(alice, { id: 'alice', username: 'alice', roles: ['user'], canAdmin: false });
     assert.equal(admin.canAdmin, true);
-    assert.equal(mayManageCredentials(alice), false);
+    assert.equal(mayManageCredentials(alice), true);
     assert.equal(mayManageCredentials(null), false);
     assert.equal(mayManageCredentials(admin), true);
-    assert.deepEqual(credentialSummary({ configured: true, readable: false, metadata: { githubLogin: 'x', savedBy: { id: 'user:a', username: 'a' }, savedAt: 'd', token: TOKEN } }),
-        { configured: true, readable: false, githubLogin: 'x', savedBy: { id: 'a', username: 'a' }, savedAt: 'd' });
+    const summary = credentialSummary({ configured: true, readable: false, metadata: { githubLogin: 'x', savedBy: { id: 'a' }, token: TOKEN } });
+    assert.equal(summary.readable, false);
+    assert.equal(summary.githubLogin, 'x');
+    assert.equal(JSON.stringify(summary).includes(TOKEN), false);
 });
 
-test('only administrators save, and an administrator may overwrite any credentials', async (t) => {
+test('any signed-in user can save and overwrite robot credentials', async (t) => {
     const { robotStore, roboWork, credentials } = await withStore(t);
     const robot = await robotStore.create({ name: 'Builder' });
-    await assert.rejects(credentials.save(alice, saveInput(robot.id)), (error) => {
-        assert.equal(error.code, CREDENTIALS_FORBIDDEN);
-        assert.equal(error.statusCode, 403);
-        assert.equal(error.message.includes(TOKEN), false);
-        return true;
-    });
-    assert.equal(roboWork.calls.some(call => call.tool === 'robot_git_credentials_set'), false);
+    await credentials.save(alice, saveInput(robot.id));
+    roboWork.calls.length = 0;
     const saved = await credentials.save(admin, saveInput(robot.id));
     assert.deepEqual(saved.robot, { id: robot.id, name: 'Builder', isDefault: false });
     assert.equal(saved.metadata.githubLogin, 'alice-gh');
@@ -112,14 +109,13 @@ test('workspaceDefault is set only for the robot named default', async (t) => {
     assert.deepEqual(deletion.input, { robotId: fallback.id, workspaceDefault: true });
 });
 
-test('delete is limited to administrators and is a no-op without credentials', async (t) => {
+test('every signed-in user can delete and deletion is a no-op without credentials', async (t) => {
     const { robotStore, roboWork, credentials } = await withStore(t);
     const robot = await robotStore.create({ name: 'Builder' });
     assert.deepEqual(await credentials.removeById(admin, robot.id), { ok: true, robot: { id: robot.id, name: 'Builder', isDefault: false }, deleted: false });
     assert.equal(roboWork.calls.some(call => call.tool === 'robot_git_credentials_delete'), false);
     await credentials.save(admin, saveInput(robot.id));
-    await assert.rejects(credentials.removeById(alice, robot.id), { code: CREDENTIALS_FORBIDDEN, statusCode: 403 });
-    assert.equal((await credentials.removeById(admin, robot.id)).deleted, true);
+    assert.equal((await credentials.removeById(alice, robot.id)).deleted, true);
     await assert.rejects(credentials.removeById(admin, 'missing-000000'), { code: 'ROBOT_NOT_FOUND', statusCode: 404 });
 });
 
@@ -128,7 +124,7 @@ test('targets list every robot with non-secret status, and invalid input never e
     await robotStore.ensureDefaultRobot();
     const builder = await robotStore.create({ name: 'Builder' });
     await credentials.save(admin, saveInput(builder.id));
-    await assert.rejects(credentials.targets(bob), { code: CREDENTIALS_FORBIDDEN, statusCode: 403 });
+    assert.equal((await credentials.targets(bob)).ok, true);
     const targets = await credentials.targets(admin);
     assert.equal(targets.ok, true);
     assert.equal(targets.canAdmin, true);
@@ -136,8 +132,8 @@ test('targets list every robot with non-secret status, and invalid input never e
     const byName = Object.fromEntries(targets.robots.map(robot => [robot.name, robot]));
     assert.deepEqual(byName.default.credentials, { configured: false });
     assert.equal(byName.default.isDefault, true);
-    assert.deepEqual(byName.Builder.credentials, { configured: true, readable: true, githubLogin: 'alice-gh',
-        savedBy: { id: 'root', username: 'root' }, savedAt: '2026-11-10T10:00:00.000Z' });
+    assert.equal(byName.Builder.credentials.githubLogin, 'alice-gh');
+    assert.equal(byName.Builder.credentials.name, 'Alice');
     assert.equal(JSON.stringify(targets).includes(TOKEN), false);
     for (const input of [saveInput(builder.id, { token: '' }), saveInput(builder.id, { token: `${TOKEN} extra` }), saveInput(builder.id, { githubLogin: '' }),
         saveInput(builder.id, { name: 'Al\nice' })]) {
@@ -230,6 +226,13 @@ test('the credential tools refuse every caller except gitAgent with a delegated 
         assert.equal(report.statusCode, 403, name);
         assert.equal(`${result.stdout}${result.stderr}`.includes(TOKEN), false, name);
     }
+    for (const operation of ['read', 'update']) {
+        for (const [name, grant] of Object.entries(refused)) {
+            const result = await runTool(port, `git-credentials-${operation}`, { tool: `robot_git_credentials_${operation}`, input: { robotId: 'builder-a1b2c3' }, metadata: { invocation: grant } });
+            assert.equal(result.code, 1, `${operation}: ${name}`);
+            assert.equal(JSON.parse(result.stderr).code, 'ROBOT_CREDENTIALS_CALLER_REFUSED');
+        }
+    }
     // Without a principal to derive the repository from, nobody is accepted.
     const unnamed = await runTool(port, 'git-credentials-targets', { tool: 'robot_git_credentials_targets', input: {}, metadata: { invocation: delegatedGrant() } },
         { PLOINKY_AGENT_PRINCIPAL: '', PLOINKY_AGENT_ID: '' });
@@ -303,28 +306,28 @@ async function startServer(t) {
     return { base, roboWork, robotStore, internal, browser };
 }
 
-test('internal credential routes require a forwarded administrator', async (t) => {
+test('internal credential routes require a forwarded non-guest user', async (t) => {
     const { robotStore, roboWork, internal } = await startServer(t);
     const fallback = await robotStore.ensureDefaultRobot();
     const root = { id: 'root', roles: ['admin'] };
     assert.equal((await internal('/api/git-credentials/targets', {}, null)).status, 403);
     assert.equal((await internal('/api/git-credentials/targets', {}, { id: 'g', roles: ['guest'] })).status, 403);
     const userTargets = await internal('/api/git-credentials/targets', {});
-    assert.equal(userTargets.status, 403);
-    assert.equal((await userTargets.json()).code, CREDENTIALS_FORBIDDEN);
+    assert.equal(userTargets.status, 200);
+    assert.equal((await userTargets.json()).ok, true);
     const userSave = await internal('/api/git-credentials/save', saveInput(fallback.id));
     const userSaveBody = await userSave.json();
-    assert.equal(userSave.status, 403);
-    assert.equal(userSaveBody.code, CREDENTIALS_FORBIDDEN);
+    assert.equal(userSave.status, 200);
+    assert.equal(userSaveBody.ok, true);
     assert.equal(JSON.stringify(userSaveBody).includes(TOKEN), false);
-    assert.equal(roboWork.calls.some(call => call.tool === 'robot_git_credentials_set'), false);
+    assert.equal(roboWork.calls.some(call => call.tool === 'robot_git_credentials_set'), true);
     const saved = await internal('/api/git-credentials/save', saveInput(fallback.id), root);
     const savedBody = await saved.json();
     assert.equal(saved.status, 200, JSON.stringify(savedBody));
     assert.equal(savedBody.robot.isDefault, true);
     assert.equal(JSON.stringify(savedBody).includes(TOKEN), false);
     assert.equal(roboWork.calls.find(call => call.tool === 'robot_git_credentials_set').input.workspaceDefault, true);
-    assert.equal((await internal('/api/git-credentials/delete', { robotId: fallback.id })).status, 403);
+
     const targets = await (await internal('/api/git-credentials/targets', {}, root)).json();
     assert.equal(targets.canAdmin, true);
     assert.equal(targets.robots[0].credentials.githubLogin, 'alice-gh');
@@ -332,7 +335,7 @@ test('internal credential routes require a forwarded administrator', async (t) =
         { ok: true, robot: { id: targets.robots[0].id, name: 'default', isDefault: true }, deleted: true });
 });
 
-test('the dashboard shows credential status and lets only an administrator remove it', async (t) => {
+test('the dashboard shows credential status and lets any signed-in user remove it', async (t) => {
     const { base, robotStore, internal, browser } = await startServer(t);
     const robot = await robotStore.ensureDefaultRobot();
     await internal('/api/git-credentials/save', saveInput(robot.id), { id: 'alice', roles: ['admin'] });
@@ -345,16 +348,15 @@ test('the dashboard shows credential status and lets only an administrator remov
     assert.equal(guest.status, 403, await guest.text());
 
     const bobListing = await (await browser('/api/robots', { auth: signed('bob') })).json();
-    assert.deepEqual(bobListing.robots[0].gitCredentials, { configured: true, readable: true, githubLogin: 'alice-gh',
-        savedBy: { id: 'alice', username: 'alice' }, savedAt: '2026-11-10T10:00:00.000Z', canRemove: false });
+    assert.equal(bobListing.robots[0].gitCredentials.canRemove, true);
+    assert.equal(bobListing.robots[0].gitCredentials.name, 'Alice');
     assert.equal(JSON.stringify(bobListing).includes(TOKEN), false);
-    assert.equal((await (await browser('/api/robots', { auth: signed('alice') })).json()).robots[0].gitCredentials.canRemove, false, 'the saver is no exception');
+    assert.equal((await (await browser('/api/robots', { auth: signed('alice') })).json()).robots[0].gitCredentials.canRemove, true, 'the saver and other users can manage it');
     assert.equal((await (await browser('/api/robots', { auth: signed('root', ['admin']) })).json()).robots[0].gitCredentials.canRemove, true);
 
-    const refused = await browser(route, { method: 'DELETE', auth: signed('bob') });
-    assert.equal(refused.status, 403);
-    assert.equal((await refused.json()).code, CREDENTIALS_FORBIDDEN);
-    assert.equal((await browser(route, { method: 'DELETE', auth: signed('alice') })).status, 403);
+    const removedByBob = await browser(route, { method: 'DELETE', auth: signed('bob') });
+    assert.equal(removedByBob.status, 200);
+    await internal('/api/git-credentials/save', saveInput(robot.id));
     assert.equal((await browser('/api/robots/missing-a1b2c3/git-credentials', { method: 'DELETE', auth: signed('root', ['admin']) })).status, 404);
     const removed = await browser(route, { method: 'DELETE', auth: signed('root', ['admin']) });
     assert.equal(removed.status, 200);
@@ -397,12 +399,26 @@ test('the three credential tools are authenticated-class so only a delegated git
     assert.deepEqual(Object.keys(tools.get('robot_git_credentials_save').inputSchema), ['robotId', 'token', 'githubLogin', 'name', 'email']);
 });
 
-test('an administrator removal of the default robot reaches RoboWork even without a visible record', async (t) => {
+test('any user can remove default credentials even without a visible record', async (t) => {
     const { robotStore, roboWork, credentials } = await withStore(t);
     const fallback = await robotStore.ensureDefaultRobot();
-    await assert.rejects(credentials.removeById(alice, fallback.id), { code: CREDENTIALS_FORBIDDEN });
-    assert.equal(roboWork.calls.some(call => call.tool === 'robot_git_credentials_delete'), false, 'a non-administrator cannot trigger the cleanup');
-    await credentials.removeById(admin, fallback.id);
+    await credentials.removeById(alice, fallback.id);
     const deletion = roboWork.calls.find(call => call.tool === 'robot_git_credentials_delete');
     assert.deepEqual(deletion.input, { robotId: fallback.id, workspaceDefault: true });
+});
+
+
+test('dedicated read and update accept only the explicitly delegated operations', async t => {
+    const { port, requests } = await serviceStub(t, request => ({ status: 200, body: request.url.endsWith('/read') ? { ok: true, token: TOKEN } : { ok: true, metadata: { name: 'Robot' } } }));
+    for (const operation of ['read', 'update']) {
+        const tool = `robot_git_credentials_${operation}`;
+        const grant = delegatedGrant({ delegation: { targetAgentId: ROBOTEAM, tools: [tool] } });
+        const result = await runTool(port, `git-credentials-${operation}`, { tool, input: { robotId: 'builder-a1b2c3', name: 'Robot', workspaceDefault: true, savedBy: { id: 'spoofed' } }, metadata: { invocation: grant } });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(requests.at(-1).body.robotId, 'builder-a1b2c3');
+        assert.equal(requests.at(-1).body.workspaceDefault, undefined);
+        assert.equal(requests.at(-1).body.savedBy, undefined);
+        if (operation === 'read') assert.equal(JSON.parse(result.stdout).token, TOKEN);
+        else assert.equal(result.stdout.includes(TOKEN), false);
+    }
 });

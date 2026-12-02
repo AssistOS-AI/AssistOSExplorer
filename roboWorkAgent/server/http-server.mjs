@@ -25,6 +25,8 @@ export function createRoboWorkServer({ robots, runs, environment, gui = null, te
         robot_ensure: value => robots.ensure(value), robot_delete: value => robots.delete(value),
         robot_status: value => robots.status(value), robot_config: value => robots.config(value),
         robot_config_set: value => robots.configSet(value), robot_models: value => robots.models(value),
+        robot_git_credentials_read: value => robots.gitCredentialsRead(value),
+        robot_git_credentials_update: value => robots.gitCredentialsUpdate(value),
         robot_git_credentials_status: value => robots.gitCredentialsStatus(value),
         robot_git_credentials_set: value => robots.gitCredentialsSet(value),
         robot_git_credentials_delete: value => robots.gitCredentialsDelete(value),

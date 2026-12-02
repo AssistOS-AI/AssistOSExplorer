@@ -193,7 +193,7 @@ test('fetch is a declared, auth-delegated MCP tool and the warning is registered
     const fetchTool = config.tools.find((tool) => tool.name === 'git_fetch');
     assert.equal(fetchTool.env.TOOL_NAME, 'git_fetch');
     assert.equal(fetchTool.inputSchema.path.optional, false);
-    assert.deepEqual(fetchTool.delegations[0].tools, ['dpu_secret_get']);
+    assert.deepEqual(fetchTool.delegations[0].tools, ['robot_git_credentials_targets', 'robot_git_credentials_read']);
     const plugin = JSON.parse(await fs.readFile(new URL('../../IDE-plugins/git-tool-button/config.json', import.meta.url)));
     assert.equal(plugin.dependencies.find((item) => item.component === 'git-pull-warning-modal').presenter, 'GitPullWarningModal');
 });

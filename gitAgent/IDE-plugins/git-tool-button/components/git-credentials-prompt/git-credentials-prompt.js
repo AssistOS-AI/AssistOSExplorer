@@ -26,6 +26,7 @@ export class GitCredentialsPrompt {
             githubUserCode: '',
             autocommitReposLoading: false,
             autocommitReposLoaded: false,
+            autocommitEnabled: false,
             autocommitIntervalMinutes: 15,
             autocommitRepos: [],
             autocommitSelected: [],
@@ -63,6 +64,7 @@ export class GitCredentialsPrompt {
         this.githubActions = this.element.querySelector('.git-github-actions');
         this.githubDisconnectButton = this.element.querySelector('[data-local-action="disconnectGithubAuth"]');
         this.autosyncGroup = this.element.querySelector('[data-autosync-group]');
+        this.autocommitEnabledInput = this.element.querySelector('#gitCredentialsAutocommitEnabled');
         this.autocommitIntervalInput = this.element.querySelector('#gitCredentialsAutocommitInterval');
         this.autocommitReposContainer = this.element.querySelector('#gitCredentialsAutocommitRepos');
         this.autocommitToggleAllInput = this.element.querySelector('#gitCredentialsAutocommitToggleAll');
@@ -110,6 +112,13 @@ export class GitCredentialsPrompt {
         }
         if (target.dataset?.repoPath) {
             this.handleAutocommitReposChange(event);
+            return;
+        }
+        if (target.id === 'gitCredentialsAutocommitEnabled') {
+            this.state.autocommitEnabled = Boolean(target.checked);
+            this.state.autocommitDirty = true;
+            this.commitAutocommitDraft();
+            this.updateValidationState();
             return;
         }
         if (target.id === 'gitCredentialsAutocommitToggleAll') {
@@ -191,6 +200,7 @@ export class GitCredentialsPrompt {
             email,
             authMethod,
             token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes,
             autocommitRepos,
             showAgentRepos: this.state.showAgentRepos,
@@ -386,6 +396,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos: this.state.autocommitSelected,
             showAgentRepos: this.state.showAgentRepos,
@@ -420,6 +431,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos: this.state.autocommitSelected,
             showAgentRepos: this.state.showAgentRepos,
@@ -434,6 +446,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos: this.state.autocommitSelected,
             showAgentRepos: this.state.showAgentRepos,
@@ -455,6 +468,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos,
             showAgentRepos: this.state.showAgentRepos,
@@ -478,6 +492,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos,
             showAgentRepos: this.state.showAgentRepos,
@@ -497,6 +512,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos: this.state.autocommitSelected,
             showAgentRepos,
@@ -515,6 +531,7 @@ export class GitCredentialsPrompt {
             email: this.state.email,
             authMethod: this.state.authMethod,
             token: this.state.token,
+            autocommitEnabled: this.state.autocommitEnabled,
             autocommitIntervalMinutes: this.state.autocommitIntervalMinutes,
             autocommitRepos: this.state.autocommitSelected,
             autoresolveConflicts,
@@ -611,6 +628,7 @@ export class GitCredentialsPrompt {
         if (Object.prototype.hasOwnProperty.call(next, 'autocommitReposLoaded')) {
             this.state.autocommitReposLoaded = Boolean(next.autocommitReposLoaded);
         }
+        if (Object.prototype.hasOwnProperty.call(next, 'autocommitEnabled')) this.state.autocommitEnabled = Boolean(next.autocommitEnabled);
         if (Object.prototype.hasOwnProperty.call(next, 'autocommitIntervalMinutes')) {
             const parsed = Number(next.autocommitIntervalMinutes);
             if (Number.isFinite(parsed)) {
@@ -750,6 +768,7 @@ export class GitCredentialsPrompt {
         if (this.autoresolveInput) {
             this.autoresolveInput.checked = this.state.autoresolveConflicts;
         }
+        if (this.autocommitEnabledInput) this.autocommitEnabledInput.checked = this.state.autocommitEnabled;
         if (this.autocommitIntervalInput) {
             const nextValue = String(this.state.autocommitIntervalMinutes || 15);
             if (this.autocommitIntervalInput.value !== nextValue) {
@@ -782,10 +801,10 @@ export class GitCredentialsPrompt {
         return this.element?.querySelector?.('git-robot-credentials')?.webSkelPresenter || null;
     }
 
-    // Robot access applies to whichever GitHub credential is stored: a device-flow login or a manual token.
+    // The robot settings component owns authentication and receives the container visibility.
     getRobotCredentialsContext() {
         return {
-            visible: this.state.visible,
+            visible: this.state.visible && this.state.activeTab === 'authentication',
             connected: Boolean(this.state.githubConnected || this.state.tokenStored)
         };
     }
@@ -850,7 +869,7 @@ export class GitCredentialsPrompt {
     }
 
     updateCredentialsButtons() {
-        const githubAuthentication = this.state.activeTab !== 'preferences' && this.state.authMethod === 'github';
+        const githubAuthentication = this.state.activeTab !== 'preferences';
         if (this.credentialsButtons) {
             this.credentialsButtons.hidden = githubAuthentication;
         }
@@ -858,6 +877,7 @@ export class GitCredentialsPrompt {
     }
 
     updateTabUi() {
+        if (this.credentialsButtons) this.credentialsButtons.hidden = this.state.activeTab !== 'preferences';
         this.updateCredentialsButtons();
         const activeTab = this.state.activeTab === 'preferences' ? 'preferences' : 'authentication';
         this.root?.setAttribute('data-active-tab', activeTab);

@@ -28,7 +28,7 @@ export function createFetchOps({ resolveRepoWorkTreePath, getGitBinary }) {
         const args = [gitBinary];
         const authToken = String(token || '').trim();
         if (authToken && isGithubHttpsRemote(remoteUrl)) {
-            args.push('-c', `http.extraHeader=${toBasicAuthHeader({ token: authToken })}`);
+            args.push('-c', `http.https://github.com/.extraheader=${toBasicAuthHeader({ token: authToken })}`);
         }
         // Fetch updates metadata only; do not recurse into other working trees.
         args.push('fetch', '--no-recurse-submodules', '--no-tags', '--', remote,

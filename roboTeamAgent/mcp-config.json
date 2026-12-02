@@ -35,6 +35,88 @@
     {"name":"roboflow_get_schedule","description":"Get schedule for the authenticated calling agent. Key is stable and scoped to that agent.","command":"node","args":["tools/roboflow.mjs","get-schedule"],"cwd":"/code","tags":["internal"],"inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":200}},"required":["key"],"additionalProperties":false}},
     {"name":"roboflow_set_schedule_enabled","description":"Set schedule enabled for the authenticated calling agent. Key is stable and scoped to that agent.","command":"node","args":["tools/roboflow.mjs","set-schedule-enabled"],"cwd":"/code","tags":["internal"],"inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":200},"enabled":{"type":"boolean"}},"required":["key","enabled"],"additionalProperties":false}},
     {"name":"roboflow_delete_schedule","description":"Delete schedule for the authenticated calling agent. Key is stable and scoped to that agent.","command":"node","args":["tools/roboflow.mjs","delete-schedule"],"cwd":"/code","tags":["internal"],"inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":200}},"required":["key"],"additionalProperties":false}},
-    {"name":"roboflow_run_schedule","description":"Run schedule for the authenticated calling agent. Key is stable and scoped to that agent.","command":"node","args":["tools/roboflow.mjs","run-schedule"],"cwd":"/code","tags":["internal"],"inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":200}},"required":["key"],"additionalProperties":false}}
+    {"name":"roboflow_run_schedule","description":"Run schedule for the authenticated calling agent. Key is stable and scoped to that agent.","command":"node","args":["tools/roboflow.mjs","run-schedule"],"cwd":"/code","tags":["internal"],"inputSchema":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":200}},"required":["key"],"additionalProperties":false}},
+    {
+      "name": "robot_git_credentials_read",
+      "title": "Robot Git Credentials Read",
+      "description": "Internal Git robot read for gitAgent through RoboTeam.",
+      "command": "node",
+      "args": [
+        "tools/control.mjs",
+        "git-credentials-read"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 60000,
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    {
+      "name": "robot_git_credentials_update",
+      "title": "Robot Git Credentials Update",
+      "description": "Internal Git robot update for gitAgent through RoboTeam.",
+      "command": "node",
+      "args": [
+        "tools/control.mjs",
+        "git-credentials-update"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 60000,
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": false
+        },
+        "token": {
+          "type": "string",
+          "optional": true
+        },
+        "name": {
+          "type": "string",
+          "optional": true
+        },
+        "email": {
+          "type": "string",
+          "optional": true
+        },
+        "method": {
+          "type": "string",
+          "optional": true
+        },
+        "activeMethod": {
+          "type": "string",
+          "optional": true
+        },
+        "githubLogin": {
+          "type": "string",
+          "optional": true
+        },
+        "removeMethod": {
+          "type": "boolean",
+          "optional": true
+        },
+        "githubUser": {
+          "type": "object",
+          "optional": true,
+          "properties": {
+            "login": {
+              "type": "string",
+              "optional": true
+            },
+            "name": {
+              "type": "string",
+              "optional": true
+            },
+            "email": {
+              "type": "string",
+              "optional": true
+            }
+          }
+        }
+      }
+    }
   ]
 }

@@ -15,6 +15,8 @@ import {
     isReposRootPath,
     buildPrefilledGitIdentityState,
     getRememberedGitIdentity,
+    getAutocommitSettings,
+    setRememberedGitIdentity,
     getRememberedGitAuthMethod,
     getRememberedGithubConnection,
     setRememberedGithubConnection,
@@ -213,6 +215,7 @@ export class GitPanel {
         if (detail.autocommitDirty) {
             patch.autocommitDirty = true;
             patch.autocommitDraft = {
+                enabled: detail.autocommitEnabled ?? this.state.autocommitDraft?.enabled ?? getAutocommitSettings().enabled,
                 intervalMinutes: detail.autocommitIntervalMinutes,
                 repos: Array.isArray(detail.autocommitRepos) ? detail.autocommitRepos : null,
                 showAgentRepos: nextShowAgentRepos
@@ -287,28 +290,19 @@ export class GitPanel {
 
                 if (this.unloaded) return;
                 this.syncStaticUI();
-                const gateActive = await this.ensureCredentialsGate();
-                if (this.unloaded) return;
-                if (!gateActive) {
-                    // On open: force-load repos overview so the user immediately sees changes across all repos.
-                    this.setState({ suppressInlineLoading: true }, { silent: true });
-                    this.syncStaticUI();
-                    try {
-                        await this.refreshAll({ force: true });
-                        if (this.props?.openConflictHelper) {
-                            if (this.props.selectedRepoPath) {
-                                this.setState({ selectedRepoPath: this.props.selectedRepoPath }, { silent: true });
-                            }
-                            await this.openConflictHelper();
+                this.setState({ suppressInlineLoading: true }, { silent: true });
+                this.syncStaticUI();
+                try {
+                    await this.refreshAll({ force: true });
+                    if (this.props?.openConflictHelper) {
+                        if (this.props.selectedRepoPath) {
+                            this.setState({ selectedRepoPath: this.props.selectedRepoPath }, { silent: true });
                         }
-                    } finally {
-                        this.setState({ suppressInlineLoading: false }, { silent: true });
-                        this.syncStaticUI();
+                        await this.openConflictHelper();
                     }
-                } else {
-                    await this.loadRepoOverviews({ force: true }).catch(() => {});
-                    this.updateIdentityPrompt();
-                    await this.ensureGithubDeviceFlow({ silent: true }).catch(() => {});
+                } finally {
+                    this.setState({ suppressInlineLoading: false }, { silent: true });
+                    this.syncStaticUI();
                 }
             }, 'Loading Git repositories…');
         })().catch(() => {
@@ -356,7 +350,7 @@ export class GitPanel {
         const remembered = getRememberedGitIdentity();
         const github = this.state.githubAuth || {};
         const githubUser = github.connection?.user || {};
-        const githubName = String(githubUser?.login || githubUser?.name || '').trim();
+        const githubName = String(githubUser?.name || githubUser?.login || '').trim();
         const githubEmail = String(githubUser?.email || '').trim();
         const name = remembered.name || githubName || '';
         const email = remembered.email || githubEmail || '';
@@ -434,6 +428,10 @@ export class GitPanel {
     }
 
     updateGithubAuthState(github = {}, { silent = false } = {}) {
+        const identity = github.robot?.credentials || {};
+        setRememberedGitIdentity(identity);
+        this.state.identityPrompt = { ...this.state.identityPrompt, name: identity.name || '', email: identity.email || '' };
+        this.state.authPrompt = { ...this.state.authPrompt, authMethod: identity.activeMethod || 'token' };
         const liveConnection = github?.connection || null;
         if (liveConnection) {
             setRememberedGithubConnection(liveConnection);
@@ -493,132 +491,8 @@ export class GitPanel {
         if (!this.unloaded) this.updateAuthPrompt();
     }
 
-    async ensureGithubDeviceFlow({ force = false, silent = false } = {}) {
-        if (!this.isGithubAuthSelected() || this.unloaded) {
-            return this.state.githubAuth || {};
-        }
-        const github = this.state.githubAuth || {};
-        const pending = github.pending || null;
-        const connectionSource = String(github?.connection?.source || '').trim().toLowerCase();
-        const githubSessionConnected = Boolean(github.connected && connectionSource === 'github');
-        if (!github.configured || githubSessionConnected) {
-            if (githubSessionConnected) await this.actions.completeGithubAuthentication();
-            return github;
-        }
-        if (!force && (pending?.userCode || pending?.verificationUri)) {
-            this.scheduleGithubPoll(pending.interval);
-            this.updateAuthPrompt();
-            this.updateCommitButtons();
-            return github;
-        }
-        if (this.githubStartPromise && !force) {
-            return this.githubStartPromise;
-        }
-        this.clearGithubPollTimer();
-        const requestVersion = this.githubAuthRequestVersion || 0;
-        this.setGithubAuthLoading('preparing');
-        const startPromise = (async () => {
-            try {
-                const payload = await this.service.startGithubDeviceFlow();
-                if (this.unloaded || requestVersion !== (this.githubAuthRequestVersion || 0)) return github;
-                const nextGithub = payload?.github || {};
-                const hasGithubSession = nextGithub.connected && nextGithub.connection?.source === 'github';
-                if (!hasGithubSession && (!nextGithub.pending?.userCode || !nextGithub.pending?.verificationUri)) {
-                    throw new Error('GitHub did not return a sign-in code. Close and reopen Git settings to retry.');
-                }
-                this.updateGithubAuthState(nextGithub, { silent });
-                if (nextGithub.connected && this.isGithubAuthSelected()) {
-                    await this.prefillCredentialsPanel();
-                    await this.actions.completeGithubAuthentication();
-                }
-                const nextPending = nextGithub.pending || null;
-                if (nextPending?.interval) {
-                    this.scheduleGithubPoll(nextPending.interval);
-                } else {
-                    this.clearGithubPollTimer();
-                }
-                this.updateAuthPrompt();
-                this.updateCommitButtons();
-                if (!silent) {
-                    this.setStatusLine(
-                        nextPending?.userCode
-                            ? `Open GitHub and enter code ${nextPending.userCode}.`
-                            : 'Continue GitHub sign-in in the browser.'
-                    );
-                }
-                return nextGithub;
-            } catch (error) {
-                if (this.unloaded || requestVersion !== (this.githubAuthRequestVersion || 0)) return github;
-                const reason = normalizeErrorMessage(error?.message || error);
-                const message = reason.startsWith('GitHub did not return')
-                    ? reason
-                    : `Could not prepare GitHub sign-in. ${reason || 'The authorization request failed.'} Close and reopen Git settings to retry.`;
-                this.applyGithubAuthError(message, { silent });
-                throw error;
-            }
-        })();
-        this.githubStartPromise = startPromise;
-        try {
-            return await startPromise;
-        } finally {
-            if (this.githubStartPromise === startPromise) {
-                this.githubStartPromise = null;
-                this.setGithubAuthLoading();
-            }
-        }
-    }
-
-    async startGithubAuth() {
-        return this.ensureGithubDeviceFlow({ force: true });
-    }
-
-    async pollGithubAuth({ silent = false } = {}) {
-        if (!this.isGithubAuthSelected() || this.unloaded) return this.state.githubAuth || {};
-        const requestVersion = this.githubAuthRequestVersion || 0;
-        try {
-            const payload = await this.service.pollGithubDeviceFlow();
-            if (this.unloaded || requestVersion !== (this.githubAuthRequestVersion || 0)) return this.state.githubAuth || {};
-            const github = payload?.github || {};
-            if (github?.connected && github?.connection) {
-                setRememberedGithubConnection(github.connection);
-            }
-            this.updateGithubAuthState(github, { silent });
-            const pending = github.pending || null;
-            if (github.connected) {
-                this.clearGithubPollTimer();
-                if (this.isGithubAuthSelected()) {
-                    await this.prefillCredentialsPanel();
-                    await this.actions.completeGithubAuthentication();
-                    void this.saveRobotCredentialsAfterSignIn();
-                    await this.refreshAll({ force: true });
-                }
-                this.updateAuthPrompt();
-                this.updateCommitButtons();
-                if (!silent) {
-                    const login = github?.connection?.user?.login || github?.connection?.user?.name || 'GitHub';
-                    this.setStatusLine(`GitHub connected as ${login}.`);
-                }
-                return github;
-            }
-            if (pending?.interval) {
-                this.scheduleGithubPoll(pending.interval);
-            } else {
-                this.clearGithubPollTimer();
-                if (this.isGithubAuthSelected()) {
-                    return this.ensureGithubDeviceFlow({ force: true, silent });
-                }
-            }
-            this.updateAuthPrompt();
-            this.updateCommitButtons();
-            if (!silent && pending?.userCode) {
-                this.setStatusLine(`Waiting for GitHub approval for code ${pending.userCode}.`);
-            }
-            return github;
-        } catch (error) {
-            if (this.unloaded || requestVersion !== (this.githubAuthRequestVersion || 0)) return this.state.githubAuth || {};
-            this.applyGithubAuthError(error, { silent });
-            throw error;
-        }
+    async ensureGithubDeviceFlow() {
+        return this.state.githubAuth || {};
     }
 
     async disconnectGithubAuth() {
@@ -932,6 +806,18 @@ export class GitPanel {
 
     closeActionsMenu() {
         return this.ui.closeActionsMenu();
+    }
+
+    switchGitTab(_target, tab) {
+        if (!['commit', 'authentication', 'preferences'].includes(tab)) return;
+        this.state.credentialsGate = false;
+        this.state.identityPrompt.visible = false;
+        this.state.authPrompt.visible = false;
+        this.state.credentialsOpen = tab !== 'commit';
+        if (tab !== 'commit') this.state.credentialsTab = tab;
+        this.closeActionsMenu();
+        this.syncStaticUI();
+        this.updateIdentityPrompt();
     }
 
     async toggleCredentials() {

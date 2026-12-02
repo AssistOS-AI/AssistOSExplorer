@@ -240,6 +240,7 @@ export function createCredentialsActions(ctx) {
             showAgentRepos,
             autocommitDirty: false,
             autocommitDraft: {
+                enabled: autocommit.enabled,
                 intervalMinutes: Number(autocommit.intervalMinutes || 15),
                 repos: Array.isArray(autocommit.repos) ? autocommit.repos : []
             },
@@ -370,6 +371,7 @@ export function createCredentialsActions(ctx) {
                 : Boolean(state.autocommitDraft?.showAgentRepos ?? state.showAgentRepos),
             usingGithub: authMethod === 'github',
             validateOnly: Boolean(payload.validateOnly),
+            autocommitEnabled: payload.autocommitEnabled ?? state.autocommitDraft?.enabled ?? getAutocommitSettings().enabled,
             autocommitIntervalMinutes: payload.autocommitIntervalMinutes,
             autocommitRepos: Array.isArray(payload.autocommitRepos) ? payload.autocommitRepos : [],
             autoresolveConflicts: typeof payload.autoresolveConflicts === 'boolean'
@@ -506,6 +508,7 @@ export function createCredentialsActions(ctx) {
 
     const persistSettingsOnly = (draft) => {
         setAutocommitSettings({
+            enabled: draft.autocommitEnabled,
             intervalMinutes: draft.autocommitIntervalMinutes,
             repos: draft.autocommitRepos
         });
@@ -520,6 +523,7 @@ export function createCredentialsActions(ctx) {
             showAgentRepos: Boolean(draft.showAgentRepos),
             autocommitDirty: false,
             autocommitDraft: {
+                enabled: draft.autocommitEnabled,
                 intervalMinutes: draft.autocommitIntervalMinutes,
                 repos: draft.autocommitRepos
             },
@@ -634,6 +638,7 @@ export function createCredentialsActions(ctx) {
         setRememberedGitAuthMethod(draft.authMethod);
 
         setAutocommitSettings({
+            enabled: draft.autocommitEnabled,
             intervalMinutes: draft.autocommitIntervalMinutes,
             repos: draft.autocommitRepos
         });
@@ -648,6 +653,7 @@ export function createCredentialsActions(ctx) {
             showAgentRepos: Boolean(draft.showAgentRepos),
             autocommitDirty: false,
             autocommitDraft: {
+                enabled: draft.autocommitEnabled,
                 intervalMinutes: draft.autocommitIntervalMinutes,
                 repos: draft.autocommitRepos
             },

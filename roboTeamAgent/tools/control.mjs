@@ -37,6 +37,8 @@ function agentOwnBehalf(payload) {
 }
 
 const GIT_CREDENTIALS_OPERATIONS = {
+    'git-credentials-read': 'read',
+    'git-credentials-update': 'update',
     'git-credentials-targets': 'targets',
     'git-credentials-save': 'save',
     'git-credentials-delete': 'delete',
@@ -223,6 +225,8 @@ const expectedToolNames = {
     'task-status': 'getTaskStatusForRobot', 'desktop-url': 'getSessionUrlForRobotDesktop',
     'browser-url': 'getSessionUrlForRobotBrowser', 'stop-desktop-container': 'stopDesktopContainerForRobot',
     'stop-browser-container': 'stopBrowserContainerForRobot',
+    'git-credentials-read': 'robot_git_credentials_read',
+    'git-credentials-update': 'robot_git_credentials_update',
     'git-credentials-targets': 'robot_git_credentials_targets',
     'git-credentials-save': 'robot_git_credentials_save',
     'git-credentials-delete': 'robot_git_credentials_delete',
@@ -243,8 +247,11 @@ async function main() {
                 code: 'ROBOT_CREDENTIALS_CALLER_REFUSED', statusCode: 403,
             });
         }
-        // Only the documented fields are forwarded; the token is never written to output or logs.
-        const body = operation === 'git-credentials-save'
+        // Only documented fields are forwarded. Only the delegated read returns a token to gitAgent, never to browser callers.
+        const body = operation === 'git-credentials-update'
+            ? Object.fromEntries(['robotId', 'token', 'name', 'email', 'method', 'activeMethod', 'removeMethod', 'githubLogin', 'githubUser'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))
+            : operation === 'git-credentials-read' ? { robotId: input.robotId }
+            : operation === 'git-credentials-save'
             ? { robotId: input.robotId, token: input.token, githubLogin: input.githubLogin, name: input.name, email: input.email }
             : operation === 'git-credentials-delete' ? { robotId: input.robotId } : {};
         result = await request(`/api/git-credentials/${GIT_CREDENTIALS_OPERATIONS[operation]}`, { method: 'POST', body, user: delegated, timeoutMs: 55000 });

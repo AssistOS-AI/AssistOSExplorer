@@ -86,6 +86,24 @@ export function validateMetadata(input) {
         savedAt: new Date().toISOString() };
 }
 
+// Older saves classified OAuth access tokens as personal tokens. Repair only
+// positively identified OAuth tokens; opaque tokens and real PATs stay intact.
+function normalizeOAuthRecord(record) {
+    const { metadata, secret } = record;
+    if (!secret) return record;
+    const methods = { ...(secret.methods || {}) };
+    const legacyOAuth = !secret.methods && secret.token?.startsWith('gho_');
+    const misplacedOAuth = methods.token?.startsWith('gho_');
+    if (!legacyOAuth && !misplacedOAuth) return record;
+    if (!methods.github) methods.github = misplacedOAuth ? methods.token : secret.token;
+    delete methods.token;
+    const activeMethod = metadata?.activeMethod === 'token' || !metadata?.activeMethod ? 'github' : metadata.activeMethod;
+    return { ...record,
+        metadata: { ...metadata, activeMethod, methods: { github: Boolean(methods.github), token: Boolean(methods.token) } },
+        secret: { ...secret, token: methods[activeMethod] || secret.token, methods },
+    };
+}
+
 // Per-robot records under /robots/.credentials, outside the robot directories that launches bind. An ordinary robot's
 // record holds its encrypted token. The workspace default robot's token lives only in the Ploinky-owned file, which
 // Ploinky also reads for its own git operations; its record then holds the metadata and `location: 'workspace'`
@@ -113,7 +131,7 @@ export class GitCredentialStore {
         });
     }
 
-    // { configured, readable, metadata, secret, location }. The secret never leaves the service; callers strip it.
+    // Public status strips secret. The dedicated RoboTeam-only read serves gitAgent execution.
     async read(id) {
         let raw;
         try {
@@ -129,33 +147,40 @@ export class GitCredentialStore {
         if (record?.schema !== STORE_SCHEMA || record.robotId !== id) return { configured: true, readable: false, metadata: null, secret: null, location: 'robot' };
         const metadata = record.metadata && typeof record.metadata === 'object' ? record.metadata : null;
         if (record.location === 'workspace') {
-            const secret = await this.readWorkspaceToken();
-            return { configured: true, readable: Boolean(secret), metadata, secret, location: 'workspace' };
+            let secret = await this.readWorkspaceToken();
+            if (secret && record.methods) {
+                let methods;
+                try { methods = JSON.parse(decrypt(this.key, record.methods, recordAad(id)) || 'null'); } catch { methods = null; }
+                if (!methods || typeof methods !== 'object') return { configured: true, readable: false, metadata, secret: null, location: 'workspace' };
+                methods[metadata.activeMethod || 'token'] = secret.token;
+                secret = { ...secret, methods };
+            }
+            return normalizeOAuthRecord({ configured: true, readable: Boolean(secret), metadata, secret, location: 'workspace' });
         }
         let secret = null;
         try {
             const plain = JSON.parse(decrypt(this.key, record.secret, recordAad(id)) ?? 'null');
-            if (typeof plain?.token === 'string' && plain.token) secret = { username: plain.username || GIT_USERNAME, token: plain.token };
+            if (typeof plain?.token === 'string') secret = { username: plain.username || GIT_USERNAME, token: plain.token, ...(plain.methods ? { methods: plain.methods } : {}) };
         } catch { secret = null; }
-        return { configured: true, readable: Boolean(secret), metadata, secret, location: 'robot' };
+        return normalizeOAuthRecord({ configured: true, readable: Boolean(secret), metadata, secret, location: 'robot' });
     }
 
     // An ordinary robot's token goes into its own encrypted record.
-    async write(id, metadata, token) {
+    async write(id, metadata, token, methods) {
         if (!this.key) throw fail('GIT_CREDENTIALS_UNAVAILABLE', 'Git credential storage is not configured', 503);
         await this.initialize();
         const record = { schema: STORE_SCHEMA, robotId: robotId(id), metadata,
-            secret: encrypt(this.key, JSON.stringify({ username: GIT_USERNAME, token }), recordAad(id)) };
+            secret: encrypt(this.key, JSON.stringify({ username: GIT_USERNAME, token, methods }), recordAad(id)) };
         await writeAtomic(this.file(id), JSON.stringify(record));
     }
 
     // The workspace default robot's token goes only into the Ploinky-owned file, written before the record that points
     // to it: a failure in between leaves no record of a token that does not exist, and saving again repairs it.
-    async writeWorkspace(id, metadata, token) {
+    async writeWorkspace(id, metadata, token, methods) {
         if (!this.mirrorAvailable) throw fail('GIT_CREDENTIALS_UNAVAILABLE', 'The workspace git credential file is not configured', 503);
         await this.writeWorkspaceToken(token);
         await this.initialize();
-        await writeAtomic(this.file(id), JSON.stringify({ schema: STORE_SCHEMA, robotId: robotId(id), metadata, location: 'workspace' }));
+        await writeAtomic(this.file(id), JSON.stringify({ schema: STORE_SCHEMA, robotId: robotId(id), metadata, location: 'workspace', ...(methods ? { methods: encrypt(this.key, JSON.stringify(Object.fromEntries(Object.entries(methods).filter(([method]) => method !== metadata.activeMethod))), recordAad(id)) } : {}) }));
     }
 
     async remove(id) {

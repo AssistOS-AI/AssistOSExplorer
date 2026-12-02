@@ -703,6 +703,109 @@
           "type": "string"
         }
       }
+    },
+    {
+      "name": "robot_git_credentials_read",
+      "description": "Internal Git robot read for gitAgent through RoboTeam.",
+      "command": "node",
+      "args": [
+        "tools/robowork.mjs",
+        "robot_git_credentials_read"
+      ],
+      "cwd": "/code",
+      "tags": [
+        "internal"
+      ],
+      "timeoutMs": 180000,
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    {
+      "name": "robot_git_credentials_update",
+      "description": "Internal Git robot update for gitAgent through RoboTeam.",
+      "command": "node",
+      "args": [
+        "tools/robowork.mjs",
+        "robot_git_credentials_update"
+      ],
+      "cwd": "/code",
+      "tags": [
+        "internal"
+      ],
+      "timeoutMs": 180000,
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": false
+        },
+        "token": {
+          "type": "string",
+          "optional": true
+        },
+        "name": {
+          "type": "string",
+          "optional": true
+        },
+        "email": {
+          "type": "string",
+          "optional": true
+        },
+        "method": {
+          "type": "string",
+          "optional": true
+        },
+        "activeMethod": {
+          "type": "string",
+          "optional": true
+        },
+        "githubLogin": {
+          "type": "string",
+          "optional": true
+        },
+        "removeMethod": {
+          "type": "boolean",
+          "optional": true
+        },
+        "githubUser": {
+          "type": "object",
+          "optional": true,
+          "properties": {
+            "login": {
+              "type": "string",
+              "optional": true
+            },
+            "name": {
+              "type": "string",
+              "optional": true
+            },
+            "email": {
+              "type": "string",
+              "optional": true
+            }
+          }
+        },
+        "savedBy": {
+          "type": "object",
+          "optional": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string",
+              "optional": true
+            }
+          }
+        },
+        "workspaceDefault": {
+          "type": "boolean",
+          "optional": true
+        }
+      }
     }
   ]
 }

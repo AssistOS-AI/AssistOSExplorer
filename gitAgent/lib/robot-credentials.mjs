@@ -1,21 +1,5 @@
-import { getStoredGitToken, loadCreateAgentClient } from './secret-store-client.mjs';
-import { getGithubConnectionUser, fetchGithubUserProfile } from './github-auth.mjs';
-
-/**
- * robot-credentials.mjs
- *
- * Proxies the RoboTeam robot git credential tools for the calling workspace user:
- *
- *   git_robot_credentials_targets -> robot_git_credentials_targets
- *   git_robot_credentials_save    -> robot_git_credentials_save (token read here from DPU)
- *   git_robot_credentials_delete  -> robot_git_credentials_delete
- *
- * RoboTeam owns the ownership/administrator rules. This module only forwards the verified user's
- * delegation, reads the user's own GitHub token from DPU for a save, and maps every outcome to a
- * structured `{ ok, code, message }` result. The token is passed once to RoboTeam and never returned,
- * logged or placed in a message.
- */
-
+import { loadCreateAgentClient } from './agent-client.mjs';
+import { stateFile, readJsonFile, writeJsonFile } from './robot-state.mjs';
 const DEFAULT_ROBOTEAM_ROUTE = 'roboTeamAgent';
 export const ROBOTEAM_DELEGATION_KEY = 'roboTeamGitCredentials';
 
@@ -147,7 +131,7 @@ export function mapRoboTeamFailure(source, secret = '') {
     return failure(code || ROBOT_CREDENTIAL_CODES.failed, message || 'The robot credential request failed.');
 }
 
-async function callRoboTeam(toolName, args, { authInfo, createAgentClient, secret = '' }) {
+export async function callRoboTeam(toolName, args, { authInfo, createAgentClient, secret = '' }) {
     const userDelegationToken = extractRoboTeamDelegationToken(authInfo);
     if (!userDelegationToken) {
         return failure(ROBOT_CREDENTIAL_CODES.unavailable, UNAVAILABLE_MESSAGE, { available: false });
@@ -178,6 +162,10 @@ function normalizeCredentials(value) {
     const credentials = value && typeof value === 'object' ? value : {};
     if (credentials.configured !== true) return { configured: false };
     return {
+        name: text(credentials.name), email: text(credentials.email),
+        activeMethod: credentials.activeMethod || 'token',
+        methods: credentials.methods || { token: false, github: false },
+        githubUser: credentials.githubUser || null,
         configured: true,
         readable: credentials.readable !== false,
         githubLogin: text(credentials.githubLogin),
@@ -189,19 +177,6 @@ function normalizeCredentials(value) {
 function normalizeRobotReference(value) {
     const robot = value && typeof value === 'object' ? value : {};
     return { id: text(String(robot.id ?? '')), name: text(robot.name), isDefault: robot.isDefault === true };
-}
-
-// Only the documented non-secret fields leave this module.
-function normalizeMetadata(value) {
-    if (!value || typeof value !== 'object') return null;
-    return {
-        host: text(value.host) || 'github.com',
-        githubLogin: text(value.githubLogin),
-        name: text(value.name),
-        email: text(value.email),
-        savedBy: normalizeSavedBy(value.savedBy),
-        savedAt: text(value.savedAt)
-    };
 }
 
 export async function listRobotCredentialTargets({ authInfo, createAgentClient } = {}) {
@@ -223,77 +198,45 @@ export async function listRobotCredentialTargets({ authInfo, createAgentClient }
     };
 }
 
-async function resolveGithubIdentity({ workspaceRoot, authInfo, token, name, email, getConnectionUser, fetchProfile }) {
-    const connection = await getConnectionUser({ workspaceRoot, authInfo }).catch(() => null);
-    let user = connection?.user || {};
-    if (!text(user.login)) {
-        // A manual token has no stored profile; ask GitHub which account the token belongs to.
-        user = await fetchProfile(token).catch(() => ({}));
-    }
-    return {
-        githubLogin: text(user.login),
-        name: text(name) || text(user.name) || text(user.login),
-        email: text(email) || text(user.email)
-    };
+
+function checked(response) {
+    if (!response.ok) throw new Error(response.message || 'Git robot request failed.');
+    return response.payload;
 }
 
-export async function saveRobotCredentials({
-    authInfo,
-    workspaceRoot,
-    robotId,
-    name = '',
-    email = '',
-    createAgentClient,
-    readStoredToken = getStoredGitToken,
-    getConnectionUser = getGithubConnectionUser,
-    fetchProfile = fetchGithubUserProfile
-} = {}) {
-    const robot = text(robotId);
-    if (!robot) return failure(ROBOT_CREDENTIAL_CODES.invalid, 'Choose a robot.');
-    if (!hasWorkspaceUser(authInfo)) {
-        return failure(ROBOT_CREDENTIAL_CODES.signInRequired, 'Saving git credentials to a robot requires a signed-in workspace user.');
-    }
-    let token = '';
-    try {
-        token = text(await readStoredToken({ authInfo }));
-    } catch {
-        return failure(ROBOT_CREDENTIAL_CODES.tokenMissing, 'Your GitHub token could not be read from secure storage. Sign in to GitHub again.');
-    }
-    if (!token) {
-        return failure(ROBOT_CREDENTIAL_CODES.tokenMissing, 'No GitHub token is stored for you. Sign in to GitHub or save a token first.');
-    }
-    const identity = await resolveGithubIdentity({ workspaceRoot, authInfo, token, name, email, getConnectionUser, fetchProfile });
-    if (!identity.githubLogin) {
-        return failure(ROBOT_CREDENTIAL_CODES.githubLoginUnknown, 'GitHub did not confirm which account the stored token belongs to. Check that the token is valid.');
-    }
-    const response = await callRoboTeam('robot_git_credentials_save', {
-        robotId: robot,
-        token,
-        githubLogin: identity.githubLogin,
-        name: identity.name,
-        email: identity.email
-    }, { authInfo, createAgentClient, secret: token });
-    if (!response.ok) return response;
-    const payload = response.payload || {};
-    return {
-        ok: true,
-        robot: normalizeRobotReference(payload.robot || { id: robot }),
-        metadata: normalizeMetadata(payload.metadata)
-    };
+export async function robotContext({ workspaceRoot, authInfo, robotId, createAgentClient } = {}) {
+    const targets = await listRobotCredentialTargets({ authInfo, createAgentClient });
+    if (!targets.ok) throw new Error(targets.message);
+    const file = stateFile(workspaceRoot, authInfo, 'selection');
+    const preference = await readJsonFile(workspaceRoot, file, {});
+    const fallback = targets.robots.find(robot => robot.isDefault);
+    const active = targets.robots.find(robot => robot.id === preference.robotId) || fallback;
+    const robot = robotId ? targets.robots.find(robot => robot.id === robotId) : active;
+    if (!robot) throw new Error('Git robot was not found.');
+    return { ...targets, robot, activeRobotId: active?.id || '', selectionReset: Boolean(preference.robotId && preference.robotId !== active?.id) };
 }
 
-export async function deleteRobotCredentials({ authInfo, robotId, createAgentClient } = {}) {
-    const robot = text(robotId);
-    if (!robot) return failure(ROBOT_CREDENTIAL_CODES.invalid, 'Choose a robot.');
-    if (!hasWorkspaceUser(authInfo)) {
-        return failure(ROBOT_CREDENTIAL_CODES.signInRequired, 'Removing robot git credentials requires a signed-in workspace user.');
-    }
-    const response = await callRoboTeam('robot_git_credentials_delete', { robotId: robot }, { authInfo, createAgentClient });
-    if (!response.ok) return response;
-    const payload = response.payload || {};
-    return {
-        ok: true,
-        robot: normalizeRobotReference(payload.robot || { id: robot }),
-        deleted: payload.deleted !== false
-    };
+export async function selectGitRobot(options) {
+    const context = await robotContext(options);
+    await writeJsonFile(options.workspaceRoot, stateFile(options.workspaceRoot, options.authInfo, 'selection'), { robotId: context.robot.id });
+    return { ok: true, robotId: context.robot.id };
+}
+
+export async function readRobotCredentials(options) {
+    const context = await robotContext(options);
+    if (context.robot.credentials?.configured && context.robot.credentials.readable === false) throw new Error('Git robot credentials are unavailable. Configure this robot again.');
+    const value = checked(await callRoboTeam('robot_git_credentials_read', { robotId: context.robot.id }, options));
+    return { ...value, robot: context.robot };
+}
+
+export async function updateRobotCredentials(options) {
+    const context = await robotContext(options);
+    const input = Object.fromEntries(['token', 'name', 'email', 'method', 'activeMethod', 'removeMethod', 'githubLogin', 'githubUser'].filter(key => options[key] !== undefined).map(key => [key, options[key]]));
+    return checked(await callRoboTeam('robot_git_credentials_update', { ...input, robotId: context.robot.id }, { ...options, secret: options.token || '' }));
+}
+
+export const saveRobotCredentials = updateRobotCredentials;
+export async function deleteRobotCredentials(options) {
+    const context = await robotContext(options);
+    return checked(await callRoboTeam('robot_git_credentials_delete', { robotId: context.robot.id }, options));
 }

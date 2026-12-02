@@ -8,7 +8,7 @@ import { buildPrivateLaunch, capturePrivateLaunch } from './launch.mjs';
 import { ensureTerminalStub, removeTerminalState } from './terminal-profiles.mjs';
 import { robotStatus } from './home-op.mjs';
 import { nativeEnvironment } from './native-environment.mjs';
-import { validateMetadata, validateToken } from './git-credentials.mjs';
+import { validateMetadata, validateIdentity, validateToken } from './git-credentials.mjs';
 
 const STATUS_CONCURRENCY = 8;
 
@@ -223,6 +223,54 @@ export class RobotManager {
             try { if (await present(path.join(this.paths.robot(id), 'label'))) await this.serveGitCredentials(id); }
             catch (error) { console.error(`[git-credentials] socket for robot=${id} could not be opened: ${error.code || 'FAILED'}`); }
         }
+    }
+
+    async gitCredentialsRead({ robotId: id }) {
+        return this.serialized(id, async () => {
+            await this.require(id);
+            const value = await this.needGitCredentials().store.read(id);
+            if (value.configured && !value.readable) throw fail('GIT_CREDENTIALS_UNAVAILABLE', 'Robot credentials cannot be decrypted', 503);
+            return { ok: true, metadata: value.metadata, token: value.secret?.token || '' };
+        });
+    }
+
+    async gitCredentialsUpdate(input) {
+        return this.serialized(input.robotId, async () => {
+            const id = input.robotId;
+            await this.require(id);
+            const { store, sockets } = this.needGitCredentials();
+            if (!store.available) throw fail('GIT_CREDENTIALS_UNAVAILABLE', 'Git credential storage is not configured', 503);
+            for (const flag of ['workspaceDefault', 'removeMethod']) {
+                if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw fail('INVALID_INPUT', `${flag} must be a boolean`);
+            }
+            const current = await store.read(id);
+            if (current.configured && !current.readable && input.token === undefined) throw fail('GIT_CREDENTIALS_UNAVAILABLE', 'Robot credentials cannot be decrypted; connect again or save a new token', 503);
+            const previous = current.metadata || {};
+            const methods = { ...(current.secret?.methods || (current.secret?.token ? { [previous.activeMethod || 'token']: current.secret.token } : {})) };
+            const method = input.method || previous.activeMethod || 'token';
+            if (!['github', 'token'].includes(method)) throw fail('INVALID_INPUT', 'Invalid authentication method');
+            if (input.token !== undefined) methods[method] = validateToken(input.token);
+            if (input.removeMethod) delete methods[method];
+            let activeMethod = input.activeMethod || previous.activeMethod || method;
+            if (!['github', 'token'].includes(activeMethod)) throw fail('INVALID_INPUT', 'Invalid active method');
+            if (input.activeMethod && !methods[input.activeMethod]) throw fail('INVALID_INPUT', 'Configure this authentication method first');
+            if (!methods[activeMethod]) activeMethod = Object.keys(methods)[0] || method;
+            const metadata = { ...validateMetadata({ ...previous, ...input }), activeMethod,
+                methods: { github: Boolean(methods.github), token: Boolean(methods.token) },
+                githubUser: input.githubUser ? { login: validateMetadata({ ...input, githubLogin: input.githubUser.login }).githubLogin, ...validateIdentity(input.githubUser) } : previous.githubUser || null };
+            if (input.removeMethod && method === 'github') metadata.githubUser = null;
+            const token = methods[activeMethod] || '';
+            const workspace = input.workspaceDefault === true && store.mirrorAvailable && Boolean(token);
+            if (workspace) await store.writeWorkspace(id, metadata, token, methods);
+            else {
+                await store.write(id, metadata, token, methods);
+                if (input.workspaceDefault === true) await store.removeWorkspaceToken();
+            }
+            for (const directory of [path.join(this.paths.robot(id), 'run'), this.paths.soul(id)]) await realDirectory(directory);
+            await this.homeOperation(id, 'git_config_set', { name: metadata.name, email: metadata.email });
+            await sockets.prepare(id, this.paths.soul(id));
+            return { ok: true, metadata };
+        });
     }
 
     async gitCredentialsStatus({ robotId: id }) {

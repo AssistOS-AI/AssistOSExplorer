@@ -89,9 +89,8 @@ export function createRemoteIdentityOps(ctx) {
   
     const explicitToken = token ? String(token).trim() : '';
     const metaGithubToken = getGithubAccessTokenFromMeta(_meta || (params && typeof params === 'object' ? params._meta : null) || { params });
-    const isHttpRemote = remoteUrl.startsWith('http://') || remoteUrl.startsWith('https://');
-    const effectiveToken = isHttpRemote
-      ? (explicitToken || (isGithubHttpsRemote(remoteUrl) ? metaGithubToken : ''))
+    const effectiveToken = isGithubHttpsRemote(remoteUrl)
+      ? (explicitToken || metaGithubToken)
       : '';
     let extraHeader = null;
     if (effectiveToken) {
@@ -109,7 +108,7 @@ export function createRemoteIdentityOps(ctx) {
   
     const args = [gitBinary];
     if (extraHeader) {
-      args.push('-c', `http.extraHeader=${extraHeader}`);
+      args.push('-c', `http.https://github.com/.extraheader=${extraHeader}`);
     }
     args.push('push');
     const currentUpstream = await getCurrentUpstream();
@@ -157,9 +156,8 @@ export function createRemoteIdentityOps(ctx) {
   
     const explicitToken = token ? String(token).trim() : '';
     const metaGithubToken = getGithubAccessTokenFromMeta(_meta || (params && typeof params === 'object' ? params._meta : null) || { params });
-    const isHttpRemote = remoteUrl.startsWith('http://') || remoteUrl.startsWith('https://');
-    const effectiveToken = isHttpRemote
-      ? (explicitToken || (isGithubHttpsRemote(remoteUrl) ? metaGithubToken : ''))
+    const effectiveToken = isGithubHttpsRemote(remoteUrl)
+      ? (explicitToken || metaGithubToken)
       : '';
     let extraHeader = null;
     if (effectiveToken) {
@@ -171,7 +169,7 @@ export function createRemoteIdentityOps(ctx) {
   
     const args = [gitBinary];
     if (extraHeader) {
-      args.push('-c', `http.extraHeader=${extraHeader}`);
+      args.push('-c', `http.https://github.com/.extraheader=${extraHeader}`);
     }
     args.push('pull', '--no-autostash');
     // Newer git versions may require explicitly choosing the reconcile strategy when branches diverge.

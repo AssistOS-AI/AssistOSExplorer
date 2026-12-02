@@ -109,7 +109,21 @@
       },
       "env": {
         "TOOL_NAME": "git_branch_merge"
-      }
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
     },
     {
       "name": "git_init_repository",
@@ -175,10 +189,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -213,10 +232,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -247,10 +271,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -267,10 +296,15 @@
       "inputSchema": {},
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -296,10 +330,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -683,7 +722,21 @@
       },
       "env": {
         "TOOL_NAME": "git_stash"
-      }
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
     },
     {
       "name": "git_stash_pop",
@@ -764,28 +817,54 @@
         },
         "approvedLargeFileOids": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "optional": true,
           "description": "Blob IDs explicitly approved by the user for this operation. Never approve automatically."
         }
       },
       "env": {
         "TOOL_NAME": "git_commit"
-      }
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
     },
     {
       "name": "git_auth_status",
       "title": "Git Auth Status",
-      "description": "Return GitHub auth status for git operations.",
+      "description": "Configure or inspect authentication stored on a Git robot. No user credential storage or migration.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
-      "inputSchema": {},
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": true,
+          "description": "Robot being configured; omitted uses the caller\u2019s selected robot."
+        }
+      },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -796,16 +875,26 @@
     {
       "name": "git_auth_begin",
       "title": "Git Auth Begin",
-      "description": "Start GitHub device auth for git operations.",
+      "description": "Configure or inspect authentication stored on a Git robot. No user credential storage or migration.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
-      "inputSchema": {},
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": true,
+          "description": "Robot being configured; omitted uses the caller\u2019s selected robot."
+        }
+      },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -816,16 +905,27 @@
     {
       "name": "git_auth_poll",
       "title": "Git Auth Poll",
-      "description": "Poll GitHub device auth for git operations.",
+      "description": "Configure or inspect authentication stored on a Git robot. No user credential storage or migration.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
-      "inputSchema": {},
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": true,
+          "description": "Robot being configured; omitted uses the caller\u2019s selected robot."
+        }
+      },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get", "dpu_secret_put", "dpu_secret_grant"],
-          "scopes": ["secret:read", "secret:write", "secret:grant"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_update"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -836,16 +936,36 @@
     {
       "name": "git_auth_disconnect",
       "title": "Git Auth Disconnect",
-      "description": "Disconnect GitHub auth used for git operations.",
+      "description": "Configure or inspect authentication stored on a Git robot. No user credential storage or migration.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
-      "inputSchema": {},
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": true,
+          "description": "Robot being configured; omitted uses the caller\u2019s selected robot."
+        },
+        "method": {
+          "type": "string",
+          "optional": true,
+          "enum": [
+            "github",
+            "token"
+          ]
+        }
+      },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_delete"],
-          "scopes": ["secret:write"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_update",
+            "robot_git_credentials_delete"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -856,21 +976,31 @@
     {
       "name": "git_auth_store_token",
       "title": "Git Auth Store Token",
-      "description": "Store a manual GitHub token in the current user's DPU secrets.",
+      "description": "Configure or inspect authentication stored on a Git robot. No user credential storage or migration.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {
         "token": {
           "type": "string",
           "optional": false
+        },
+        "robotId": {
+          "type": "string",
+          "optional": true,
+          "description": "Robot being configured; omitted uses the caller\u2019s selected robot."
         }
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_put", "dpu_secret_grant"],
-          "scopes": ["secret:write", "secret:grant"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_update"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -881,7 +1011,7 @@
     {
       "name": "git_robot_credentials_targets",
       "title": "Git Robot Credentials Targets",
-      "description": "List RoboTeam robots that can receive the current user's GitHub credentials, with non-secret credential status (GitHub login, saver, date) and whether the user is an administrator.",
+      "description": "List Git robots, public credential metadata, and the caller\u2019s active robot.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {},
@@ -889,8 +1019,12 @@
         {
           "key": "roboTeamGitCredentials",
           "targetAgentId": "agent:./roboTeamAgent",
-          "tools": ["robot_git_credentials_targets"],
-          "scopes": ["robot:git-credentials"],
+          "tools": [
+            "robot_git_credentials_targets"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -901,7 +1035,7 @@
     {
       "name": "git_robot_credentials_save",
       "title": "Git Robot Credentials Save",
-      "description": "Save the current user's stored GitHub token with git user.name/user.email into a RoboTeam robot. The token is read from the user's DPU secrets and never returned. Fails with ROBOT_CREDENTIALS_FORBIDDEN when the caller is not an administrator.",
+      "description": "Update identity or active authentication method on a robot. Available to every signed-in user.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {
@@ -919,21 +1053,27 @@
           "type": "string",
           "optional": true,
           "description": "git user.email for the robot; defaults to the GitHub profile email."
+        },
+        "activeMethod": {
+          "type": "string",
+          "optional": true,
+          "enum": [
+            "github",
+            "token"
+          ]
         }
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
-          "ttlSeconds": 120
-        },
-        {
           "key": "roboTeamGitCredentials",
           "targetAgentId": "agent:./roboTeamAgent",
-          "tools": ["robot_git_credentials_save"],
-          "scopes": ["robot:git-credentials"],
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_update"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -944,7 +1084,7 @@
     {
       "name": "git_robot_credentials_delete",
       "title": "Git Robot Credentials Delete",
-      "description": "Remove git credentials from a RoboTeam robot. Allowed for the user who saved them or an administrator.",
+      "description": "Remove all Git credentials from a robot. Available to every signed-in user.",
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {
@@ -958,8 +1098,13 @@
         {
           "key": "roboTeamGitCredentials",
           "targetAgentId": "agent:./roboTeamAgent",
-          "tools": ["robot_git_credentials_delete"],
-          "scopes": ["robot:git-credentials"],
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_delete"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -993,7 +1138,9 @@
         },
         "approvedLargeFileOids": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "optional": true,
           "description": "Blob IDs explicitly approved by the user for this operation. Never approve automatically."
         },
@@ -1004,10 +1151,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -1022,14 +1174,41 @@
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {
-        "path": { "type": "string", "optional": false },
-        "operation": { "type": "string", "enum": ["commit", "push"], "optional": false },
-        "remote": { "type": "string", "optional": true },
-        "branch": { "type": "string", "optional": true },
-        "setUpstream": { "type": "boolean", "optional": true },
-        "approvedLargeFileOids": { "type": "array", "items": { "type": "string" }, "optional": true }
+        "path": {
+          "type": "string",
+          "optional": false
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "commit",
+            "push"
+          ],
+          "optional": false
+        },
+        "remote": {
+          "type": "string",
+          "optional": true
+        },
+        "branch": {
+          "type": "string",
+          "optional": true
+        },
+        "setUpstream": {
+          "type": "boolean",
+          "optional": true
+        },
+        "approvedLargeFileOids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "optional": true
+        }
       },
-      "env": { "TOOL_NAME": "git_check_large_files" }
+      "env": {
+        "TOOL_NAME": "git_check_large_files"
+      }
     },
     {
       "name": "git_fetch",
@@ -1038,19 +1217,32 @@
       "command": "tools/git_tool.sh",
       "cwd": "workspace",
       "inputSchema": {
-        "path": { "type": "string", "optional": false },
-        "token": { "type": "string", "optional": true }
+        "path": {
+          "type": "string",
+          "optional": false
+        },
+        "token": {
+          "type": "string",
+          "optional": true
+        }
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
-      "env": { "TOOL_NAME": "git_fetch" }
+      "env": {
+        "TOOL_NAME": "git_fetch"
+      }
     },
     {
       "name": "git_pull",
@@ -1087,10 +1279,15 @@
       },
       "delegations": [
         {
-          "key": "dpuGitSecrets",
-          "targetAgentId": "agent:./dpuAgent",
-          "tools": ["dpu_secret_get"],
-          "scopes": ["secret:read"],
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
           "ttlSeconds": 120
         }
       ],
@@ -1148,7 +1345,21 @@
       },
       "env": {
         "TOOL_NAME": "git_identity"
-      }
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
     },
     {
       "name": "git_set_identity",
@@ -1176,7 +1387,51 @@
       },
       "env": {
         "TOOL_NAME": "git_set_identity"
-      }
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets",
+            "robot_git_credentials_read",
+            "robot_git_credentials_update"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
+    },
+    {
+      "name": "git_robot_select",
+      "title": "Use as my git robot",
+      "description": "Save the authenticated user\u2019s preferred Git robot. Defaults to the workspace default robot.",
+      "command": "tools/git_tool.sh",
+      "cwd": "workspace",
+      "inputSchema": {
+        "robotId": {
+          "type": "string",
+          "optional": false
+        }
+      },
+      "env": {
+        "TOOL_NAME": "git_robot_select"
+      },
+      "delegations": [
+        {
+          "key": "roboTeamGitCredentials",
+          "targetAgentId": "agent:./roboTeamAgent",
+          "tools": [
+            "robot_git_credentials_targets"
+          ],
+          "scopes": [
+            "robot:git-credentials"
+          ],
+          "ttlSeconds": 120
+        }
+      ]
     }
   ]
 }

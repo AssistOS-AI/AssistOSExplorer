@@ -15,7 +15,7 @@ import {
   listGithubRepositoryTargets
 } from '../lib/git/github-remotes.mjs';
 import {
-  listRobotCredentialTargets,
+  robotContext, selectGitRobot, readRobotCredentials,
   saveRobotCredentials,
   deleteRobotCredentials
 } from '../lib/robot-credentials.mjs';
@@ -42,8 +42,16 @@ function safeParseJson(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+const sensitiveValues = new Set();
+function protectToken(token) {
+  if (!token) return;
+  sensitiveValues.add(token);
+  sensitiveValues.add(Buffer.from(`x-access-token:${token}`).toString('base64'));
+}
 function writeJson(value) {
-  process.stdout.write(JSON.stringify(value));
+  let output = JSON.stringify(value);
+  for (const secret of sensitiveValues) output = output.split(secret).join('[redacted]');
+  process.stdout.write(output);
 }
 
 async function readStdinFallback() {
@@ -316,14 +324,16 @@ function normalizeArgs(toolName, args) {
     case 'git_auth_disconnect':
     case 'git_auth_store_token':
     case 'git_robot_credentials_targets':
+    case 'git_robot_select':
       return input;
     case 'git_robot_credentials_save':
     case 'git_robot_credentials_delete':
       if (!input.robotId || typeof input.robotId !== 'string') {
         throw new Error(`${toolName} requires a "robotId" string.`);
       }
-      input.name = typeof input.name === 'string' ? input.name : '';
-      input.email = typeof input.email === 'string' ? input.email : '';
+      for (const key of ['name', 'email']) {
+        if (input[key] !== undefined && typeof input[key] !== 'string') throw new Error(`${key} must be a string.`);
+      }
       return input;
     case 'git_repos_overview':
       requirePath();
@@ -350,6 +360,7 @@ async function main() {
   }
   const envelope = raw && raw.trim() ? safeParseJson(raw) : null;
   const args = normalizeInput(envelope || {});
+  if (typeof args.token === 'string') protectToken(args.token);
   const invocationGrant = extractInvocationGrant(envelope || {});
   const invocationToken = envelope?.metadata?.invocationToken || '';
   const authInfo = invocationGrant ? authInfoFromInvocation(invocationGrant, { invocationToken }) : null;
@@ -375,50 +386,67 @@ async function main() {
     const workspaceRoot = roots[0] || process.cwd();
 
     const payload = normalizeArgs(toolName, args);
-    if ((toolName === 'git_push' || toolName === 'git_pull' || toolName === 'git_fetch' || toolName === 'git_clone_repository' || toolName === 'git_create_github_repository' || toolName === 'git_submodule_add') && !payload.token) {
-      const accessToken = String(authInfo?.github?.accessToken || '').trim();
-      if (accessToken) {
-        payload.token = accessToken;
-      } else {
-        const storedToken = await getGithubAuthAccessToken({ workspaceRoot, authInfo });
-        if (storedToken) {
-          payload.token = storedToken;
-        }
+    const robotOptions = { workspaceRoot, authInfo, robotId: payload.robotId };
+    const remoteTools = ['git_push', 'git_pull', 'git_fetch', 'git_clone_repository', 'git_create_github_repository', 'git_submodule_add'];
+    const identityTools = ['git_commit', 'git_branch_merge', 'git_stash', 'git_pull', 'git_create_github_repository'];
+    if (remoteTools.includes(toolName) || identityTools.includes(toolName)) {
+      // Each process executes one invocation. Resolve the user's robot once for the whole operation.
+      const credentials = await readRobotCredentials({ workspaceRoot, authInfo });
+      payload.token = credentials.token || '';
+      protectToken(payload.token);
+      delete payload._meta;
+      delete payload.params;
+      process.env.GIT_CONFIG_COUNT = '2';
+      process.env.GIT_CONFIG_KEY_0 = 'credential.helper';
+      process.env.GIT_CONFIG_VALUE_0 = '';
+      process.env.GIT_CONFIG_KEY_1 = 'http.extraHeader';
+      process.env.GIT_CONFIG_VALUE_1 = '';
+      if (identityTools.includes(toolName)) {
+        const { name = '', email = '' } = credentials.metadata || {};
+        if (!name || !email) throw new Error('Configure name and email on your Git robot.');
+        payload.userName = name;
+        payload.userEmail = email;
+        process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = name;
+        process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = email;
       }
     }
     const getGithubToolToken = async () => {
-      const accessToken = String(authInfo?.github?.accessToken || '').trim();
-      if (accessToken) return accessToken;
-      return getGithubAuthAccessToken({ workspaceRoot, authInfo });
+      const token = await getGithubAuthAccessToken({ workspaceRoot, authInfo });
+      protectToken(token);
+      return token;
     };
     let result;
     switch (toolName) {
       case 'git_auth_status':
-        result = await getGithubAuthStatus({ workspaceRoot, authInfo });
+        result = await getGithubAuthStatus(robotOptions);
         writeJson(result);
         return;
       case 'git_auth_begin':
-        result = await beginGithubDeviceFlow({ workspaceRoot, authInfo });
+        result = await beginGithubDeviceFlow(robotOptions);
         writeJson(result);
         return;
       case 'git_auth_poll':
-        result = await pollGithubDeviceFlow({ workspaceRoot, authInfo });
+        result = await pollGithubDeviceFlow(robotOptions);
         writeJson(result);
         return;
       case 'git_auth_disconnect':
-        result = await disconnectGithubAuth({ workspaceRoot, authInfo });
+        result = await disconnectGithubAuth({ ...robotOptions, method: payload.method });
         writeJson(result);
         return;
       case 'git_auth_store_token':
         result = await storeManualGitAuthToken({
-          workspaceRoot,
-          authInfo,
+          ...robotOptions,
+          name: payload.name, email: payload.email,
           token: String(payload.token || '')
         });
         writeJson(result);
         return;
+      case 'git_robot_select':
+        if (!payload.robotId) throw new Error('Choose a robot.');
+        writeJson(await selectGitRobot(robotOptions));
+        return;
       case 'git_robot_credentials_targets':
-        writeJson(await listRobotCredentialTargets({ authInfo }));
+        writeJson(await robotContext(robotOptions));
         return;
       case 'git_robot_credentials_save':
         writeJson(await saveRobotCredentials({
@@ -426,11 +454,12 @@ async function main() {
           workspaceRoot,
           robotId: payload.robotId,
           name: payload.name,
-          email: payload.email
+          email: payload.email,
+          activeMethod: payload.activeMethod
         }));
         return;
       case 'git_robot_credentials_delete':
-        writeJson(await deleteRobotCredentials({ authInfo, robotId: payload.robotId }));
+        writeJson(await deleteRobotCredentials(robotOptions));
         return;
       case 'git_info':
         result = await gitService.gitInfo(payload);
@@ -580,11 +609,12 @@ async function main() {
         writeJson(result);
         return;
       case 'git_identity':
-        result = await gitService.gitIdentity(payload);
+        { const context = await robotContext({ workspaceRoot, authInfo });
+        result = { ok: true, name: context.robot.credentials?.name || '', email: context.robot.credentials?.email || '' }; }
         writeJson(result);
         return;
       case 'git_set_identity':
-        result = await gitService.gitSetIdentity(payload);
+        result = await saveRobotCredentials({ ...robotOptions, name: payload.name, email: payload.email });
         writeJson(result);
         return;
       default:

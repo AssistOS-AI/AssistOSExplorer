@@ -1,23 +1,8 @@
 <div class="git-panel" aria-label="Git repositories">
-    <div class="git-panel-header">
-        <div class="git-panel-subtitle" id="gitRepoSubtitle"></div>
-        <div class="git-panel-header-actions">
-            <div class="git-commit-settings">
-                <div class="git-commit-split" id="gitSettingsSplit">
-                    <button
-                            type="button"
-                            class="icon-button git-settings-button"
-                            id="gitSettingsButton"
-                            aria-label="Git settings"
-                            title="Git settings"
-                            data-local-action="toggleCredentials"
-                    >
-                        <img src="/explorer/assets/icons/passkey-auth-icon.svg" alt="" class="git-settings-icon"
-                             aria-hidden="true">
-                    </button>
-                </div>
-            </div>
-        </div>
+    <div class="git-panel-tabs" role="tablist" aria-label="Git sections">
+        <button type="button" class="git-panel-tab active" role="tab" aria-selected="true" data-git-tab="commit" data-local-action="switchGitTab commit">Commit</button>
+        <button type="button" class="git-panel-tab" role="tab" aria-selected="false" data-git-tab="authentication" data-local-action="switchGitTab authentication">Authentication</button>
+        <button type="button" class="git-panel-tab" role="tab" aria-selected="false" data-git-tab="preferences" data-local-action="switchGitTab preferences">Preferences</button>
     </div>
 
     <div class="git-panel-body">
