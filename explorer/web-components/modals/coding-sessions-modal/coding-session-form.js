@@ -7,7 +7,7 @@ export function createSessionForm({ host, mode, robots, codingAgents, draft, sub
     const grid = document.createElement('div'); grid.className = `coding-session-configs ${mode}`;
     const footer = document.createElement('div'); footer.className = 'coding-session-form-footer';
     const start = document.createElement('button'); start.type = 'submit'; start.className = 'general-button';
-    start.textContent = mode === 'supervised' ? 'Start and open both sessions' : 'Start coding session';
+    start.textContent = mode === 'supervised' ? 'Start and open Supervisor' : 'Start coding session';
     footer.append(start); form.append(grid, footer); host.append(form);
     const update = () => {
         for (const section of sections) section.fieldset.disabled = isBusy();

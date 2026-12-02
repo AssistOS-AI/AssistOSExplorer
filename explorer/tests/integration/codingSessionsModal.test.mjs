@@ -162,7 +162,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.deepEqual(calls.filter(call => call.body.action === 'launch').at(-1).body, { action: 'launch', dir: 'folder with spaces', robot: 'default', codingAgent: 'vibe', resume: 'stopped-native' });
     await click('Supervised sessions'); await click('+ New supervised session');
     await chooseAgent('Supervisor', 'vibe'); await chooseRobot('Supervisor');
-    assert.equal(await page.getByRole('button', { name: 'Start and open both sessions', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Start and open Supervisor', exact: true }).isDisabled(), true);
     await chooseAgent('Worker', 'claude'); await chooseRobot('Worker');
     if (process.env.CODING_MODAL_SCREENSHOT) await page.screenshot({ path: process.env.CODING_MODAL_SCREENSHOT });
     await page.setViewportSize({ width: 600, height: 800 });
@@ -171,23 +171,20 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const beforePair = calls.filter(call => call.body.action === 'create-pair').length;
     await page.evaluate(() => {
         window.pairOriginalOpen = window.open;
-        let count = 0;
-        window.open = (...args) => ++count === 2 ? null : (window.reservedPairTab = window.pairOriginalOpen(...args));
+        window.pairOpenCount = 0;
+        window.open = (...args) => ++window.pairOpenCount === 1 ? window.pairOriginalOpen(...args) : null;
     });
-    await click('Start and open both sessions');
-    assert.match(await page.locator('#codingStatus').textContent(), /Allow multiple popups/);
-    assert.equal(calls.filter(call => call.body.action === 'create-pair').length, beforePair);
-    assert.equal(await page.evaluate(() => window.reservedPairTab.closed), true);
+    const supervisorTab = page.waitForEvent('popup');
+    await click('Start and open Supervisor');
+    const tab = await supervisorTab;
+    await tab.waitForURL(`**/webtty/#attach=${attach}`);
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    assert.equal(await page.evaluate(() => window.pairOpenCount), 1);
+    assert.equal(calls.filter(call => call.body.action === 'create-pair').length, beforePair + 1);
+    assert.equal(running.has(supervisor), true);
+    assert.equal(running.has(worker), true);
+    await tab.close();
     await page.evaluate(() => { window.open = window.pairOriginalOpen; });
-    const pairTabs = new Promise(resolve => {
-        const tabs = [];
-        const listener = tab => { tabs.push(tab); if (tabs.length === 2) { page.off('popup', listener); resolve(tabs); } };
-        page.on('popup', listener);
-    });
-    await click('Start and open both sessions');
-    const tabs = await pairTabs;
-    await Promise.all(tabs.map((tab, i) => tab.waitForURL(`**/webtty/#attach=${i === 0 ? attach : workerAttach}`)));
-    for (const tab of tabs) { assert.equal(await tab.evaluate(() => window.opener), null); await tab.close(); }
     const created = calls.find(call => call.body.action === 'create-pair').body;
     assert.deepEqual(created.supervisor, { robotId: 'default', codingAgent: 'vibe' });
     assert.deepEqual(created.worker, { robotId: 'default', codingAgent: 'claude' });

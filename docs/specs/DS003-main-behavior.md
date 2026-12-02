@@ -34,7 +34,7 @@ The affected user is a workspace operator who needs Git, [DPU](wiki.html#definit
 
 ### Interactive coding sessions
 
-An administrator launches a coding agent from a folder's Open Coding Sessions Here menu. Both popup tabs initially list the folder's sessions, with robot and coding-agent labels. + New starts robot and coding-agent selection; supervised pairs select supervisor and worker separately. Both pair processes start and open in separate Supervisor and Worker tabs, with the worker available through the private control channel. The chooser and CLI share pair history and resume semantics. Running roles expose an individual Kill action. New tabs use the same persistent WebTTY terminals as Live Sessions, preserving the selected cwd, ownership checks and single-use attachment handoff.
+An administrator launches a coding agent from a folder's Open Coding Sessions Here menu. Both popup tabs initially list the folder's sessions, with robot and coding-agent labels. + New starts robot and coding-agent selection; supervised pairs select supervisor and worker separately. Both pair processes start, and only the Supervisor tab opens automatically. Worker remains available through the private control channel and can be opened separately from the pair list. The chooser and CLI share pair history and resume semantics and allow multiple running pairs in one folder without stopping existing pairs. Running roles expose an individual Kill action. New tabs use the same persistent WebTTY terminals as Live Sessions, preserving the selected cwd, ownership checks and single-use attachment handoff.
 
 ### Persistent terminal management
 

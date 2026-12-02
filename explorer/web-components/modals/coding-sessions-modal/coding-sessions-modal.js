@@ -141,15 +141,13 @@ export class CodingSessionsModal {
     }
     openPair(choices) {
         if (this.busy || this.closed || !isAdminUser(globalThis.window?.assistOS?.user)) return;
-        // Both reservations belong to the original click, before the API request.
+        // Reserve only the Supervisor tab during the click. Pair creation still starts both roles.
         const supervisor = reserveTerminalWindow();
-        const worker = supervisor ? reserveTerminalWindow() : null;
-        if (!supervisor || !worker) {
-            supervisor?.close(); worker?.close();
-            this.status.textContent = 'Allow multiple popups for this site to open Supervisor and Worker in separate tabs.';
+        if (!supervisor) {
+            this.status.textContent = 'The browser blocked the Supervisor tab. Allow popups for this site and try again.';
             return;
         }
-        const tabs = [supervisor, worker], navigated = [false, false];
+        let navigated = false;
         void this.run(async () => {
             let created = false;
             try {
@@ -158,11 +156,9 @@ export class CodingSessionsModal {
                 if (this.closed) return;
                 this.stack = [];
                 this.state = { mode: 'supervised', step: 'pairs', role: 'supervisor' };
-                for (const [index, attach] of [result.attach, result.worker?.attach].entries()) {
-                    navigated[index] = navigateTerminalWindow(tabs[index], { attach });
-                }
+                navigated = navigateTerminalWindow(supervisor, { attach: result.attach });
                 await this.render();
-                if (navigated.some(value => !value)) throw new Error('The pair is running, but a terminal tab could not open. Open that role from the session list.');
+                if (!navigated) throw new Error('Both processes are running, but the Supervisor tab could not open. Open Supervisor from the session list.');
                 supervisor.focus?.();
             } catch (error) {
                 if (created && !this.closed) {
@@ -172,7 +168,7 @@ export class CodingSessionsModal {
                 }
                 throw error;
             } finally {
-                tabs.forEach((tab, index) => { if (!navigated[index]) tab.close(); });
+                if (!navigated) supervisor.close();
             }
         });
     }
