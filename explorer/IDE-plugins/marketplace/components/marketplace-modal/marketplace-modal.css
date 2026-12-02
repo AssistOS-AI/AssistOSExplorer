@@ -531,6 +531,8 @@ marketplace-modal .marketplace-details-body > dialog.marketplace-details-compone
   margin: 0;
   padding: 0;
   border: 0;
+  border-radius: 0;
+  box-shadow: none;
   background: var(--surface);
   color: inherit;
 }
@@ -540,7 +542,7 @@ marketplace-modal .marketplace-details-component .modal-header {
   display: none;
 }
 
-@container marketplace (max-width: 980px) {
+@container marketplace (max-width: 860px) {
   marketplace-modal .marketplace-agent-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
