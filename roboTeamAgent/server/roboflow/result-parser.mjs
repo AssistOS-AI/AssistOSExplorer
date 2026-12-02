@@ -4,7 +4,7 @@ import { parseJsonObject, parseStructuredResponse } from './markdown-response.mj
 
 const decisionSchema = {
     fields: {
-        nextNodePrompt: { type: 'text', aliases: ['message'] }, nextEdgeId: { type: 'scalar', aliases: ['nextEdge', 'Edge'], normalizeJson: true }, afterWorkflowsEdgeId: 'scalar',
+        nextNodePrompt: { type: 'text', aliases: ['message'], joinRepeats: true }, nextEdgeId: { type: 'scalar', aliases: ['nextEdge', 'Edge'], normalizeJson: true }, afterWorkflowsEdgeId: 'scalar',
     },
     groups: [{ heading: 'workflow', collection: 'workflows', identity: 'workflowTypeId', fields: {
         workflowTypeId: 'scalar', prompt: 'text', executionType: 'scalar',

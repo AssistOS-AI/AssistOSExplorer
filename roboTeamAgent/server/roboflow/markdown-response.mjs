@@ -128,6 +128,18 @@ function normalizeJson(input, fields, groups = []) {
     return output;
 }
 
+// Prose that selects nothing may repeat within one payload; every distinct value is kept in order.
+// A payload written twice would also repeat its records, so there the difference stays a conflict.
+function joinRepeats(name, sections, repeatsFields, recordStarts) {
+    const values = [...new Set(sections.map(section => section.value))];
+    if (values.length === 1) return values[0];
+    const splitsRecords = sections.some(({ index }) => recordStarts.some(start => start < index) && recordStarts.some(start => start > index));
+    if (repeatsFields || splitsRecords) {
+        throw responseError(`Conflicting ${name} in line ${sections.find(section => section.value !== sections[0].value).line}`);
+    }
+    return values.filter(Boolean).join('\n\n');
+}
+
 // Schema controls field types and repeated records; heading depth never controls scope.
 // The return value has the same shape for Markdown and the legacy JSON fallback.
 export function parseStructuredResponse(source, schema) {
@@ -146,6 +158,9 @@ export function parseStructuredResponse(source, schema) {
     for (const group of groups) output[group.collection] = group.keyed ? {} : [];
     let active = null;
     let record = null;
+    const recordStarts = [];
+    const otherFields = [];
+    const joinable = new Map();
     const finish = () => {
         if (!active) return;
         if (!record[active.identity]) throw responseError(`${active.heading} requires ${active.identity}`);
@@ -155,7 +170,7 @@ export function parseStructuredResponse(source, schema) {
             put(output[active.collection], id, value, active.heading);
         }
     };
-    for (const section of sections) {
+    for (const [index, section] of sections.entries()) {
         const group = groups.find(entry => keyOf(entry.heading) === section.key);
         const container = groups.find(entry => keyOf(entry.collection) === section.key);
         if (group || container) {
@@ -164,6 +179,7 @@ export function parseStructuredResponse(source, schema) {
             record = group ? {} : null;
             if (container && section.body.trim() && section.body.trim() !== '[]') throw responseError(`${container.collection} must contain repeated # ${container.heading} sections`);
             if (group) {
+                recordStarts.push(index);
                 if (section.body.trim()) put(record, group.identity, readValue(section, { name: group.identity, type: 'scalar' }), group.heading);
                 if (!group.keyed) output[group.collection].push(record);
             }
@@ -172,8 +188,19 @@ export function parseStructuredResponse(source, schema) {
         const local = active?.fields.get(section.key);
         const field = local || fields.get(section.key);
         if (!field) throw responseError(`Unexpected field at line ${section.line}; start its record first`);
-        put(local ? record : output, field.name, readValue(section, field), `line ${section.line}`);
+        const value = readValue(section, field);
+        const earlier = joinable.get(field.name);
+        if (!local && field.joinRepeats && earlier?.key === section.key) {
+            earlier.sections.push({ index, line: section.line, value });
+            continue;
+        }
+        put(local ? record : output, field.name, value, `line ${section.line}`);
+        if (local) continue;
+        if (!field.joinRepeats) otherFields.push(field.name);
+        else if (!earlier) joinable.set(field.name, { key: section.key, sections: [{ index, line: section.line, value }] });
     }
     finish();
+    const repeatsFields = new Set(otherFields).size < otherFields.length;
+    for (const [name, entry] of joinable) output[name] = joinRepeats(name, entry.sections, repeatsFields, recordStarts);
     return output;
 }

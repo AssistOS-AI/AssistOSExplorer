@@ -141,6 +141,51 @@ test('conflicting prompts identify response parsing and retain the payload line 
     });
 });
 
+test('a handoff written before and after one delegation keeps both values', () => {
+    const reserved = 'Reserved one batch and claimed item-1 (execution-1).\n\nDurable paths: tasks/item-1/run-state/claimed.json.';
+    const dispatched = 'The create-book child is dispatched for item-1. Reconcile it from the service status.';
+    const prompt = 'Process this one reserved request; do not claim another.\n\nSteps:\n1. Read claimed.json and handoff.json.';
+    const source = report('I started the book batch. No book content has been created yet.')
+        + `\n\n# nextNodePrompt\n${reserved}\n# nextEdgeId\nbatch-to-book\n# afterWorkflowsEdgeId\nbook-to-reconcile\n# workflow\ncreate-book\n# prompt\n${prompt}\n# nextNodePrompt\n${dispatched}`;
+    assert.deepEqual(parseWorkflowResponse(source), {
+        nextNodePrompt: `${reserved}\n\n${dispatched}`, nextEdgeId: 'batch-to-book', afterWorkflowsEdgeId: 'book-to-reconcile',
+        workflows: [{ workflowTypeId: 'create-book', prompt }],
+    });
+    assert.match(workflowResponseContext(source).response, /Reserved one batch[\s\S]*is dispatched for item-1/);
+    const branch = { edges: [{ id: 'batch-to-book', sourceTaskId: 'select-task', targetTaskId: 'run-workflows' }] };
+    assert.equal(parseRoute(source, branch, 'select-task').nextNodePrompt, `${reserved}\n\n${dispatched}`);
+});
+
+test('repeated handoffs keep each distinct value once, in order', () => {
+    for (const [source, expected] of [
+        ['# nextNodePrompt\nFirst\n# nextEdgeId\nGo\n# nextNodePrompt\nSecond\n# next-node-prompt\nFirst', 'First\n\nSecond'],
+        ['# nextNodePrompt\nFirst\n# nextEdgeId\nGo\n# NEXT_NODE_PROMPT\nFirst', 'First'],
+        ['# nextNodePrompt\n\n# nextEdgeId\nGo\n# nextNodePrompt\nSecond', 'Second'],
+        ['# message\nFirst\n# nextEdgeId\nGo\n# message\nSecond', 'First\n\nSecond'],
+        ['# nextEdgeId\nGo\n# workflow\na\n# prompt\nOne\n# workflow\nb\n# prompt\nTwo\n# nextNodePrompt\nFirst\n# nextNodePrompt\nSecond', 'First\n\nSecond'],
+    ]) assert.equal(parseWorkflowResponse(source).nextNodePrompt, expected, source);
+});
+
+test('a different handoff in a repeated payload or under its legacy name still conflicts', () => {
+    const payload = (handoff, prompt) => `# nextNodePrompt\n${handoff}\n# nextEdgeId\nGo\n# afterWorkflowsEdgeId\nAfter\n# workflow\nchild\n# prompt\n${prompt}\n`;
+    const trailing = (handoff, prompt) => `# nextEdgeId\nGo\n# afterWorkflowsEdgeId\nAfter\n# workflow\nchild\n# prompt\n${prompt}\n# nextNodePrompt\n${handoff}\n`;
+    for (const [source, line] of [
+        [payload('Draft', 'One') + payload('Final', 'Two'), 11],
+        [trailing('Draft', 'One') + trailing('Final', 'Two'), 19],
+        [payload('Draft', 'One') + trailing('Final', 'Two'), 19],
+        ['# nextNodePrompt\nDraft\n# nextEdgeId\nGo\n# workflow\nchild\n# prompt\nOne\n# nextNodePrompt\nFinal\n# workflow\nchild\n# prompt\nTwo', 9],
+        ['# nextEdgeId\nGo\n# nextNodePrompt\nFirst\n# message\nSecond', 5],
+    ]) {
+        assert.throws(() => parseWorkflowResponse(source), {
+            statusCode: 400, message: `Error parsing response: "Conflicting nextNodePrompt in line ${line}"`,
+        }, source);
+    }
+    for (const [source, field] of [
+        ['# nextEdgeId\nGo\n# nextNodePrompt\nFirst\n# nextNodePrompt\nSecond\n# nextEdgeId\nOther', 'nextEdgeId'],
+        ['# workflow\nchild\n# prompt\nOne\n# nextNodePrompt\nFirst\n# workflow\nchild\n# prompt\nOne\n# prompt\nTwo', 'prompt'],
+    ]) assert.throws(() => parseWorkflowResponse(source), new RegExp(`Conflicting ${field}`), source);
+});
+
 test('structured Markdown wins over JSON examples inside prose', () => {
     const parsed = parseWorkflowResponse('# nextNodePrompt\nExample:\n```json\n{"nextEdgeId":"wrong"}\n```\n# nextEdgeId\nGo');
     assert.equal(parsed.nextEdgeId, 'Go');

@@ -429,6 +429,22 @@ test('invalid Markdown delegation never creates or starts a partial child group'
     }
 });
 
+test('a creator that writes its handoff twice starts its one child and forwards both handoffs', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ id: 'child', name: 'Child', description: 'Child workflow', entryTaskId: 'one', tasks: [task('one')], edges: [] });
+    await f.service.createWorkflow({ id: 'parent', name: 'Parent', description: 'Parent workflow', entryTaskId: 'creator', tasks: [task('creator', { creator: true }), task('end')],
+        edges: [{ id: 'delegate', sourceTaskId: 'creator', targetTaskId: 'run-workflows' }, { id: 'after', sourceTaskId: 'run-workflows', targetTaskId: 'end' }] });
+    const parent = await f.service.startFlow({ workflowTypeId: 'parent', objective: 'Work' });
+    const payload = '# nextNodePrompt\nClaimed item one.\n# nextEdgeId\ndelegate\n# afterWorkflowsEdgeId\nafter\n# workflow\nchild\n# prompt\nProcess item one.\n# nextNodePrompt\nThe child is dispatched for item one.';
+    await f.finish(0, humanReport('Claimed one item.') + '\n\n' + payload);
+    const current = await f.service.getFlow(parent.id);
+    assert.equal(current.status, 'running');
+    assert.equal(current.instances[0].childFlowIds.length, 1);
+    assert.equal((await f.service.getFlow(current.instances[0].childFlowIds[0])).objective, 'Process item one.');
+    await f.finish(1, '# nextNodePrompt\nProcessed');
+    assert.equal(JSON.parse(f.started[2].request.task).previousFinalResponses[0].response, payload);
+});
+
 test('a creator can choose an ordinary Markdown route without child fields', async t => {
     const f = await fixture(t);
     await f.service.createWorkflow({ ...graph(), tasks: [task('a', { creator: true }), task('b'), task('c')] });
