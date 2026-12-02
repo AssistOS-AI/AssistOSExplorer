@@ -403,7 +403,7 @@ marketplace-modal .marketplace-modal .marketplace-action[aria-busy="true"] {
   cursor: progress;
 }
 
-marketplace-modal .marketplace-modal :is(.marketplace-repo-toggle, .marketplace-agent-toggle).active:not(:disabled):not([aria-disabled="true"]) {
+marketplace-modal .marketplace-modal :is(.marketplace-repo-toggle.active, .marketplace-agent-toggle.active, .marketplace-agent-instance-disable):not(:disabled):not([aria-disabled="true"]) {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
   color: var(--danger);
 }
@@ -495,6 +495,10 @@ marketplace-modal .marketplace-agent-list[data-can-manage="false"] .marketplace-
 
 marketplace-modal .marketplace-agent-list[data-can-manage="false"] .marketplace-agent-controls {
   grid-template-columns: 104px;
+}
+
+marketplace-modal .marketplace-agent-list[data-can-manage="false"] .marketplace-agent-controls > .marketplace-agent-actions {
+  display: none !important;
 }
 
 marketplace-modal .marketplace-agent-list[data-can-manage="false"] .marketplace-agent-instance {

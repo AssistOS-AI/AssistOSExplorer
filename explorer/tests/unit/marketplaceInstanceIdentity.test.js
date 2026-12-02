@@ -119,6 +119,54 @@ test('A3: a handler verifies the instance of the element it was built for, even 
     assert.deepEqual(requests, []);
 });
 
+test('a disabled poll between two instances does not let the focused Disable reach the second', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', [instance('blue', {containerName: 'c1'})])]);
+    const requests = record(modal);
+    const row = rowOf(modal, 'repo/a');
+    const old = toggleOf(row);
+    old.focus();
+    modal.applyMarketplaceSnapshot(withInstances(modal, [], {active: false, status: 'disabled', running: false}));
+    modal.applyMarketplaceSnapshot(withInstances(modal, [instance('green', {containerName: 'c2'})], {active: true, status: 'running', running: true}));
+    assert.notEqual(toggleOf(row), old, 'green has its own Disable');
+    assert.equal(active().className, 'marketplace-agent-name');
+    await click(modal, old, '[data-agent-ref]');
+    assert.deepEqual(requests, []);
+});
+
+test('the focus follows its instance between the row and an instance line', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', [instance('blue')])]);
+    const row = rowOf(modal, 'repo/a');
+    buttonOf(row, 'restart_agent', 'blue').focus();
+    modal.applyMarketplaceSnapshot(withInstances(modal, [instance('blue'), instance('green')]));
+    const line = () => linesOf(row).find(item => item.dataset.agentInstanceAlias === 'blue');
+    assert.equal(active(), buttonOf(line(), 'restart_agent', 'blue'), 'to the Restart of its own line');
+    modal.applyMarketplaceSnapshot(withInstances(modal, [instance('blue')]));
+    const back = active();
+    assert.equal(back.dataset.agentAction, 'restart_agent', 'and back to the Restart of the row');
+    assert.equal(back.dataset.agentAlias, 'blue');
+    assert.equal(row.querySelector('.marketplace-agent-actions').contains(back), true);
+});
+
+test('dismissing a note of the default instance returns the focus to its line', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', [instance(''), instance('green')])]);
+    const row = rowOf(modal, 'repo/a');
+    const [line] = linesOf(row);
+    modal.setAgentNote('repo/a', line.dataset.agentInstanceKey, 'error', 'Restart failed.');
+    const dismiss = noteOf(line).querySelector('[data-dismiss-note]');
+    dismiss.focus();
+    await click(modal, dismiss, '[data-dismiss-note]');
+    assert.equal(line.contains(active()), true);
+    assert.equal(active().dataset.agentAction, 'restart_agent');
+});
+
+test('the outcome of a disabled duplicate names the record that left', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', [instance('', {containerName: 'c1'}), instance('', {containerName: 'c2'})])]);
+    const row = rowOf(modal, 'repo/a');
+    modal.requestMarketplace = async () => withInstances(modal, [instance('', {containerName: 'c1'})]);
+    await click(modal, disableOf(linesOf(row)[1]), '[data-agent-disable]');
+    assert.equal(noteText(noteOf(row)), 'Default instance (c2): Disabled.');
+});
+
 test('a reinstalled instance is the same one: its container changes, its controls, focus and outcome stay', async (t) => {
     for (const others of [[], [instance('green', {containerName: 'g1'})]]) {
         const modal = await createModal(t, [agent('repo/a', [instance('blue', {containerName: 'c1'}), ...others])]);

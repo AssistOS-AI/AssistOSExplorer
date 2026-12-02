@@ -503,10 +503,8 @@ export class MarketplaceModal {
   // The row toggle disables the one instance of its agent. When that instance is another one, the
   // button is a new element, so a press that began on the old one cannot reach the new one.
   bindToggle(row, toggle, agent) {
-    if (agent?.active !== true) {
-      delete toggle.dataset.instanceIdentity;
-      return toggle;
-    }
+    // It keeps the identity it last stood for while its agent is disabled.
+    if (agent?.active !== true) return toggle;
     const agentRef = this.agentRefOf(agent);
     const single = this.singleInstance(agent);
     const identity = this.instanceIdentity(agentRef, single);
@@ -841,7 +839,7 @@ export class MarketplaceModal {
     if (dismiss) {
       const [agentRef, scope = AGENT_SCOPE] = String(dismiss.dataset.dismissNote || '').split('\n');
       const row = this.agentRow(agentRef);
-      const line = Array.from(row?.querySelectorAll?.('[data-agent-instance-key]') || [])
+      const line = Array.from(row?.querySelectorAll?.('[data-agent-instance-identity]') || [])
         .find(candidate => candidate.dataset.agentInstanceKey === scope);
       this.setAgentNote(agentRef, scope, '', '');
       // The focus goes to the same instance, or to the row when the note was the agent's.
@@ -894,7 +892,12 @@ export class MarketplaceModal {
         return;
       }
       instance = resolved.instance;
+    } else if (this.catalogAgent(agentRef)?.active === true) {
+      this.setAgentNote(agentRef, AGENT_SCOPE, 'info', STALE_INSTANCE, {persist: true});
+      return;
     }
+    // Whatever instance this Enable creates is the one this button stands for next.
+    if (!active) delete button.dataset.instanceIdentity;
     const verb = active ? 'Disabling' : 'Enabling';
     await this.mutateAgent({
       agentRef, verb,
@@ -932,7 +935,7 @@ export class MarketplaceModal {
     }
     const alias = instance?.alias || '';
     await this.mutateAgent({
-      agentRef, alias, instanceKey: instance?.key || '', instanceName: instance ? agentInstanceLabel(instance) : '', action, verb: definition.pending,
+      agentRef, alias, instanceKey: instance?.key || '', instanceName: instance ? this.instanceName(instance) : '', action, verb: definition.pending,
       body: { action, agentRef, ...(alias ? { alias } : {}) },
       sending: `Sending the ${definition.noun} request…`,
       accepted: `${definition.label} accepted. Waiting for Ploinky to finish…`,
@@ -956,7 +959,7 @@ export class MarketplaceModal {
       return;
     }
     await this.mutateAgent({
-      agentRef, alias: instance.alias, instanceKey: instance.key, instanceName: agentInstanceLabel(instance), action: DISABLE_INSTANCE.action,
+      agentRef, alias: instance.alias, instanceKey: instance.key, instanceName: this.instanceName(instance), action: DISABLE_INSTANCE.action,
       verb: DISABLE_INSTANCE.pending,
       body: { action: DISABLE_INSTANCE.action, agentRef, instance: instance.containerName },
       sending: 'Disabling…',
@@ -1638,16 +1641,26 @@ export class MarketplaceModal {
   restoreFocus(saved) {
     if (!saved) return;
     const current = globalThis.document?.activeElement;
-    if (current && this.agentsEl?.contains?.(current)) return;
+    const usable = Boolean(current && this.agentsEl?.contains?.(current) && this.isShown(current));
+    if (usable && this.focusSignature(current) === saved.signature) return;
     const row = saved.agentRef ? this.agentRows?.get(saved.agentRef) : null;
     if (row && saved.signature) {
-      const same = elementsWithin(row).find(element => this.focusSignature(element) === saved.signature);
-      if (same && same.hidden !== true) {
+      const same = elementsWithin(row).find(element => this.focusSignature(element) === saved.signature && this.isShown(element));
+      if (same) {
         same.focus?.({preventScroll: true});
         if (globalThis.document?.activeElement === same) return;
       }
     }
-    this.focusRowFallback(row);
+    if (!usable) this.focusRowFallback(row);
+  }
+
+  // A control moves between the row and an instance line when instances come and go: the copy that is
+  // hidden still exists, but the browser takes the focus from it.
+  isShown(element) {
+    for (let node = element; node && node !== this.agentsEl; node = node.parentNode) {
+      if (node.hidden === true) return false;
+    }
+    return true;
   }
 
   agentRowSignature(agent, repository) {
