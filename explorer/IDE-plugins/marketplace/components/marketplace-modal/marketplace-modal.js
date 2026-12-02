@@ -548,7 +548,9 @@ export class MarketplaceModal {
     element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
     element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
     const text = note?.text || '';
-    if (element.dataset.noteText === text && element.dataset.noteType === (note?.type || '')) return;
+    const key = note ? noteKey(agentRef, note.scope) : '';
+    if (element.dataset.noteText === text && element.dataset.noteType === (note?.type || '') && element.dataset.noteKey === key) return;
+    element.dataset.noteKey = key;
     element.dataset.noteText = text;
     element.dataset.noteType = note?.type || '';
     const message = document.createElement('span');
@@ -558,7 +560,7 @@ export class MarketplaceModal {
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'marketplace-status-dismiss';
-    dismiss.dataset.dismissNote = noteKey(agentRef, note.scope);
+    dismiss.dataset.dismissNote = key;
     dismiss.setAttribute('aria-label', 'Dismiss error');
     dismiss.textContent = 'Dismiss';
     element.append(dismiss);
@@ -735,10 +737,14 @@ export class MarketplaceModal {
   // One agent mutation at a time. Its progress and outcome are shown in the agent's own row, and
   // the row's state is read from Ploinky again when it ends, whatever the outcome.
   async mutateAgent({ agentRef, alias = '', action = '', verb, body, sending, accepted, done, failure }) {
-    // Outcomes and explanations of earlier actions are over; failures stay until dismissed or repeated here.
+    // Outcomes and explanations of earlier actions are over. A failure stays until it is dismissed
+    // or the same row, or the same instance line, starts another action.
     const scope = action ? alias : AGENT_SCOPE;
+    const own = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+    const lines = agentInstances(own).length > 1 ? agentInstances(own).map(instance => instance.alias) : [];
+    const replaced = note => note.agentRef === agentRef && (lines.includes(scope) ? note.scope === scope : !lines.includes(note.scope));
     this.state.agentNotes = Object.fromEntries(Object.entries(this.state.agentNotes || {})
-      .filter(([key, note]) => note.type === 'error' && key !== noteKey(agentRef, scope)));
+      .filter(([, note]) => note.type === 'error' && !replaced(note)));
     Object.assign(this.state, {
       agentMutationBusyRef: agentRef, agentMutationVerb: verb, agentMutationAction: action, agentMutationAlias: alias
     });

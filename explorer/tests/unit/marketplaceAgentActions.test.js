@@ -226,6 +226,25 @@ test('a failed Enable or Disable is shown on its row for every kind of instance'
     }
 });
 
+test('every failure of a row can be dismissed and a new action on the row replaces them', async (t) => {
+    const modal = await createModal(t, [agent('repo/a')]);
+    modal.requestMarketplace = async () => { throw new Error('Marketplace request timed out.'); };
+    modal.fetchMarketplaceHalf = async () => ({agents: structuredClone(modal.state.marketplace.agents)});
+    const row = rowOf(modal, 'repo/a');
+    const note = () => row.querySelector('.marketplace-agent-note');
+    const dismissButton = () => elements(note()).find(item => item.dataset.dismissNote);
+    modal.setAgentNote('repo/a', '*', 'error', 'Marketplace request timed out.');
+    modal.setAgentNote('repo/a', '', 'error', 'Marketplace request timed out.');
+    await click(modal, dismissButton(), '[data-dismiss-note]');
+    assert.equal(note().hidden, false, 'the other failure with the same text is still there');
+    await click(modal, dismissButton(), '[data-dismiss-note]');
+    assert.equal(note().hidden, true);
+
+    await click(modal, elements(row).find(item => item.dataset.agentRef), '[data-agent-ref]');
+    await click(modal, buttonOf(row, 'restart_agent'), '[data-agent-action]');
+    assert.deepEqual(Object.values(modal.state.agentNotes).map(item => item.scope), [''], 'the restart replaced the failed disable');
+});
+
 test('the outcome of an instance that disappeared is shown on the row', async (t) => {
     const modal = await createModal(t, [agent('repo/a', {instances: [instance('blue'), instance('green')]})]);
     modal.requestMarketplace = async () => { throw new Error('Restart stopped at readiness.'); };

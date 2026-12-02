@@ -523,6 +523,7 @@ marketplace-modal .marketplace-details-frame {
 
 marketplace-modal .marketplace-details-body > dialog.marketplace-details-component.modal {
   display: block;
+  overflow: auto;
   position: static;
   width: 100%;
   max-width: none;
