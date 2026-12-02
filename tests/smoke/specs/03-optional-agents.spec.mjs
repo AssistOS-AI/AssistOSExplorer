@@ -55,10 +55,6 @@ test.describe('Fresh optional-agent Marketplace activation', () => {
         // Validate every default before the first mutation so transitive startup
         // cannot hide an incorrect default for another optional agent.
         for (const ref of refs) {
-            const repoName = ref.slice(0, ref.lastIndexOf('/'));
-            const expand = marketplace.locator(`[data-repo-tree-toggle][data-repo-name="${repoName}"]`);
-            await expect(expand).toBeVisible();
-            if (await expand.getAttribute('aria-expanded') !== 'true') await expand.click();
             const row = marketplace.locator(`[data-marketplace-agent-ref="${ref}"]`);
             await expect(row.locator('.marketplace-agent-status')).toHaveText('Disabled');
             await expect(row.getByRole('button', { name: 'Enable', exact: true })).toBeEnabled();

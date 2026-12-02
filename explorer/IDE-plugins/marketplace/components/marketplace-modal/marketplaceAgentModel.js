@@ -1,0 +1,165 @@
+// Presentation rules of one Marketplace agent row. Ploinky decides what an agent can do; these
+// functions only turn its catalog entry into groups, labels and reasons.
+
+export const AGENT_STATUS_LABELS = Object.freeze({
+    disabled: 'Disabled',
+    starting: 'Starting up',
+    running: 'Running',
+    stopped: 'Stopped',
+    failed: 'Failed',
+    paused: 'Paused',
+    unknown: 'Unknown',
+});
+
+export const AGENT_GROUPS = Object.freeze([
+    Object.freeze({key: 'running', title: 'Running', hint: ''}),
+    Object.freeze({key: 'stopped', title: 'Stopped', hint: 'Enabled agents that are not running.'}),
+    Object.freeze({key: 'available', title: 'Available', hint: 'Enable an agent before you restart or reinstall it.'}),
+]);
+
+export const AGENT_ACTIONS = Object.freeze({
+    restart_agent: Object.freeze({
+        field: 'restart', permission: 'canRestart', label: 'Restart', noun: 'restart',
+        pending: 'Restarting…', done: 'Restarted.',
+        hint: 'Restart this agent. Its runtime starts again with the code that is on disk now.',
+    }),
+    reinstall_agent: Object.freeze({
+        field: 'reinstall', permission: 'canReinstall', label: 'Reinstall', noun: 'reinstall',
+        pending: 'Reinstalling…', done: 'Reinstalled.',
+        hint: 'Reinstall this agent. Its runtime is recreated and its dependencies are installed again.',
+    }),
+});
+
+// Reasons the page already states in one place, so a row does not repeat them in visible text.
+const REASONS_STATED_ONCE = new Set(['disabled_in_production', 'not_enabled', 'action_pending']);
+
+// Highest first: the state of an agent with several instances is the highest state among them.
+const STATUS_RANK = Object.freeze(['running', 'starting', 'failed', 'paused', 'stopped', 'unknown']);
+
+// The state of one record that is enabled: an agent that is enabled, or one of its instances.
+function recordLifecycleStatus(record) {
+    if (record?.running === true) return 'running';
+    const status = String(record?.status || '').trim().toLowerCase();
+    if (status === 'running') return record?.running === false ? 'stopped' : 'running';
+    if (Object.hasOwn(AGENT_STATUS_LABELS, status) && status !== 'disabled') return status;
+    return 'unknown';
+}
+
+function instanceStatuses(agent) {
+    return agentInstances(agent).map(recordLifecycleStatus);
+}
+
+// Without instances (an older Ploinky, or none listed) the parent fields are all there is.
+export function agentLifecycleStatus(agent) {
+    if (agent?.active !== true) return 'disabled';
+    const statuses = instanceStatuses(agent);
+    if (!statuses.length) return recordLifecycleStatus(agent);
+    return STATUS_RANK.find(status => statuses.includes(status)) || 'unknown';
+}
+
+export function agentStatusPresentation(agent) {
+    const status = agentLifecycleStatus(agent);
+    const records = agentInstances(agent);
+    const parentDetail = String(agent?.statusDetail || '').trim();
+    if (records.length < 2) {
+        const own = records[0] ? String(records[0].statusDetail || '').trim() : '';
+        return {status, label: AGENT_STATUS_LABELS[status], detail: parentDetail || own};
+    }
+    const running = records.filter(record => recordLifecycleStatus(record) === 'running').length;
+    const label = status === 'running' && running < records.length ? `${running} of ${records.length} running` : AGENT_STATUS_LABELS[status];
+    const detail = records.map(record => {
+        const state = AGENT_STATUS_LABELS[recordLifecycleStatus(record)];
+        const note = String(record.statusDetail || '').trim();
+        return `${agentInstanceLabel(record)}: ${state}${note ? ` (${note})` : ''}`;
+    }).join('\n');
+    return {status, label, detail};
+}
+
+export function agentGroupKey(agent) {
+    const status = agentLifecycleStatus(agent);
+    if (status === 'disabled') return 'available';
+    return status === 'running' || status === 'starting' ? 'running' : 'stopped';
+}
+
+// Records of the enabled instances, each with the stable `key` of its logical instance: its alias. The
+// container of an instance changes when it is reinstalled, so it is part of the key only of records
+// that share an alias (`duplicate`), which nothing else tells apart; a repeated key gets an ordinal.
+export function agentInstances(agent) {
+    if (agent?.active !== true || !Array.isArray(agent.instances)) return [];
+    const records = agent.instances
+        .filter(instance => instance && typeof instance === 'object')
+        .map(instance => ({
+            ...instance, alias: String(instance.alias || ''), containerName: String(instance.containerName || '').trim(), active: true,
+        }));
+    const aliases = new Map();
+    for (const record of records) aliases.set(record.alias, (aliases.get(record.alias) || 0) + 1);
+    const seen = new Map();
+    return records.map((record, index) => {
+        const duplicate = aliases.get(record.alias) > 1;
+        const base = duplicate && record.containerName ? `${record.alias}#${record.containerName}` : record.alias;
+        const ordinal = seen.get(base) || 0;
+        seen.set(base, ordinal + 1);
+        return {...record, key: ordinal ? `${base}#${ordinal}` : base, ordinal: index + 1, duplicate};
+    });
+}
+
+export function agentInstanceLabel(instance) {
+    return instance?.alias || 'Default instance';
+}
+
+// Configure opens the settings the agent serves on its own route: the default instance if one is
+// enabled, otherwise any instance.
+export function agentOperational(agent) {
+    if (agent?.active !== true) return false;
+    const records = agentInstances(agent);
+    if (!records.length) return recordLifecycleStatus(agent) === 'running' && agent?.running === true;
+    const serving = records.some(record => record.alias === '') ? records.filter(record => record.alias === '') : records;
+    return serving.some(record => recordLifecycleStatus(record) === 'running' && record.running === true);
+}
+
+export function agentConfigureReason(agent, name) {
+    const records = agentInstances(agent);
+    if (!records.length) return `Configure is available once ${name} is running.`;
+    if (records.some(record => record.alias === '')) return `Configure is available once the default instance of ${name} is running.`;
+    return `Configure is available once an instance of ${name} is running.`;
+}
+
+// The state of one action on one instance: what Ploinky says about the instance, then what this
+// session may do. `instance` is null for an agent that is not enabled or has several instances.
+export function agentActionState(action, agent, instance, permissions = {}) {
+    const definition = AGENT_ACTIONS[action];
+    const unavailable = (code, message) => ({available: false, pending: false, code, reason: message});
+    if (!definition) return unavailable('unknown_action', 'This action is not available.');
+    if (permissions.production === true) {
+        return unavailable('disabled_in_production', `${definition.label} is off in production. Agent code changes only through the deploy workflow.`);
+    }
+    if (permissions[definition.permission] !== true) {
+        return unavailable('not_permitted', `You cannot ${definition.noun} agents from here.`);
+    }
+    const pending = instance?.pendingAction || '';
+    if (pending) {
+        return {...unavailable('action_pending', `A ${AGENT_ACTIONS[pending]?.noun || 'change'} of this agent is already in progress.`), pending: pending === action};
+    }
+    const eligibility = instance ? instance[definition.field] : agent?.[definition.field];
+    if (!eligibility || typeof eligibility !== 'object') {
+        return unavailable('not_supported', `This workspace's Ploinky does not offer ${definition.label} in Marketplace.`);
+    }
+    if (eligibility.available !== true) {
+        return unavailable(String(eligibility.reason?.code || 'unavailable'), String(eligibility.reason?.message || `This agent cannot be ${definition.noun}ed now.`));
+    }
+    return {available: true, pending: false, code: '', reason: ''};
+}
+
+export function rowReason(states) {
+    const reasons = states.filter(state => !state.available && !REASONS_STATED_ONCE.has(state.code)).map(state => state.reason);
+    return [...new Set(reasons)].join(' ');
+}
+
+export function agentMatchesQuery(agent, repository, query) {
+    if (!query) return true;
+    return [
+        agent?.ref, agent?.repo, agent?.name, `${agent?.repo || ''}/${agent?.name || ''}`,
+        ...agentInstances(agent).map(instance => instance.alias),
+        repository?.displayName, repository?.name, repository?.url, repository?.description, repository?.kind,
+    ].some(value => String(value || '').toLowerCase().includes(query));
+}

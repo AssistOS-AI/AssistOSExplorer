@@ -248,6 +248,7 @@ test('Marketplace catalog transitions preserve normalized presentation and real 
     const status = {...attributes()};
     const settingsButton = {...attributes(), dataset: {agentSettingsKey: 'webassist-settings'}};
     const toggle = {
+        ...attributes(),
         dataset: {agentRef: 'legacy-agents/webAssist', active: 'true'},
         classList: {
             active: true,
@@ -331,12 +332,12 @@ test('Marketplace catalog transitions preserve normalized presentation and real 
     assert.equal(settingsButton.disabled, true, 'disabled agent cannot configure even with contradictory running evidence');
     assert.equal(settingsButton.dataset.agentOperational, 'false');
     assert.equal(toggle.textContent, 'Disabling...');
-    assert.equal(toggle.disabled, true);
+    assert.equal(toggle['aria-disabled'], 'true');
     modal.state.agentMutationBusyRef = '';
     sendState(false, {status: 'inactive', running: false});
     assert.equal(toggle.textContent, 'Enable');
     assert.equal(mode.disabled, false);
-    assert.equal(toggle.disabled, false);
+    assert.equal(toggle['aria-disabled'], 'false');
 
     sendState(true, {status: 'untrusted arbitrary-class', running: false});
     assert.equal(status.textContent, 'Unknown');
