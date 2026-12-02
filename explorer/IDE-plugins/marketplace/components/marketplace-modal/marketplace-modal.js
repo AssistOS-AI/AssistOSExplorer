@@ -45,7 +45,10 @@ const REPOSITORY_GROUPS = Object.freeze([
   Object.freeze({key: 'installed', title: 'Installed'}),
   Object.freeze({key: 'available', title: 'Available'})
 ]);
-const noteKey = (agentRef, alias = '') => `${agentRef}\n${alias}`;
+// Notes belong to one instance, named by its alias, or to the agent as a whole. `*` is not a valid alias.
+const AGENT_SCOPE = '*';
+const noteKey = (agentRef, scope) => `${agentRef}\n${scope}`;
+const REFRESH_AFTER_MUTATION_MS = 10_000;
 
 export class MarketplaceModal {
   constructor(element, invalidate) {
@@ -259,7 +262,13 @@ export class MarketplaceModal {
         const data = await activateMarketplaceAgent(actionBody, {
           signal, proofFetcher: fetchMarketplaceProof, onAccepted: options.onAccepted,
         });
-        const marketplace = data.marketplace || await this.fetchMarketplaceHalf('agents', { signal });
+        // The receipt decides the outcome; the catalog is only refreshed. A failed read is repeated by the poll.
+        const marketplace = data.marketplace || await this.fetchMarketplaceHalf('agents', {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS)])
+        }).catch((error) => {
+          if (signal.aborted) throw error;
+          return null;
+        });
         return options.raw === true ? { ...data, marketplace } : marketplace;
       } finally {
         if (this.agentActivationController === controller) this.agentActivationController = null;
@@ -434,7 +443,9 @@ export class MarketplaceModal {
       reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
       reason.hidden = !reason.textContent;
     }
-    this.updateRowNote(row.querySelector('.marketplace-agent-note'), noteKey(agentRef, single?.alias || ''), several);
+    // The row shows every note that no instance line of this agent shows.
+    const shownByLines = several ? instances.map(instance => instance.alias) : [];
+    this.updateRowNote(row.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, scope => !shownByLines.includes(scope)), states);
 
     list.hidden = !several;
     const existing = new Map(Array.from(list.children).map(line => [line.dataset.agentInstanceAlias, line]));
@@ -482,7 +493,8 @@ export class MarketplaceModal {
     const reason = line.querySelector('.marketplace-agent-reason');
     reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
     reason.hidden = !reason.textContent;
-    this.updateRowNote(line.querySelector('.marketplace-agent-note'), noteKey(this.agentRefOf(agent), instance.alias));
+    const agentRef = this.agentRefOf(agent);
+    this.updateRowNote(line.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, scope => scope === instance.alias), states);
   }
 
   createActionButtons(container, agent) {
@@ -522,9 +534,16 @@ export class MarketplaceModal {
     return states;
   }
 
-  updateRowNote(element, key, hidden = false) {
+  latestNote(agentRef, matches) {
+    return Object.values(this.state.agentNotes || {})
+      .filter(note => note.agentRef === agentRef && matches(note.scope))
+      .sort((left, right) => right.sequence - left.sequence)[0] || null;
+  }
+
+  // An explanation of why an action was unavailable goes away once every action is available.
+  updateRowNote(element, agentRef, latest, states) {
     if (!element) return;
-    const note = hidden ? null : this.state.agentNotes?.[key];
+    const note = latest?.type === 'info' && states.length && states.every(state => state.available) ? null : latest;
     element.hidden = !note;
     element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
     element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
@@ -539,16 +558,17 @@ export class MarketplaceModal {
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'marketplace-status-dismiss';
-    dismiss.dataset.dismissNote = key;
+    dismiss.dataset.dismissNote = noteKey(agentRef, note.scope);
     dismiss.setAttribute('aria-label', 'Dismiss error');
     dismiss.textContent = 'Dismiss';
     element.append(dismiss);
   }
 
-  setAgentNote(agentRef, alias, type, text) {
+  setAgentNote(agentRef, scope, type, text) {
     const notes = { ...(this.state.agentNotes || {}) };
-    const key = noteKey(agentRef, alias);
-    if (text) notes[key] = { type, text };
+    const key = noteKey(agentRef, scope);
+    this.noteSequence = (this.noteSequence || 0) + 1;
+    if (text) notes[key] = { agentRef, scope, type, text, sequence: this.noteSequence };
     else delete notes[key];
     this.state.agentNotes = notes;
     const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
@@ -643,10 +663,12 @@ export class MarketplaceModal {
 
     const dismiss = event.target?.closest?.('[data-dismiss-note]');
     if (dismiss) {
-      const [agentRef, alias = ''] = String(dismiss.dataset.dismissNote || '').split('\n');
+      const [agentRef, scope = AGENT_SCOPE] = String(dismiss.dataset.dismissNote || '').split('\n');
       const row = this.agentRow(agentRef);
-      this.setAgentNote(agentRef, alias, '', '');
-      row?.querySelector?.('[data-agent-action]')?.focus?.();
+      const line = Array.from(row?.querySelectorAll?.('[data-agent-instance-alias]') || [])
+        .find(candidate => candidate.dataset.agentInstanceAlias === scope);
+      this.setAgentNote(agentRef, scope, '', '');
+      (line?.querySelector?.('[data-agent-action]') || row?.querySelector?.('[data-agent-ref]'))?.focus?.();
       return;
     }
 
@@ -713,15 +735,19 @@ export class MarketplaceModal {
   // One agent mutation at a time. Its progress and outcome are shown in the agent's own row, and
   // the row's state is read from Ploinky again when it ends, whatever the outcome.
   async mutateAgent({ agentRef, alias = '', action = '', verb, body, sending, accepted, done, failure }) {
+    // Outcomes and explanations of earlier actions are over; failures stay until dismissed or repeated here.
+    const scope = action ? alias : AGENT_SCOPE;
+    this.state.agentNotes = Object.fromEntries(Object.entries(this.state.agentNotes || {})
+      .filter(([key, note]) => note.type === 'error' && key !== noteKey(agentRef, scope)));
     Object.assign(this.state, {
       agentMutationBusyRef: agentRef, agentMutationVerb: verb, agentMutationAction: action, agentMutationAlias: alias
     });
-    this.setAgentNote(agentRef, alias, 'pending', sending);
+    this.setAgentNote(agentRef, scope, 'pending', sending);
     this.refreshAgentRows();
     let outcome = { type: 'success', text: done };
     try {
       const marketplace = await this.requestMarketplace(body, {
-        onAccepted: () => { if (!this.unloaded) this.setAgentNote(agentRef, alias, 'pending', accepted); }
+        onAccepted: () => { if (!this.unloaded) this.setAgentNote(agentRef, scope, 'pending', accepted); }
       });
       if (this.unloaded) return;
       this.mergeMarketplaceSnapshot(marketplace);
@@ -736,7 +762,7 @@ export class MarketplaceModal {
       if (!this.unloaded) {
         const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
         if (agent) this.expandGroup(agentGroupKey(agent));
-        this.setAgentNote(agentRef, alias, outcome.type, outcome.text);
+        this.setAgentNote(agentRef, scope, outcome.type, outcome.text);
         this.refreshAgentRows();
         this.scheduleAgentStatusRefresh();
       }
@@ -745,7 +771,7 @@ export class MarketplaceModal {
 
   async refreshAfterFailure() {
     try {
-      const agents = await this.fetchMarketplaceHalf('agents');
+      const agents = await this.fetchMarketplaceHalf('agents', { signal: AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS) });
       if (!this.unloaded) this.mergeMarketplaceSnapshot(agents);
     } catch (_) {
       // The regular refresh reads the state again; the mutation's own error is what the row shows.
@@ -844,9 +870,14 @@ export class MarketplaceModal {
       }
     };
     const host = document.createElement('dialog');
-    host.className = 'marketplace-details-component';
+    host.className = `modal ${item.settingsComponent}-dialog marketplace-details-component`;
     host.setAttribute('open', '');
-    host.addEventListener('close', this.closeAgentSettings, { once: true });
+    // WebSkel dispatches a bubbling `close` when a component closes with a result: it must not
+    // reach the panel around Marketplace. Only the settings that are shown can return to the list.
+    host.addEventListener('close', (event) => {
+      event.stopPropagation();
+      if (event.target === host && this.detailsBodyEl?.contains(host)) this.closeAgentSettings();
+    });
     const proxy = assistOS.UI.createElement(item.settingsComponent, host, props, { 'data-presenter': item.settingsComponent }, true);
     Object.assign(host, { component: item.settingsComponent, cssClass: item.settingsComponent, componentProps: props, _componentProxy: proxy });
     return host;
@@ -1254,25 +1285,31 @@ export class MarketplaceModal {
       const row = this.agentRows.get(this.agentRefOf(agent));
       if (row) members.get(agentGroupKey(agent)).push(row);
     }
+    // Moving an element drops the focus inside it. The focused control is remembered before any
+    // group changes and gets its focus back once every row is in its place; its group opens.
+    const focused = document.activeElement;
+    const focusedRow = [...this.agentRows.values()].find(row => row.contains?.(focused)) || null;
     const sections = [];
     for (const group of AGENT_GROUPS) {
       const section = this.agentGroupEls?.get(group.key) || this.createAgentGroup(group);
       const rows = members.get(group.key);
       const list = section.querySelector('.marketplace-group-rows');
       if (rows.length !== list.children.length || rows.some((row, index) => list.children[index] !== row)) {
-        this.replaceKeepingFocus(list, rows);
+        list.replaceChildren(...rows);
       }
+      if (focusedRow && rows.includes(focusedRow) && focusedRow.contains(focused)) this.expandGroup(group.key);
       section.querySelector('.marketplace-group-count').textContent = String(rows.length);
       section.hidden = rows.length === 0;
       this.renderGroupState(group.key);
       sections.push(section);
     }
     if (sections.some((section, index) => this.agentsEl.children[index] !== section) || this.agentsEl.children.length !== sections.length) {
-      this.replaceKeepingFocus(this.agentsEl, sections);
+      this.agentsEl.replaceChildren(...sections);
     }
+    if (focusedRow?.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
-  // Moving an element drops its focus; give it back to the same control.
+  // Replacing a list's lines drops the focus inside them; give it back to the same control.
   replaceKeepingFocus(container, children) {
     const focused = document.activeElement;
     const inside = Boolean(focused && children.some(child => child.contains?.(focused)));

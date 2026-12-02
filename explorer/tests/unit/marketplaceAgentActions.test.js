@@ -87,6 +87,7 @@ test('Restart and Reinstall send the exact agent, and an alias only when it iden
     modal.requestMarketplace = async (body) => { requests.push(body); return modal.state.marketplace; };
     for (const ref of ['repo/plain', 'repo/named']) {
         for (const button of buttonsIn(rowOf(modal, ref))) await click(modal, button, '[data-agent-action]');
+        assert.equal(noteText(noteOf(rowOf(modal, ref))), 'Reinstalled.');
     }
     assert.deepEqual(requests, [
         {action: 'restart_agent', agentRef: 'repo/plain'},
@@ -94,7 +95,7 @@ test('Restart and Reinstall send the exact agent, and an alias only when it iden
         {action: 'restart_agent', agentRef: 'repo/named', alias: 'blue'},
         {action: 'reinstall_agent', agentRef: 'repo/named', alias: 'blue'},
     ]);
-    assert.equal(noteText(noteOf(rowOf(modal, 'repo/plain'))), 'Reinstalled.');
+    assert.equal(noteOf(rowOf(modal, 'repo/plain')).hidden, true, 'a new action ends the outcome of an earlier one');
     assert.equal(elements(rowOf(modal, 'repo/named')).find(item => item.className === 'marketplace-agent-alias').textContent, 'as blue');
 });
 
@@ -181,6 +182,139 @@ test('a failed action stays on its row until dismissed and the state is still re
     const dismiss = elements(note).find(item => item.dataset.dismissNote);
     await click(modal, dismiss, '[data-dismiss-note]');
     assert.equal(noteOf(row).hidden, true);
+});
+
+test('the pressed control keeps the focus wherever its row moves, also into a collapsed group', async (t) => {
+    for (const [from, to, collapsed] of [
+        [{status: 'running', running: true}, {status: 'failed', running: false}, {}],
+        [{status: 'running', running: true}, {status: 'failed', running: false}, {stopped: true}],
+        [{status: 'stopped', running: false}, {status: 'running', running: true}, {}],
+        [{status: 'stopped', running: false}, {status: 'running', running: true}, {running: true}],
+        [{status: 'running', running: true}, {active: false, status: 'disabled', running: false, instances: []}, {available: true}],
+    ]) {
+        const modal = await createModal(t, [agent('repo/a', from), agent('repo/b'), agent('repo/c', {status: 'stopped', running: false}), disabledAgent('repo/d')]);
+        modal.state.collapsedGroups = collapsed;
+        modal.renderState();
+        const row = rowOf(modal, 'repo/a');
+        const toggle = elements(row).find(item => item.dataset.agentRef);
+        for (const control of [buttonOf(row, 'restart_agent'), toggle]) {
+            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? {...item, active: true, instances: [instance('')], ...from} : item))});
+            control.focus();
+            if (globalThis.document.activeElement !== control) continue; // its first group is the collapsed one
+            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? {...item, ...to} : item))});
+            assert.equal(rowOf(modal, 'repo/a'), row);
+            assert.equal(globalThis.document.activeElement, control, JSON.stringify([from.status, to.status, collapsed]));
+        }
+    }
+});
+
+test('a failed Enable or Disable is shown on its row for every kind of instance', async (t) => {
+    for (const instances of [[instance('')], [instance('blue')], [instance('blue'), instance('green')], [instance(''), instance('blue')]]) {
+        const modal = await createModal(t, [agent('repo/a', {instances})]);
+        modal.requestMarketplace = async () => { throw new Error('disable refused'); };
+        modal.fetchMarketplaceHalf = async () => ({agents: structuredClone(modal.state.marketplace.agents)});
+        const row = rowOf(modal, 'repo/a');
+        await click(modal, elements(row).find(item => item.dataset.agentRef), '[data-agent-ref]');
+        const note = row.querySelector('.marketplace-agent-note');
+        assert.equal(note.hidden, false, instances.map(item => item.alias).join());
+        assert.match(noteText(note), /disable refused/);
+        const lines = elements(row).filter(item => item.className === 'marketplace-agent-instance');
+        assert.ok(lines.every(line => noteOf(line).hidden), 'it belongs to the agent, not to one instance');
+        await click(modal, elements(note).find(item => item.dataset.dismissNote), '[data-dismiss-note]');
+        assert.equal(row.querySelector('.marketplace-agent-note').hidden, true);
+        assert.equal(globalThis.document.activeElement, elements(row).find(item => item.dataset.agentRef));
+    }
+});
+
+test('the outcome of an instance that disappeared is shown on the row', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', {instances: [instance('blue'), instance('green')]})]);
+    modal.requestMarketplace = async () => { throw new Error('Restart stopped at readiness.'); };
+    modal.fetchMarketplaceHalf = async () => {
+        const agents = structuredClone(modal.state.marketplace.agents);
+        agents[0].instances = [instance('blue')];
+        return {agents};
+    };
+    const line = elements(rowOf(modal, 'repo/a')).filter(item => item.className === 'marketplace-agent-instance')[1];
+    await click(modal, buttonOf(line, 'restart_agent', 'green'), '[data-agent-action]');
+    assert.match(noteText(rowOf(modal, 'repo/a').querySelector('.marketplace-agent-note')), /stopped at readiness/);
+});
+
+test('the receipt decides the outcome when the catalog cannot be read afterwards', async (t) => {
+    const modal = await createModal(t, [agent('repo/a')]);
+    const originalProof = globalThis.__marketplaceFetchMarketplaceProof;
+    globalThis.__marketplaceFetchMarketplaceProof = async () => ({header: 'x-proof', csrfToken: 'proof'});
+    t.after(() => {
+        if (originalProof === undefined) delete globalThis.__marketplaceFetchMarketplaceProof;
+        else globalThis.__marketplaceFetchMarketplaceProof = originalProof;
+    });
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const operation = {id: '11111111-1111-4111-8111-111111111111', action: 'restart_agent', agentRef: 'repo/a', alias: '', state: 'pending'};
+    useFetch(t, (url, init) => {
+        if (init.method === 'POST') return Response.json({ok: true, action: 'restart_agent', operation}, {status: 202});
+        if (url.includes('operation=')) return Response.json({ok: true, action: 'restart_agent', operation: {...operation, state: 'succeeded'}});
+        return Response.json({ok: false, error: 'edge_generation_changed'}, {status: 503});
+    });
+    const row = rowOf(modal, 'repo/a');
+    const running = click(modal, buttonOf(row, 'restart_agent'), '[data-agent-action]');
+    for (let turn = 0; turn < 20; turn += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.tick(2_000);
+    }
+    await running;
+    assert.equal(noteText(noteOf(row)), 'Restarted.');
+    assert.equal(modal.state.agentMutationBusyRef, '');
+});
+
+test('an explanation goes away once the action is available', async (t) => {
+    const modal = await createModal(t, [agent('repo/a', {instances: [instance('', {reinstall: unavailable('agent_draining', 'Use Restart.')})]})]);
+    const row = rowOf(modal, 'repo/a');
+    await click(modal, buttonOf(row, 'reinstall_agent'), '[data-agent-action]');
+    assert.equal(noteText(noteOf(row)), 'Use Restart.');
+    assert.equal(row.querySelector('.marketplace-agent-reason').textContent, 'Use Restart.');
+    modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: [agent('repo/a')]});
+    assert.equal(noteOf(row).hidden, true);
+    assert.equal(row.querySelector('.marketplace-agent-reason').hidden, true);
+});
+
+test('Configure opens the settings inside the panel and returns to the control that opened them', async (t) => {
+    const modal = await createModal(t, [agent('repo/a')]);
+    const element = (name) => Object.assign(new Element(name), {hidden: name === 'details'});
+    Object.assign(modal, {listViewEl: element('list'), detailsViewEl: element('details'), detailsTitleEl: new Element('h2'), detailsBodyEl: new Element('div')});
+    modal.state.agentSettingsDataLoaded = true;
+    modal.state.agentSettingsItems = [{key: 'a', label: 'A', available: true, ownerAgent: 'repo/a', sourcePlugin: {}, settingsComponent: 'a-settings'}];
+    const created = [];
+    const originalAssistOS = globalThis.assistOS;
+    globalThis.assistOS = {UI: {
+        createElement: (...args) => { created.push(args); return {}; },
+        createReactiveModal: () => assert.fail('Marketplace must not open a second dialog'),
+    }};
+    t.after(() => { globalThis.assistOS = originalAssistOS; });
+    const opener = Object.assign(new Element('button'), {isConnected: true});
+    await modal.openAgentSettings('a', opener);
+    assert.deepEqual([modal.listViewEl.hidden, modal.detailsViewEl.hidden], [true, false]);
+    assert.equal(modal.detailsTitleEl.textContent, 'A settings');
+    assert.equal(globalThis.document.activeElement, modal.detailsTitleEl);
+    const [host] = modal.detailsBodyEl.children;
+    assert.equal(host.tagName, 'dialog');
+    assert.equal(created[0][0], 'a-settings');
+    assert.equal(created[0][1], host);
+    assert.deepEqual(created[0][2].agentSettings.ownerAgent, 'repo/a');
+
+    let stopped = 0;
+    const close = (target) => host.listeners.close[0]({target, stopPropagation() { stopped += 1; }});
+    close(new Element('dialog'));
+    assert.equal(modal.detailsViewEl.hidden, false, 'another dialog inside the settings does not close them');
+    close(host);
+    assert.equal(stopped, 2, 'a close event never reaches the panel around Marketplace');
+    assert.deepEqual([modal.listViewEl.hidden, modal.detailsViewEl.hidden], [false, true]);
+    assert.equal(globalThis.document.activeElement, opener);
+
+    modal.state.agentSettingsItems[0] = {...modal.state.agentSettingsItems[0], settingsComponent: 'b-settings'};
+    await modal.openAgentSettings('a', opener);
+    close(host);
+    assert.equal(modal.detailsViewEl.hidden, false, 'settings that are gone cannot close the ones shown now');
+    modal.closeAgentSettings();
+    assert.equal(modal.detailsBodyEl.children.length, 0);
 });
 
 test('an unavailable action explains itself and sends nothing', async (t) => {
