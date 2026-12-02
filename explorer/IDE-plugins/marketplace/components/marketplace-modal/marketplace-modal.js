@@ -26,17 +26,26 @@ import {
     getVisibleMarketplaceCatalog,
     marketplaceAgentRepositoryName,
 } from './marketplaceVisibility.js';
+import {
+    AGENT_ACTIONS,
+    AGENT_GROUPS,
+    agentActionState,
+    agentGroupKey,
+    agentInstanceLabel,
+    agentInstances,
+    agentLifecycleStatus,
+    agentMatchesQuery,
+    agentStatusPresentation,
+    rowReason,
+} from './marketplaceAgentModel.js';
 
-const MARKETPLACE_AGENT_STATUS_LABELS = Object.freeze({
-  disabled: 'Disabled',
-  starting: 'Starting up',
-  running: 'Running',
-  stopped: 'Stopped',
-  failed: 'Failed',
-  paused: 'Paused',
-  unknown: 'Unknown'
-});
 const MARKETPLACE_AGENT_STATUS_REFRESH_MS = 3000;
+const MARKETPLACE_SEARCH_DELAY_MS = 200;
+const REPOSITORY_GROUPS = Object.freeze([
+  Object.freeze({key: 'installed', title: 'Installed'}),
+  Object.freeze({key: 'available', title: 'Available'})
+]);
+const noteKey = (agentRef, alias = '') => `${agentRef}\n${alias}`;
 
 export class MarketplaceModal {
   constructor(element, invalidate) {
@@ -50,15 +59,22 @@ export class MarketplaceModal {
       statusType: '',
       agentSearchInput: '',
       agentSearchQuery: '',
+      repoSearchInput: '',
+      repoSearchQuery: '',
       activeRepoKindTab: 'agents',
-      expandedAgentRepos: {},
+      collapsedGroups: {},
       agentSettingsRaw: [],
       agentSettingsItems: [],
       agentSettingsDataLoaded: false,
       agentSettingsBusyKey: '',
       agentMutationBusyRef: '',
-      agentMutationVerb: ''
+      agentMutationVerb: '',
+      agentMutationAction: '',
+      agentMutationAlias: '',
+      agentNotes: {}
     };
+    this.agentRows = new Map();
+    this.agentGroupEls = new Map();
     this.invalidate();
   }
 
@@ -72,21 +88,37 @@ export class MarketplaceModal {
     this.repoBranchInput = this.element.querySelector('#marketplaceRepoBranch');
     this.addRepoButton = this.element.querySelector('#marketplaceAddRepo');
     this.statusEl = this.element.querySelector('#marketplaceStatus');
+    this.noticeEl = this.element.querySelector('#marketplaceNotice');
     this.repositoriesEl = this.element.querySelector('#marketplaceRepositories');
     this.agentsEl = this.element.querySelector('#marketplaceAgents');
     this.agentSearchInput = this.element.querySelector('#marketplaceAgentSearch');
+    this.repoSearchInput = this.element.querySelector('#marketplaceRepoSearch');
     this.tabButtons = Array.from(this.element.querySelectorAll('[data-tab]'));
     this.tabPanels = Array.from(this.element.querySelectorAll('[data-panel]'));
+    this.searchInputs = Array.from(this.element.querySelectorAll('[data-search-for]'));
     this.repoKindButtons = Array.from(this.element.querySelectorAll('[data-repo-kind-tab]'));
+    this.listViewEl = this.element.querySelector('[data-view="list"]');
+    this.detailsViewEl = this.element.querySelector('[data-view="details"]');
+    this.detailsTitleEl = this.element.querySelector('#marketplaceDetailsTitle');
+    this.detailsBodyEl = this.element.querySelector('#marketplaceDetailsBody');
+    this.detailsBackButton = this.element.querySelector('#marketplaceDetailsBack');
+    // A new render has new containers: rows and groups are built for them again.
+    this.agentRows = new Map();
+    this.agentGroupEls = new Map();
 
     this.element.querySelector('[data-action="close"]')?.addEventListener('click', this.close);
     this.addRepoButton?.addEventListener('click', this.addRepository);
     this.repoUrlInput?.addEventListener('input', this.suggestRepoName);
     this.agentSearchInput?.addEventListener('input', this.handleAgentSearchInput);
+    this.repoSearchInput?.addEventListener('input', this.handleRepoSearchInput);
     this.agentsEl?.addEventListener('click', this.handleAgentClick);
     this.repositoriesEl?.addEventListener('click', this.handleRepositoryClick);
+    this.detailsBackButton?.addEventListener('click', this.closeAgentSettings);
     this.tabButtons.forEach(button => button.addEventListener('click', this.switchTab));
     this.repoKindButtons.forEach(button => button.addEventListener('click', this.switchRepoKindTab));
+    for (const buttons of [this.tabButtons, this.repoKindButtons]) {
+      buttons.forEach(button => button.addEventListener('keydown', this.handleTabKey));
+    }
 
     this.renderState();
     if (!this.state.marketplace && !this.loadingStarted) {
@@ -114,22 +146,24 @@ export class MarketplaceModal {
       clearTimeout(this.statusClearTimer);
       this.statusClearTimer = null;
     }
-    if (this.agentSearchTimer) {
-      clearTimeout(this.agentSearchTimer);
-      this.agentSearchTimer = null;
-    }
-    if (this.agentStatusRefreshTimer) {
-      clearTimeout(this.agentStatusRefreshTimer);
-      this.agentStatusRefreshTimer = null;
+    for (const timer of ['agentSearchTimer', 'repoSearchTimer', 'agentStatusRefreshTimer']) {
+      if (!this[timer]) continue;
+      clearTimeout(this[timer]);
+      this[timer] = null;
     }
     this.element.querySelector('[data-action="close"]')?.removeEventListener('click', this.close);
     this.addRepoButton?.removeEventListener('click', this.addRepository);
     this.repoUrlInput?.removeEventListener('input', this.suggestRepoName);
     this.agentSearchInput?.removeEventListener('input', this.handleAgentSearchInput);
+    this.repoSearchInput?.removeEventListener('input', this.handleRepoSearchInput);
     this.agentsEl?.removeEventListener('click', this.handleAgentClick);
     this.repositoriesEl?.removeEventListener('click', this.handleRepositoryClick);
+    this.detailsBackButton?.removeEventListener('click', this.closeAgentSettings);
     this.tabButtons?.forEach(button => button.removeEventListener('click', this.switchTab));
     this.repoKindButtons?.forEach(button => button.removeEventListener('click', this.switchRepoKindTab));
+    for (const buttons of [this.tabButtons, this.repoKindButtons]) {
+      buttons?.forEach(button => button.removeEventListener('keydown', this.handleTabKey));
+    }
   }
 
   close = () => {
@@ -173,6 +207,18 @@ export class MarketplaceModal {
     this.renderTabs();
   };
 
+  // Arrow keys move between the tabs of one list and select the one they reach.
+  handleTabKey = (event) => {
+    const buttons = this.tabButtons.includes(event.currentTarget) ? this.tabButtons : this.repoKindButtons;
+    const index = buttons.indexOf(event.currentTarget);
+    const next = {ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: buttons.length - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const button = buttons[(next + buttons.length) % buttons.length];
+    button.focus();
+    button.click();
+  };
+
   switchRepoKindTab = (event) => {
     const tab = event.currentTarget?.dataset?.repoKindTab || 'agents';
     this.state.activeRepoKindTab = ['agents', 'others'].includes(tab) ? tab : 'agents';
@@ -205,19 +251,21 @@ export class MarketplaceModal {
       return options.raw === true ? { ok: true, marketplace } : marketplace;
     }
     this.invalidateAgentStatusRefresh();
-    if (actionBody.action === 'enable_agent') {
+    if (actionBody.action === 'enable_agent' || Object.hasOwn(AGENT_ACTIONS, actionBody.action)) {
       const controller = new AbortController();
       this.agentActivationController = controller;
       try {
         const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-        const data = await activateMarketplaceAgent(actionBody, { signal, proofFetcher: fetchMarketplaceProof });
+        const data = await activateMarketplaceAgent(actionBody, {
+          signal, proofFetcher: fetchMarketplaceProof, onAccepted: options.onAccepted,
+        });
         const marketplace = data.marketplace || await this.fetchMarketplaceHalf('agents', { signal });
         return options.raw === true ? { ...data, marketplace } : marketplace;
       } finally {
         if (this.agentActivationController === controller) this.agentActivationController = null;
       }
     }
-    const resource = ['enable_agent', 'disable_agent'].includes(actionBody.action) ? 'agents' : 'repos';
+    const resource = actionBody.action === 'disable_agent' ? 'agents' : 'repos';
     const fetchOptions = {
       credentials: 'include',
       headers: { Accept: 'application/json' },
@@ -293,6 +341,7 @@ export class MarketplaceModal {
     }
     const {repositories, agents} = getVisibleMarketplaceCatalog(marketplace);
     for (const agent of agents) this.updateAgentRuntimeUi(agent);
+    this.placeAgentRows();
     const rows = this.repositoriesEl?.querySelectorAll?.('[data-marketplace-repo-name]') || [];
     for (const row of rows) {
       const repository = repositories.find(repo => repo.name === row.dataset.marketplaceRepoName);
@@ -323,10 +372,20 @@ export class MarketplaceModal {
     note.hidden = notes.length === 0;
   }
 
-  updateAgentRuntimeUi(agent) {
-    const agentRef = String(agent?.ref || `${agent?.repo || ''}/${agent?.name || ''}`);
+  agentRow(agentRef) {
     const rows = this.agentsEl?.querySelectorAll?.('[data-marketplace-agent-ref]') || [];
-    const row = Array.from(rows).find(candidate => candidate.dataset.marketplaceAgentRef === agentRef);
+    return Array.from(rows).find(candidate => candidate.dataset.marketplaceAgentRef === agentRef)
+      || this.agentRows?.get(agentRef) || null;
+  }
+
+  agentRefOf(agent) {
+    return String(agent?.ref || `${agent?.repo || ''}/${agent?.name || ''}`);
+  }
+
+  // Updates one existing row in place. The row, its controls and the focus on them stay.
+  updateAgentRuntimeUi(agent) {
+    const agentRef = this.agentRefOf(agent);
+    const row = this.agentRow(agentRef);
     if (!row) return;
 
     const status = row.querySelector('.marketplace-agent-status');
@@ -344,10 +403,156 @@ export class MarketplaceModal {
     if (toggle) {
       toggle.dataset.active = agent.active ? 'true' : 'false';
       toggle.classList.toggle('active', agent.active === true);
-      toggle.textContent = this.state.agentMutationBusyRef === agentRef
+      const toggling = this.state.agentMutationBusyRef === agentRef && !this.state.agentMutationAction;
+      toggle.textContent = toggling
         ? `${this.state.agentMutationVerb || (agent.active ? 'Disabling' : 'Enabling')}...`
         : (agent.active ? 'Disable' : 'Enable');
     }
+    this.updateAgentInstances(row, agent);
+  }
+
+  // Restart and Reinstall act on one instance. An agent with one instance carries the buttons in
+  // its own row; several instances each get a line of their own.
+  updateAgentInstances(row, agent) {
+    const actions = row.querySelector('.marketplace-agent-actions');
+    const list = row.querySelector('.marketplace-agent-instances');
+    if (!actions || !list) return;
+    const agentRef = this.agentRefOf(agent);
+    const instances = agentInstances(agent);
+    const several = instances.length > 1;
+    const single = several ? null : (instances[0] || null);
+
+    const alias = row.querySelector('.marketplace-agent-alias');
+    if (alias) {
+      alias.textContent = single?.alias ? `as ${single.alias}` : '';
+      alias.hidden = !single?.alias;
+    }
+    actions.hidden = several;
+    const states = several ? [] : this.updateActionButtons(actions, agent, single);
+    const reason = row.querySelector('.marketplace-agent-reason');
+    if (reason) {
+      reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
+      reason.hidden = !reason.textContent;
+    }
+    this.updateRowNote(row.querySelector('.marketplace-agent-note'), noteKey(agentRef, single?.alias || ''), several);
+
+    list.hidden = !several;
+    const existing = new Map(Array.from(list.children).map(line => [line.dataset.agentInstanceAlias, line]));
+    const lines = several ? instances.map(instance => {
+      const line = existing.get(instance.alias) || this.createInstanceLine(agent, instance);
+      this.updateInstanceLine(line, agent, instance);
+      return line;
+    }) : [];
+    if (lines.length !== list.children.length || lines.some((line, index) => list.children[index] !== line)) {
+      this.replaceKeepingFocus(list, lines);
+    }
+  }
+
+  createInstanceLine(agent, instance) {
+    const line = document.createElement('div');
+    line.className = 'marketplace-agent-instance';
+    line.dataset.agentInstanceAlias = instance.alias;
+    line.setAttribute('role', 'group');
+    line.setAttribute('aria-label', `${this.getAgentDisplayName(agent)}, ${agentInstanceLabel(instance)}`);
+    const label = document.createElement('span');
+    label.className = 'marketplace-agent-instance-label';
+    label.textContent = agentInstanceLabel(instance);
+    const status = document.createElement('span');
+    status.className = 'marketplace-instance-status';
+    const actions = document.createElement('div');
+    actions.className = 'marketplace-agent-actions';
+    const note = document.createElement('p');
+    note.className = 'marketplace-agent-note';
+    note.setAttribute('role', 'status');
+    const reason = document.createElement('p');
+    reason.className = 'marketplace-agent-reason';
+    line.append(label, status, actions, reason, note);
+    this.createActionButtons(actions, agent);
+    return line;
+  }
+
+  updateInstanceLine(line, agent, instance) {
+    const status = line.querySelector('.marketplace-instance-status');
+    const presentation = agentStatusPresentation(instance);
+    status.className = `marketplace-instance-status marketplace-agent-state ${presentation.status}`;
+    status.textContent = presentation.label;
+    if (presentation.detail) status.title = presentation.detail;
+    else status.removeAttribute('title');
+    const states = this.updateActionButtons(line.querySelector('.marketplace-agent-actions'), agent, instance);
+    const reason = line.querySelector('.marketplace-agent-reason');
+    reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
+    reason.hidden = !reason.textContent;
+    this.updateRowNote(line.querySelector('.marketplace-agent-note'), noteKey(this.agentRefOf(agent), instance.alias));
+  }
+
+  createActionButtons(container, agent) {
+    if (!this.canManageMarketplace()) return;
+    const agentRef = this.agentRefOf(agent);
+    for (const [action, definition] of Object.entries(AGENT_ACTIONS)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `gray-button marketplace-action marketplace-action-${definition.field}`;
+      button.dataset.agentAction = action;
+      button.dataset.agentTarget = agentRef;
+      button.textContent = definition.label;
+      container.append(button);
+    }
+  }
+
+  // Unavailable buttons stay focusable (aria-disabled), so a keyboard user can reach the reason.
+  updateActionButtons(container, agent, instance) {
+    const states = [];
+    const buttons = container?.querySelectorAll?.('[data-agent-action]') || [];
+    for (const button of buttons) {
+      const action = button.dataset.agentAction;
+      const definition = AGENT_ACTIONS[action];
+      const alias = instance?.alias || '';
+      const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
+      const own = this.state.agentMutationBusyRef === this.agentRefOf(agent)
+        && this.state.agentMutationAction === action && this.state.agentMutationAlias === alias;
+      const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
+      button.dataset.agentAlias = alias;
+      button.dataset.agentActionAvailable = state.available ? 'true' : 'false';
+      button.textContent = own || state.pending ? definition.pending : definition.label;
+      button.setAttribute('aria-disabled', state.available && !blocked ? 'false' : 'true');
+      button.setAttribute('aria-busy', own || state.pending ? 'true' : 'false');
+      button.title = state.available ? definition.hint : state.reason;
+      states.push(state);
+    }
+    return states;
+  }
+
+  updateRowNote(element, key, hidden = false) {
+    if (!element) return;
+    const note = hidden ? null : this.state.agentNotes?.[key];
+    element.hidden = !note;
+    element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
+    element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
+    const text = note?.text || '';
+    if (element.dataset.noteText === text && element.dataset.noteType === (note?.type || '')) return;
+    element.dataset.noteText = text;
+    element.dataset.noteType = note?.type || '';
+    const message = document.createElement('span');
+    message.textContent = text;
+    element.replaceChildren(message);
+    if (note?.type !== 'error') return;
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'marketplace-status-dismiss';
+    dismiss.dataset.dismissNote = key;
+    dismiss.setAttribute('aria-label', 'Dismiss error');
+    dismiss.textContent = 'Dismiss';
+    element.append(dismiss);
+  }
+
+  setAgentNote(agentRef, alias, type, text) {
+    const notes = { ...(this.state.agentNotes || {}) };
+    const key = noteKey(agentRef, alias);
+    if (text) notes[key] = { type, text };
+    else delete notes[key];
+    this.state.agentNotes = notes;
+    const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+    if (agent) this.updateAgentRuntimeUi(agent);
   }
 
   async loadAgentSettingsData() {
@@ -374,17 +579,25 @@ export class MarketplaceModal {
   };
 
   handleAgentSearchInput = (event) => {
-    const value = String(event.target?.value || '').trim();
-    this.state.agentSearchInput = value;
-    if (this.agentSearchTimer) {
-      clearTimeout(this.agentSearchTimer);
-    }
+    this.state.agentSearchInput = String(event.target?.value || '').trim();
+    if (this.agentSearchTimer) clearTimeout(this.agentSearchTimer);
     this.agentSearchTimer = setTimeout(() => {
       this.agentSearchTimer = null;
       this.state.agentSearchQuery = this.state.agentSearchInput;
       this.renderAgents();
       this.syncInteractiveState();
-    }, 500);
+    }, MARKETPLACE_SEARCH_DELAY_MS);
+  };
+
+  handleRepoSearchInput = (event) => {
+    this.state.repoSearchInput = String(event.target?.value || '').trim();
+    if (this.repoSearchTimer) clearTimeout(this.repoSearchTimer);
+    this.repoSearchTimer = setTimeout(() => {
+      this.repoSearchTimer = null;
+      this.state.repoSearchQuery = this.state.repoSearchInput;
+      this.renderRepositories();
+      this.syncInteractiveState();
+    }, MARKETPLACE_SEARCH_DELAY_MS);
   };
 
   addRepository = async () => {
@@ -422,16 +635,31 @@ export class MarketplaceModal {
   handleAgentClick = async (event) => {
     if (this.state.busy) return;
 
-    const repoToggle = event.target?.closest?.('[data-repo-tree-toggle]');
-    if (repoToggle) {
-      this.toggleAgentRepo(repoToggle.dataset.repoName || '');
+    const groupToggle = event.target?.closest?.('[data-agent-group-toggle]');
+    if (groupToggle) {
+      this.toggleAgentGroup(groupToggle.dataset.agentGroupToggle || '');
+      return;
+    }
+
+    const dismiss = event.target?.closest?.('[data-dismiss-note]');
+    if (dismiss) {
+      const [agentRef, alias = ''] = String(dismiss.dataset.dismissNote || '').split('\n');
+      const row = this.agentRow(agentRef);
+      this.setAgentNote(agentRef, alias, '', '');
+      row?.querySelector?.('[data-agent-action]')?.focus?.();
       return;
     }
 
     const settingsButton = event.target?.closest?.('[data-agent-settings-key]');
     if (settingsButton) {
       if (settingsButton.disabled || settingsButton.dataset.agentOperational !== 'true') return;
-      await this.openAgentSettings(settingsButton.dataset.agentSettingsKey || '');
+      await this.openAgentSettings(settingsButton.dataset.agentSettingsKey || '', settingsButton);
+      return;
+    }
+
+    const actionButton = event.target?.closest?.('[data-agent-action]');
+    if (actionButton) {
+      await this.runAgentAction(actionButton.dataset.agentAction, actionButton.dataset.agentTarget, actionButton.dataset.agentAlias || '');
       return;
     }
 
@@ -446,33 +674,89 @@ export class MarketplaceModal {
     // An empty mode lets Ploinky apply the agent manifest's default mode.
     const mode = String(modeSelect?.value || button.dataset.enableMode || '').trim();
 
-    this.state.agentMutationBusyRef = agentRef;
-    this.state.agentMutationVerb = active ? 'Disabling' : 'Enabling';
-    this.setStatus(`${this.state.agentMutationVerb} ${agentRef}...`);
-    for (const agent of getVisibleMarketplaceCatalog(this.state.marketplace).agents) this.updateAgentRuntimeUi(agent);
-    this.syncInteractiveState();
-    try {
-      const marketplace = await this.requestMarketplace({
+    const verb = active ? 'Disabling' : 'Enabling';
+    await this.mutateAgent({
+      agentRef, verb,
+      body: {
         action: active ? 'disable_agent' : 'enable_agent',
         agentRef,
         ...(!active ? { mode } : {})
+      },
+      sending: `${verb}…`,
+      accepted: 'Enable accepted. Waiting for Ploinky to finish…',
+      done: active ? 'Disabled.' : 'Enabled.',
+      failure: 'Failed to update agent.'
+    });
+  };
+
+  async runAgentAction(action, agentRef, alias = '') {
+    const definition = AGENT_ACTIONS[action];
+    if (!definition || this.state.busy || this.state.agentMutationBusyRef) return;
+    const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+    const instances = agentInstances(agent);
+    const instance = instances.find(item => item.alias === alias) || null;
+    const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
+    if (!state.available) {
+      this.setAgentNote(agentRef, alias, 'info', state.reason);
+      return;
+    }
+    await this.mutateAgent({
+      agentRef, alias, action, verb: definition.pending,
+      body: { action, agentRef, ...(alias ? { alias } : {}) },
+      sending: `Sending the ${definition.noun} request…`,
+      accepted: `${definition.label} accepted. Waiting for Ploinky to finish…`,
+      done: definition.done,
+      failure: `${definition.label} failed.`
+    });
+  }
+
+  // One agent mutation at a time. Its progress and outcome are shown in the agent's own row, and
+  // the row's state is read from Ploinky again when it ends, whatever the outcome.
+  async mutateAgent({ agentRef, alias = '', action = '', verb, body, sending, accepted, done, failure }) {
+    Object.assign(this.state, {
+      agentMutationBusyRef: agentRef, agentMutationVerb: verb, agentMutationAction: action, agentMutationAlias: alias
+    });
+    this.setAgentNote(agentRef, alias, 'pending', sending);
+    this.refreshAgentRows();
+    let outcome = { type: 'success', text: done };
+    try {
+      const marketplace = await this.requestMarketplace(body, {
+        onAccepted: () => { if (!this.unloaded) this.setAgentNote(agentRef, alias, 'pending', accepted); }
       });
       if (this.unloaded) return;
       this.mergeMarketplaceSnapshot(marketplace);
-      this.setStatus(`${agentRef} ${active ? 'disabled' : 'enabled'}.`);
     } catch (error) {
       if (this.unloaded) return;
-      this.setStatus(error?.message || 'Failed to update agent.', 'error');
+      outcome = { type: 'error', text: error?.message || failure };
+      await this.refreshAfterFailure();
     } finally {
-      this.state.agentMutationBusyRef = '';
-      this.state.agentMutationVerb = '';
+      Object.assign(this.state, {
+        agentMutationBusyRef: '', agentMutationVerb: '', agentMutationAction: '', agentMutationAlias: ''
+      });
       if (!this.unloaded) {
-        for (const agent of getVisibleMarketplaceCatalog(this.state.marketplace).agents) this.updateAgentRuntimeUi(agent);
-        this.syncInteractiveState();
+        const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+        if (agent) this.expandGroup(agentGroupKey(agent));
+        this.setAgentNote(agentRef, alias, outcome.type, outcome.text);
+        this.refreshAgentRows();
         this.scheduleAgentStatusRefresh();
       }
     }
-  };
+  }
+
+  async refreshAfterFailure() {
+    try {
+      const agents = await this.fetchMarketplaceHalf('agents');
+      if (!this.unloaded) this.mergeMarketplaceSnapshot(agents);
+    } catch (_) {
+      // The regular refresh reads the state again; the mutation's own error is what the row shows.
+    }
+  }
+
+  refreshAgentRows() {
+    for (const agent of getVisibleMarketplaceCatalog(this.state.marketplace).agents) this.updateAgentRuntimeUi(agent);
+    this.placeAgentRows();
+    this.syncInteractiveState();
+  }
 
   normalizeAgentSettingsMatchKey(value) {
     return String(value || '').trim().toLowerCase();
@@ -500,7 +784,8 @@ export class MarketplaceModal {
     }) || null;
   }
 
-  async openAgentSettings(key) {
+  // Configure opens inside Marketplace: the settings replace the list until Back returns to it.
+  async openAgentSettings(key, opener = null) {
     if (!key || !this.canManageMarketplace()) return;
     if (!this.state.agentSettingsDataLoaded) {
       await this.loadAgentSettingsData();
@@ -515,87 +800,88 @@ export class MarketplaceModal {
     this.syncInteractiveState();
 
     try {
-      if (item.settingsUrl) {
-        if (!this.openAgentSettingsUrlPopup(item)) {
-          throw new Error(`Invalid settings URL for ${key}.`);
-        }
-        this.setStatus(`${item.label || item.component} settings opened.`);
-        return;
-      }
-
-      await ensureSettingsComponentRegistered({
-        ...item.sourcePlugin,
-        settingsComponent: item.settingsComponent
-      });
-      const modal = await assistOS.UI.createReactiveModal(item.settingsComponent, {
-        agentSettings: {
-          key: item.key,
-          label: item.label,
-          ownerAgent: item.ownerAgent,
-          scope: item.scope,
-          settingsComponent: item.settingsComponent,
-          settingsUrl: item.settingsUrl,
-          assetRootPath: item.assetRootPath
-        }
-      });
-      modal?.classList?.add?.('marketplace-agent-settings-dialog');
-      this.setStatus(`${item.label} settings opened.`);
+      const content = item.settingsUrl
+        ? this.createSettingsFrame(item)
+        : await this.createSettingsComponent(item);
+      if (this.unloaded) return;
+      this.settingsOpener = opener;
+      this.showDetails(`${item.label || item.key} settings`, content);
+      this.setStatus('');
     } catch (error) {
       this.setStatus(error?.message || `Failed to open settings for ${key}.`, 'error');
     } finally {
       this.state.agentSettingsBusyKey = '';
-      this.syncInteractiveState();
+      if (!this.unloaded) this.syncInteractiveState();
     }
   }
 
-  openAgentSettingsUrlPopup(item) {
+  createSettingsFrame(item) {
     const settingsUrl = resolvePluginSettingsUrl(item);
-    if (!settingsUrl) return false;
-
-    const dialog = document.createElement('dialog');
-    dialog.className = 'modal marketplace-agent-settings-dialog';
-
-    const header = document.createElement('div');
-    header.className = 'modal-header';
-
-    const title = document.createElement('div');
-    title.className = 'modal-title';
-    title.textContent = item.label || item.key || 'Agent settings';
-
-    const closeButton = document.createElement('button');
-    closeButton.type = 'button';
-    closeButton.className = 'marketplace-agent-settings-close';
-    closeButton.setAttribute('aria-label', 'Close settings');
-    closeButton.textContent = 'Close';
-
-    const body = document.createElement('div');
-    body.className = 'marketplace-agent-settings-dialog-body';
-
+    if (!settingsUrl) throw new Error(`Invalid settings URL for ${item.key}.`);
     const frame = document.createElement('iframe');
-    frame.className = 'marketplace-agent-settings-frame';
-    frame.title = title.textContent;
+    frame.className = 'marketplace-details-frame';
+    frame.title = `${item.label || item.key} settings`;
     frame.src = settingsUrl;
-
-    body.append(frame);
-    header.append(title, closeButton);
-    dialog.append(header, body);
-    document.body.append(dialog);
-
-    closeButton.addEventListener('click', () => dialog.close());
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
-    dialog.showModal();
-    return true;
+    return frame;
   }
 
-  toggleAgentRepo = (repoName) => {
-    const name = String(repoName || '').trim();
-    if (!name) return;
-    const expandedAgentRepos = { ...(this.state.expandedAgentRepos || {}) };
-    expandedAgentRepos[name] = !Boolean(expandedAgentRepos[name]);
-    this.state.expandedAgentRepos = expandedAgentRepos;
-    this.renderAgents();
-    this.syncInteractiveState();
+  // Agent settings components are written for a dialog and close the nearest one. They get a
+  // dialog element that is part of this page, so closing it returns to the list.
+  async createSettingsComponent(item) {
+    await ensureSettingsComponentRegistered({
+      ...item.sourcePlugin,
+      settingsComponent: item.settingsComponent
+    });
+    const props = {
+      agentSettings: {
+        key: item.key,
+        label: item.label,
+        ownerAgent: item.ownerAgent,
+        scope: item.scope,
+        settingsComponent: item.settingsComponent,
+        settingsUrl: item.settingsUrl,
+        assetRootPath: item.assetRootPath
+      }
+    };
+    const host = document.createElement('dialog');
+    host.className = 'marketplace-details-component';
+    host.setAttribute('open', '');
+    host.addEventListener('close', this.closeAgentSettings, { once: true });
+    const proxy = assistOS.UI.createElement(item.settingsComponent, host, props, { 'data-presenter': item.settingsComponent }, true);
+    Object.assign(host, { component: item.settingsComponent, cssClass: item.settingsComponent, componentProps: props, _componentProxy: proxy });
+    return host;
+  }
+
+  showDetails(title, content) {
+    if (!this.detailsViewEl || !this.listViewEl) return;
+    this.detailsTitleEl.textContent = title;
+    this.detailsBodyEl.replaceChildren(content);
+    this.listViewEl.hidden = true;
+    this.detailsViewEl.hidden = false;
+    this.detailsTitleEl.focus();
+  }
+
+  closeAgentSettings = () => {
+    if (!this.detailsViewEl || this.detailsViewEl.hidden) return;
+    this.detailsViewEl.hidden = true;
+    this.listViewEl.hidden = false;
+    this.detailsBodyEl.replaceChildren();
+    const opener = this.settingsOpener;
+    this.settingsOpener = null;
+    if (opener?.isConnected) opener.focus();
   };
+
+  toggleAgentGroup(key) {
+    if (!AGENT_GROUPS.some(group => group.key === key)) return;
+    this.state.collapsedGroups = { ...(this.state.collapsedGroups || {}), [key]: this.state.collapsedGroups?.[key] !== true };
+    this.renderGroupState(key);
+  }
+
+  expandGroup(key) {
+    if (this.state.collapsedGroups?.[key] !== true) return;
+    this.state.collapsedGroups = { ...this.state.collapsedGroups, [key]: false };
+    this.renderGroupState(key);
+  }
 
   handleRepositoryClick = async (event) => {
     const button = event.target?.closest?.('[data-repo-name]');
@@ -643,6 +929,15 @@ export class MarketplaceModal {
     }
   }
 
+  renderNotice() {
+    if (!this.noticeEl) return;
+    const production = this.state.marketplace?.permissions?.production === true && this.canManageMarketplace();
+    this.noticeEl.hidden = !production;
+    this.noticeEl.textContent = production
+      ? 'Production: Restart, Reinstall and repository changes are off here. Agent code changes only through the deploy workflow.'
+      : '';
+  }
+
   syncInteractiveState() {
     const busy = this.state.busy === true;
     const mutationBusy = Boolean(this.state.agentMutationBusyRef);
@@ -653,8 +948,13 @@ export class MarketplaceModal {
       const unavailable = button.dataset.installed !== 'true' && !button.dataset.repoUrl;
       button.disabled = busy || mutationBusy || unavailable;
     });
+    // A native `disabled` would drop the focus of the button that was just pressed.
     this.agentsEl?.querySelectorAll?.('[data-agent-ref]')?.forEach((button) => {
-      button.disabled = busy || mutationBusy;
+      button.setAttribute('aria-disabled', busy || mutationBusy ? 'true' : 'false');
+    });
+    this.agentsEl?.querySelectorAll?.('[data-agent-action]')?.forEach((button) => {
+      const available = button.dataset.agentActionAvailable === 'true';
+      button.setAttribute('aria-disabled', available && !busy && !mutationBusy ? 'false' : 'true');
     });
     this.agentsEl?.querySelectorAll?.('[data-agent-settings-key]')?.forEach((button) => {
       const isOperational = button.dataset.agentOperational === 'true';
@@ -676,8 +976,9 @@ export class MarketplaceModal {
     this.renderTabs();
     const canManage = this.canManageMarketplace();
     this.renderStatus();
-    if (this.agentSearchInput && this.agentSearchInput.value !== this.state.agentSearchInput) {
-      this.agentSearchInput.value = this.state.agentSearchInput;
+    this.renderNotice();
+    for (const [input, value] of [[this.agentSearchInput, this.state.agentSearchInput], [this.repoSearchInput, this.state.repoSearchInput]]) {
+      if (input && input.value !== value) input.value = value;
     }
     this.element.querySelector('.marketplace-repo-tools')?.classList.toggle('hidden', !canManage || this.state.marketplace?.permissions?.production === true);
     this.renderRepoKindTabs();
@@ -693,11 +994,8 @@ export class MarketplaceModal {
 
   renderTabs() {
     const active = this.state.activeTab || 'agents';
-    this.tabButtons?.forEach(button => {
-      const isActive = button.dataset.tab === active;
-      button.classList.toggle('active', isActive);
-      button.setAttribute('aria-selected', isActive ? 'true' : 'false');
-    });
+    this.markTabs(this.tabButtons, button => button.dataset.tab === active);
+    this.searchInputs?.forEach(input => { input.hidden = input.dataset.searchFor !== active; });
     this.tabPanels?.forEach(panel => {
       const isActive = panel.dataset.panel === active;
       panel.classList.toggle('hidden', !isActive);
@@ -705,15 +1003,20 @@ export class MarketplaceModal {
     });
   }
 
+  markTabs(buttons, isSelected) {
+    buttons?.forEach(button => {
+      const selected = isSelected(button);
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-selected', selected ? 'true' : 'false');
+      button.tabIndex = selected ? 0 : -1;
+    });
+  }
+
   renderRepoKindTabs() {
     const active = ['agents', 'others'].includes(this.state.activeRepoKindTab)
       ? this.state.activeRepoKindTab
       : 'agents';
-    this.repoKindButtons?.forEach(button => {
-      const isActive = button.dataset.repoKindTab === active;
-      button.classList.toggle('active', isActive);
-      button.setAttribute('aria-selected', isActive ? 'true' : 'false');
-    });
+    this.markTabs(this.repoKindButtons, button => button.dataset.repoKindTab === active);
   }
 
   repoMatchesKindTab(repo, activeTab = this.state.activeRepoKindTab) {
@@ -727,50 +1030,88 @@ export class MarketplaceModal {
   renderRepositories() {
     if (!this.repositoriesEl) return;
     const {repositories} = getVisibleMarketplaceCatalog(this.state.marketplace);
+    const empty = (text) => {
+      const message = document.createElement('div');
+      message.className = 'marketplace-empty settings-empty-state';
+      message.textContent = text;
+      this.repositoriesEl.replaceChildren(message);
+    };
+    if (!this.state.marketplace) {
+      empty('Loading repositories…');
+      return;
+    }
     if (!repositories.length) {
-      this.repositoriesEl.innerHTML = '<div class="marketplace-empty">No repositories found.</div>';
+      empty('No repositories found.');
       return;
     }
     const activeRepoKindTab = ['agents', 'others'].includes(this.state.activeRepoKindTab)
       ? this.state.activeRepoKindTab
       : 'agents';
-    const filteredRepositories = repositories.filter(repo => this.repoMatchesKindTab(repo, activeRepoKindTab));
-    if (!filteredRepositories.length) {
-      const label = activeRepoKindTab === 'others' ? 'other' : 'agent';
-      this.repositoriesEl.innerHTML = `<div class="marketplace-empty">No ${label} repositories found.</div>`;
+    const ofKind = repositories.filter(repo => this.repoMatchesKindTab(repo, activeRepoKindTab));
+    if (!ofKind.length) {
+      empty(`No ${activeRepoKindTab === 'others' ? 'other' : 'agent'} repositories found.`);
+      return;
+    }
+    const query = String(this.state.repoSearchQuery || '').trim().toLowerCase();
+    const matching = ofKind.filter(repo => !query || [repo.name, repo.displayName, repo.url, repo.description]
+      .some(value => String(value || '').toLowerCase().includes(query)));
+    if (!matching.length) {
+      empty('No repositories match the search.');
       return;
     }
 
-    this.repositoriesEl.replaceChildren(...filteredRepositories.map(repo => {
-      const canManage = this.canManageMarketplace();
-      const row = document.createElement('article');
-      row.className = 'marketplace-row';
-      row.dataset.marketplaceRepoName = repo.name;
-      const info = document.createElement('div');
-      const title = document.createElement('div');
-      title.className = 'marketplace-title';
-      title.textContent = repo.displayName || repo.name;
-      const description = document.createElement('div');
-      description.className = 'marketplace-description';
-      description.textContent = repo.description || repo.url || '';
-      const note = document.createElement('div');
-      note.className = 'marketplace-meta';
-      this.updateRepositoryCount(note, repo);
-      info.append(title, description, note);
-      row.append(info);
-      if (canManage && this.state.marketplace?.permissions?.production !== true) {
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = `marketplace-repo-toggle${repo.installed ? ' active' : ''}`;
-        toggle.dataset.repoName = repo.name;
-        toggle.dataset.repoUrl = repo.url || '';
-        toggle.dataset.installed = repo.installed ? 'true' : 'false';
-        toggle.disabled = this.state.busy || Boolean(this.state.agentMutationBusyRef) || (!repo.installed && !repo.url);
-        toggle.textContent = repo.installed ? 'Uninstall' : 'Install';
-        row.append(toggle);
-      }
-      return row;
+    this.repositoriesEl.replaceChildren(...REPOSITORY_GROUPS.flatMap(group => {
+      const members = matching.filter(repo => (repo.installed === true) === (group.key === 'installed'));
+      if (!members.length) return [];
+      const section = document.createElement('section');
+      section.className = 'marketplace-group';
+      section.dataset.repoGroup = group.key;
+      const heading = document.createElement('h3');
+      heading.className = 'marketplace-group-heading';
+      const title = document.createElement('span');
+      title.textContent = group.title;
+      const count = document.createElement('span');
+      count.className = 'marketplace-group-count';
+      count.textContent = String(members.length);
+      heading.append(title, count);
+      const list = document.createElement('div');
+      list.className = 'marketplace-group-rows';
+      list.append(...members.map(repo => this.createRepositoryRow(repo)));
+      section.append(heading, list);
+      return [section];
     }));
+  }
+
+  createRepositoryRow(repo) {
+    const row = document.createElement('article');
+    row.className = 'marketplace-row marketplace-repository-row';
+    row.dataset.marketplaceRepoName = repo.name;
+    row.setAttribute('aria-label', repo.displayName || repo.name);
+    const info = document.createElement('div');
+    info.className = 'marketplace-identity';
+    const title = document.createElement('div');
+    title.className = 'marketplace-title';
+    title.textContent = repo.displayName || repo.name;
+    const description = document.createElement('div');
+    description.className = 'marketplace-description';
+    description.textContent = repo.description || repo.url || '';
+    const note = document.createElement('div');
+    note.className = 'marketplace-meta';
+    this.updateRepositoryCount(note, repo);
+    info.append(title, description, note);
+    row.append(info);
+    if (this.canManageMarketplace() && this.state.marketplace?.permissions?.production !== true) {
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = `gray-button marketplace-action marketplace-repo-toggle${repo.installed ? ' active' : ''}`;
+      toggle.dataset.repoName = repo.name;
+      toggle.dataset.repoUrl = repo.url || '';
+      toggle.dataset.installed = repo.installed ? 'true' : 'false';
+      toggle.disabled = this.state.busy || Boolean(this.state.agentMutationBusyRef) || (!repo.installed && !repo.url);
+      toggle.textContent = repo.installed ? 'Uninstall' : 'Install';
+      row.append(toggle);
+    }
+    return row;
   }
 
   getAgentDisplayName(agent) {
@@ -784,34 +1125,19 @@ export class MarketplaceModal {
   }
 
   getAgentLifecycleStatus(agent) {
-    if (agent?.active !== true) return 'disabled';
-    if (agent?.running === true) return 'running';
-
-    const status = String(agent?.status || '').trim().toLowerCase();
-    if (status === 'running') {
-      return agent?.running === false ? 'stopped' : 'running';
-    }
-    if (Object.hasOwn(MARKETPLACE_AGENT_STATUS_LABELS, status) && status !== 'disabled') {
-      return status;
-    }
-    return 'unknown';
+    return agentLifecycleStatus(agent);
   }
 
   getAgentStatusPresentation(agent) {
-    const status = this.getAgentLifecycleStatus(agent);
-    return {
-      status,
-      label: MARKETPLACE_AGENT_STATUS_LABELS[status],
-      detail: String(agent?.statusDetail || '').trim()
-    };
+    return agentStatusPresentation(agent);
   }
 
   isAgentOperational(agent) {
-    return this.getAgentLifecycleStatus(agent) === 'running' && agent?.running === true;
+    return agentLifecycleStatus(agent) === 'running' && agent?.running === true;
   }
 
   updateAgentStatusElement(element, agent) {
-    const presentation = this.getAgentStatusPresentation(agent);
+    const presentation = agentStatusPresentation(agent);
     element.className = `marketplace-agent-status ${presentation.status}`;
     element.textContent = presentation.label;
     element.setAttribute('aria-label', `${this.getAgentDisplayName(agent)} status: ${presentation.label}`);
@@ -871,222 +1197,235 @@ export class MarketplaceModal {
     }
   }
 
+  // Rebuilds the list for a changed catalog, permission or search. A row whose own structure is
+  // unchanged is kept, so its controls, chosen mode and focus survive.
   renderAgents() {
     if (!this.agentsEl) return;
     const {repositories, agents} = getVisibleMarketplaceCatalog(this.state.marketplace);
-    const canManage = this.canManageMarketplace();
-    const noRepoName = '__no_repo__';
-    const noRepoLabel = '(No repository)';
-
-    if (!repositories.length && !agents.length) {
-      this.agentsEl.innerHTML = '<div class="marketplace-empty">No agents found.</div>';
+    if (!this.state.marketplace || !agents.length) {
+      this.agentRows = new Map();
+      this.showAgentsMessage(this.state.marketplace ? 'No agents found.' : 'Loading agents…');
       return;
     }
-
-    const agentsByRepo = new Map();
-    for (const agent of agents) {
-      const repoName = marketplaceAgentRepositoryName(agent) || noRepoName;
-      const list = agentsByRepo.get(repoName);
-      if (list) {
-        list.push(agent);
-      } else {
-        agentsByRepo.set(repoName, [agent]);
-      }
-    }
-
-    const repoEntries = [];
-    const usedRepoNames = new Set();
-    for (const repo of repositories) {
-      const repoName = String(repo?.name || '').trim() || noRepoName;
-      usedRepoNames.add(repoName);
-      repoEntries.push({
-        repoName,
-        repoLabel: repoName === noRepoName ? noRepoLabel : (repo.displayName || repoName),
-        repo,
-        agents: agentsByRepo.get(repoName) || [],
-        hasMetadata: true
-      });
-    }
-
-    for (const [repoName, list] of agentsByRepo.entries()) {
-      if (usedRepoNames.has(repoName)) continue;
-      repoEntries.push({
-        repoName,
-        repoLabel: repoName === noRepoName ? noRepoLabel : repoName,
-        repo: { name: repoName === noRepoName ? '' : repoName },
-        agents: list,
-        hasMetadata: false
-      });
-    }
-
+    const repositoryByName = new Map(repositories.map(repo => [String(repo?.name || ''), repo]));
     const query = String(this.state.agentSearchQuery || '').trim().toLowerCase();
-    const hasQuery = Boolean(query);
-    const queryIncludes = (value) => String(value || '').toLowerCase().includes(query);
-
-    const filteredEntries = repoEntries.filter(entry => {
-      const repo = entry.repo || {};
-      const repoMatches = !hasQuery
-        ? true
-        : [
-            entry.repoLabel,
-            repo.url,
-            repo.description,
-            repo.kind
-          ].some(value => queryIncludes(value));
-
-      const matchingAgents = hasQuery
-        ? entry.agents.filter(agent => {
-            const searchValues = [
-              agent.ref,
-              agent.repo,
-              agent.name,
-              `${agent.repo || ''}/${agent.name || ''}`
-            ];
-            return searchValues.some(value => queryIncludes(value));
-          })
-        : [];
-
-      entry.matchingAgents = matchingAgents;
-      return !hasQuery || repoMatches || matchingAgents.length > 0;
-    });
-
-    if (!filteredEntries.length) {
-      this.agentsEl.innerHTML = '<div class="marketplace-empty">No agents or repositories match the search.</div>';
+    const previous = this.agentRows;
+    this.agentRows = new Map();
+    for (const agent of agents) {
+      const repository = repositoryByName.get(marketplaceAgentRepositoryName(agent));
+      if (!agentMatchesQuery(agent, repository, query)) continue;
+      const agentRef = this.agentRefOf(agent);
+      const signature = this.agentRowSignature(agent, repository);
+      let row = previous?.get(agentRef);
+      if (row?.dataset.rowSignature !== signature) {
+        row = this.createAgentRow(agent, repository);
+        row.dataset.rowSignature = signature;
+      }
+      this.agentRows.set(agentRef, row);
+    }
+    if (!this.agentRows.size) {
+      this.showAgentsMessage('No agents or repositories match the search.');
       return;
     }
+    this.placeAgentRows();
+    for (const agent of agents) this.updateAgentRuntimeUi(agent);
+  }
 
-    const createAgentRow = (agent) => {
-      const row = document.createElement('article');
-      row.className = 'marketplace-row marketplace-agent-row';
-      row.dataset.marketplaceAgentRef = agent.ref;
+  agentRowSignature(agent, repository) {
+    return JSON.stringify([
+      this.canManageMarketplace(), agent.ref, agent.repo, agent.name, agent.about, agent.enableModes,
+      repository?.displayName || '', this.getAgentSettingsItem(agent)?.key || '',
+    ]);
+  }
 
-      const info = document.createElement('div');
-      const title = document.createElement('div');
-      title.className = 'marketplace-title';
-      const name = document.createElement('span');
-      name.textContent = this.getAgentDisplayName(agent);
-      const status = document.createElement('span');
-      this.updateAgentStatusElement(status, agent);
-      title.append(name, status);
+  showAgentsMessage(text) {
+    const message = document.createElement('div');
+    message.className = 'marketplace-empty settings-empty-state';
+    message.textContent = text;
+    this.agentsEl.replaceChildren(message);
+  }
 
-      const about = document.createElement('div');
-      about.className = 'marketplace-description';
-      about.textContent = agent.about || 'No description';
-      info.append(title, about);
-
-      row.append(info);
-      const controls = document.createElement('div');
-      controls.className = 'marketplace-agent-controls';
-      const isPendingAgent = this.state.agentMutationBusyRef === agent.ref;
-
-      const modes = Array.isArray(agent.enableModes) && agent.enableModes.length
-        ? agent.enableModes
-        : ['isolated', 'global', 'devel'];
-      const currentMode = modes.includes(agent.enableMode) ? agent.enableMode : modes[0];
-      const modeSelect = document.createElement('select');
-      modeSelect.className = 'marketplace-enable-mode';
-      modeSelect.dataset.enableModeFor = agent.ref;
-      modeSelect.name = 'enableMode';
-      modeSelect.setAttribute('aria-label', `Runtime mode for ${this.getAgentDisplayName(agent)}`);
-      modeSelect.disabled = this.state.busy || isPendingAgent || !canManage || agent.active;
-      for (const mode of modes) {
-        const option = document.createElement('option');
-        option.value = mode;
-        option.textContent = mode;
-        option.selected = mode === currentMode;
-        modeSelect.append(option);
+  // Puts every listed row into the group of its current state. Rows already in place are not touched.
+  placeAgentRows() {
+    if (!this.agentsEl || !this.agentRows?.size) return;
+    const {agents} = getVisibleMarketplaceCatalog(this.state.marketplace);
+    const members = new Map(AGENT_GROUPS.map(group => [group.key, []]));
+    for (const agent of agents) {
+      const row = this.agentRows.get(this.agentRefOf(agent));
+      if (row) members.get(agentGroupKey(agent)).push(row);
+    }
+    const sections = [];
+    for (const group of AGENT_GROUPS) {
+      const section = this.agentGroupEls?.get(group.key) || this.createAgentGroup(group);
+      const rows = members.get(group.key);
+      const list = section.querySelector('.marketplace-group-rows');
+      if (rows.length !== list.children.length || rows.some((row, index) => list.children[index] !== row)) {
+        this.replaceKeepingFocus(list, rows);
       }
-      controls.append(modeSelect);
+      section.querySelector('.marketplace-group-count').textContent = String(rows.length);
+      section.hidden = rows.length === 0;
+      this.renderGroupState(group.key);
+      sections.push(section);
+    }
+    if (sections.some((section, index) => this.agentsEl.children[index] !== section) || this.agentsEl.children.length !== sections.length) {
+      this.replaceKeepingFocus(this.agentsEl, sections);
+    }
+  }
 
-      if (canManage) {
-        const settingsItem = this.getAgentSettingsItem(agent);
-        if (settingsItem) {
-          const settingsButton = document.createElement('button');
-          settingsButton.type = 'button';
-          settingsButton.className = 'marketplace-agent-settings';
-          settingsButton.dataset.agentSettingsKey = settingsItem.key;
-          this.updateAgentSettingsButton(settingsButton, agent);
-          settingsButton.textContent = 'Configure';
-          controls.append(settingsButton);
-        }
+  // Moving an element drops its focus; give it back to the same control.
+  replaceKeepingFocus(container, children) {
+    const focused = document.activeElement;
+    const inside = Boolean(focused && children.some(child => child.contains?.(focused)));
+    container.replaceChildren(...children);
+    if (inside && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  }
 
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = `marketplace-agent-toggle${agent.active ? ' active' : ''}`;
-        toggle.dataset.agentRef = agent.ref;
-        toggle.dataset.active = agent.active ? 'true' : 'false';
-        toggle.dataset.enableMode = currentMode;
-        toggle.disabled = this.state.busy || Boolean(this.state.agentMutationBusyRef);
-        toggle.textContent = isPendingAgent
-          ? `${this.state.agentMutationVerb || (agent.active ? 'Disabling' : 'Enabling')}...`
-          : (agent.active ? 'Disable' : 'Enable');
-        controls.append(toggle);
-      } else {
-        // The mode selector has already been appended to controls.
+  createAgentGroup(group) {
+    const section = document.createElement('section');
+    section.className = 'marketplace-group';
+    section.dataset.agentGroup = group.key;
+    const heading = document.createElement('h3');
+    heading.className = 'marketplace-group-heading';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'marketplace-group-toggle';
+    toggle.dataset.agentGroupToggle = group.key;
+    toggle.setAttribute('aria-controls', `marketplaceGroup-${group.key}`);
+    const arrow = document.createElement('span');
+    arrow.className = 'marketplace-group-arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = '›';
+    const title = document.createElement('span');
+    title.textContent = group.title;
+    const count = document.createElement('span');
+    count.className = 'marketplace-group-count';
+    toggle.append(arrow, title, count);
+    heading.append(toggle);
+    if (group.hint) {
+      const hint = document.createElement('span');
+      hint.className = 'marketplace-group-hint';
+      hint.textContent = group.hint;
+      heading.append(hint);
+    }
+    const list = document.createElement('div');
+    list.className = 'marketplace-group-rows';
+    list.id = `marketplaceGroup-${group.key}`;
+    section.append(heading, list);
+    this.agentGroupEls?.set(group.key, section);
+    return section;
+  }
+
+  renderGroupState(key) {
+    const section = this.agentGroupEls?.get(key);
+    if (!section) return;
+    // A search shows every match, whatever was collapsed before.
+    const expanded = Boolean(this.state.agentSearchQuery) || this.state.collapsedGroups?.[key] !== true;
+    section.querySelector('[data-agent-group-toggle]').setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    section.querySelector('.marketplace-group-rows').hidden = !expanded;
+  }
+
+  createAgentRow(agent, repository) {
+    const canManage = this.canManageMarketplace();
+    const agentRef = this.agentRefOf(agent);
+    const displayName = this.getAgentDisplayName(agent);
+    const row = document.createElement('article');
+    row.className = 'marketplace-row marketplace-agent-row';
+    row.dataset.marketplaceAgentRef = agent.ref;
+    row.setAttribute('aria-label', displayName);
+
+    const identity = document.createElement('div');
+    identity.className = 'marketplace-identity';
+    const title = document.createElement('div');
+    title.className = 'marketplace-title';
+    const name = document.createElement('span');
+    name.className = 'marketplace-agent-name';
+    name.textContent = displayName;
+    const alias = document.createElement('span');
+    alias.className = 'marketplace-agent-alias';
+    alias.hidden = true;
+    title.append(name, alias);
+    const repositoryName = repository?.displayName || marketplaceAgentRepositoryName(agent) || '(No repository)';
+    const description = document.createElement('div');
+    description.className = 'marketplace-description';
+    const repoLabel = document.createElement('span');
+    repoLabel.className = 'marketplace-agent-repo';
+    repoLabel.textContent = repositoryName;
+    description.append(repoLabel);
+    if (agent.about) {
+      const about = document.createElement('span');
+      about.className = 'marketplace-agent-about';
+      about.textContent = agent.about;
+      about.title = agent.about;
+      description.append(about);
+    }
+    identity.append(title, description);
+
+    const status = document.createElement('span');
+    this.updateAgentStatusElement(status, agent);
+
+    const controls = document.createElement('div');
+    controls.className = 'marketplace-agent-controls';
+
+    const modes = Array.isArray(agent.enableModes) && agent.enableModes.length
+      ? agent.enableModes
+      : ['isolated', 'global', 'devel'];
+    const currentMode = modes.includes(agent.enableMode) ? agent.enableMode : modes[0];
+    const modeSelect = document.createElement('select');
+    modeSelect.className = 'form-input marketplace-enable-mode';
+    modeSelect.dataset.enableModeFor = agent.ref;
+    modeSelect.name = 'enableMode';
+    modeSelect.setAttribute('aria-label', `Runtime mode for ${displayName}`);
+    modeSelect.disabled = this.state.busy || this.state.agentMutationBusyRef === agent.ref || !canManage || agent.active;
+    for (const mode of modes) {
+      const option = document.createElement('option');
+      option.value = mode;
+      option.textContent = mode;
+      option.selected = mode === currentMode;
+      modeSelect.append(option);
+    }
+    controls.append(modeSelect);
+
+    const actions = document.createElement('div');
+    actions.className = 'marketplace-agent-actions';
+    this.createActionButtons(actions, agent);
+    if (canManage) {
+      const settingsItem = this.getAgentSettingsItem(agent);
+      const settingsSlot = document.createElement('div');
+      settingsSlot.className = 'marketplace-agent-settings-slot';
+      if (settingsItem) {
+        const settingsButton = document.createElement('button');
+        settingsButton.type = 'button';
+        settingsButton.className = 'gray-button marketplace-action marketplace-agent-settings';
+        settingsButton.dataset.agentSettingsKey = settingsItem.key;
+        this.updateAgentSettingsButton(settingsButton, agent);
+        settingsButton.textContent = 'Configure';
+        settingsSlot.append(settingsButton);
       }
-
-      row.append(controls);
-      return row;
-    };
-
-    this.agentsEl.replaceChildren(...filteredEntries.map(entry => {
-      const repoMatches = !hasQuery
-        ? false
-        : [
-            entry.repoLabel,
-            entry.repo.url,
-            entry.repo.description,
-            entry.repo.kind
-          ].some(value => queryIncludes(value));
-      const hasAgentMatches = hasQuery ? entry.matchingAgents.length > 0 : false;
-      const isExpandedBySearch = hasQuery && (repoMatches || hasAgentMatches);
-      const isExpanded = Boolean(isExpandedBySearch || this.state.expandedAgentRepos?.[entry.repoName]);
-      const visibleAgents = hasQuery ? entry.matchingAgents : entry.agents;
-      const hasAgents = (entry.agents || []).length > 0;
-
-      const wrapper = document.createElement('article');
-      wrapper.className = 'marketplace-repo-tree-node';
-
-      const header = document.createElement('div');
-      header.className = 'marketplace-row marketplace-repo-row';
 
       const toggle = document.createElement('button');
       toggle.type = 'button';
-      toggle.className = `marketplace-tree-toggle${isExpanded ? ' expanded' : ''}`;
-      toggle.dataset.repoTreeToggle = '1';
-      toggle.dataset.repoName = entry.repoName;
-      toggle.disabled = !hasAgents;
-      toggle.setAttribute('aria-expanded', String(Boolean(isExpanded)));
-      toggle.setAttribute('aria-label', `${isExpanded ? 'Collapse' : 'Expand'} agents for ${entry.repoLabel}`);
-      const arrow = document.createElement('span');
-      arrow.className = 'marketplace-tree-arrow';
-      arrow.textContent = '›';
-      toggle.append(arrow);
+      toggle.className = `gray-button marketplace-action marketplace-agent-toggle${agent.active ? ' active' : ''}`;
+      toggle.dataset.agentRef = agent.ref;
+      toggle.dataset.active = agent.active ? 'true' : 'false';
+      toggle.dataset.enableMode = currentMode;
+      toggle.textContent = agent.active ? 'Disable' : 'Enable';
+      controls.append(settingsSlot, actions, toggle);
+    } else {
+      controls.append(actions);
+    }
 
-      const info = document.createElement('div');
-      info.className = 'marketplace-repo-info';
-      const title = document.createElement('div');
-      title.className = 'marketplace-title marketplace-repo-title';
-      title.textContent = entry.repoLabel;
-      info.append(title);
+    const reason = document.createElement('p');
+    reason.className = 'marketplace-agent-reason';
+    reason.hidden = true;
+    const note = document.createElement('p');
+    note.className = 'marketplace-agent-note';
+    note.setAttribute('role', 'status');
+    note.hidden = true;
+    const instances = document.createElement('div');
+    instances.className = 'marketplace-agent-instances';
+    instances.hidden = true;
 
-      header.append(toggle, info);
-
-      const children = document.createElement('div');
-      children.className = 'marketplace-agent-tree-children';
-      children.dataset.repoName = entry.repoName;
-      children.hidden = !isExpanded;
-
-      if (visibleAgents.length > 0) {
-        children.replaceChildren(...visibleAgents.map(createAgentRow));
-      } else {
-        children.innerHTML = `<div class="marketplace-empty marketplace-tree-empty">${
-          hasQuery ? 'No agents match the search in this repository.' : 'No agents in this repository.'
-        }</div>`;
-      }
-
-      wrapper.append(header, children);
-      return wrapper;
-    }));
+    row.append(identity, status, controls, reason, note, instances);
+    return row;
   }
 }

@@ -43,14 +43,12 @@ test.describe('Marketplace lifecycle controls', () => {
     const marketplace = page.locator('marketplace-modal');
     await expect(marketplace).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
 
-    const fixtureRepoToggle = marketplace.locator('[data-repo-tree-toggle][data-repo-name="UmamiAgent"]');
-    await expect(fixtureRepoToggle).toBeVisible();
-    if (await fixtureRepoToggle.getAttribute('aria-expanded') !== 'true') await fixtureRepoToggle.click();
-
     const row = marketplace.locator('[data-marketplace-agent-ref="UmamiAgent/umamiAgent"]');
     const status = row.locator('.marketplace-agent-status');
     const configure = row.getByRole('button', { name: 'Configure' });
     const mode = row.locator('[data-enable-mode-for="UmamiAgent/umamiAgent"]');
+    const group = key => marketplace.locator(`[data-agent-group="${key}"]`).locator('[data-marketplace-agent-ref="UmamiAgent/umamiAgent"]');
+    await expect(row).toBeVisible();
 
     await expect(status).toHaveText('Starting up');
     await expect(status).toHaveAttribute('title', 'Background startup is in progress.');
@@ -76,11 +74,13 @@ test.describe('Marketplace lifecycle controls', () => {
     lifecycle = {active: true, status: 'stopped', running: false};
     await expect.poll(() => marketplaceReads).toBeGreaterThan(runningReads);
     await expect(status).toHaveText('Stopped');
+    await expect(group('stopped')).toHaveCount(1);
     await expect(configure).toBeDisabled();
     await expect(configure).toHaveAttribute('aria-disabled', 'true');
     await expect(mode).toBeDisabled();
     lifecycle = {active: false, status: 'inactive', running: false};
     await expect(status).toHaveText('Disabled');
+    await expect(group('available')).toHaveCount(1);
     await expect(status).toHaveAttribute('aria-label', 'umamiAgent status: Disabled');
     await expect(configure).toBeDisabled();
     await expect(mode).toBeEnabled();
@@ -92,7 +92,7 @@ test.describe('Marketplace lifecycle controls', () => {
     await expect.poll(() => marketplaceReads).toBeGreaterThan(disabledReads);
     await expect(mode).toHaveValue('global');
     await expect(mode).toBeFocused();
-    await expect(fixtureRepoToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(marketplace.locator('[data-agent-group-toggle="available"]')).toHaveAttribute('aria-expanded', 'true');
     expect(privateStatusRequests).toEqual([]);
   });
 });

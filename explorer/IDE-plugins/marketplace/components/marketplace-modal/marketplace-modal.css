@@ -5,7 +5,12 @@ marketplace-modal {
   height: 100vh;
   min-height: 0;
   box-sizing: border-box;
-  background: var(--surface, var(--file-exp-panel));
+  background: var(--surface);
+}
+
+marketplace-modal [hidden],
+marketplace-modal .hidden {
+  display: none !important;
 }
 
 marketplace-modal .modal-header {
@@ -20,7 +25,7 @@ marketplace-modal .marketplace-modal-body {
   min-width: 0;
   min-height: 0;
   max-width: none;
-  padding: 18px 20px 20px;
+  padding: var(--space-lg) var(--space-xl) var(--space-xl);
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -31,458 +36,568 @@ dialog marketplace-modal {
 }
 
 dialog marketplace-modal .marketplace-modal-body {
-    flex: 0 0 auto;
-  width:calc(100vw - 24px);
-  height:calc(100vh - 24px);
+  flex: 1 1 auto;
 }
 
+/* The page reacts to its own width: the panel is resizable and narrower than the window. */
 marketplace-modal .marketplace-modal {
   display: flex;
   flex-direction: column;
-  gap: 12px;
   height: 100%;
   min-height: 0;
   color: var(--text);
+  font-family: var(--default-font), sans-serif;
+  font-size: var(--font-base);
+  line-height: var(--line-normal);
+  container-type: inline-size;
+  container-name: marketplace;
 }
 
+marketplace-modal h2,
 marketplace-modal h3,
 marketplace-modal p {
   margin: 0;
 }
 
-marketplace-modal .marketplace-description {
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.4;
+marketplace-modal .marketplace-view {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-height: 0;
 }
 
-marketplace-modal .marketplace-tab-panel.hidden {
+/* Head: tabs on the left, the search of the open tab on the right. */
+marketplace-modal .marketplace-head {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-lg);
+  padding-bottom: var(--space-md);
+  border-bottom: 1px solid var(--border);
+}
+
+marketplace-modal .marketplace-tabs.settings-tabs {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+marketplace-modal .marketplace-search {
+  flex: 0 1 320px;
+  width: 320px;
+  min-width: 0;
+}
+
+marketplace-modal :is(button, input, select, .marketplace-details-title):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+marketplace-modal .marketplace-details-title:focus {
+  outline: none;
+}
+
+marketplace-modal .marketplace-notice {
+  padding: var(--space-sm) var(--space-md);
+  border-left: 3px solid var(--warning);
+  background: var(--surface-soft);
+  font-size: var(--font-sm);
+}
+
+marketplace-modal .marketplace-status:empty {
   display: none;
 }
 
-marketplace-modal .hidden {
-  display: none !important;
-}
-
-marketplace-modal .marketplace-repo-tools {
-  display: grid;
-  grid-template-columns: minmax(140px, 0.8fr) minmax(260px, 1.5fr) minmax(120px, 0.6fr) auto;
-  gap: 10px;
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-marketplace-modal .marketplace-repo-kind-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-marketplace-modal .marketplace-repo-kind-tab {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-soft);
-  border-radius: 6px;
-  min-height: 30px;
-  padding: 0 12px;
-  cursor: pointer;
-  font-weight: 650;
-}
-
-marketplace-modal .marketplace-repo-kind-tab.active {
-  border-color: var(--accent, var(--border-strong));
-  background: var(--bg);
-  color: var(--text);
-}
-
-marketplace-modal input {
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0 10px;
-  background: var(--surface);
-  color: inherit;
-}
-
-marketplace-modal button {
-  font: inherit;
-}
-
-marketplace-modal #marketplaceAddRepo,
-marketplace-modal .marketplace-repo-toggle,
-marketplace-modal .marketplace-agent-toggle,
-marketplace-modal .marketplace-agent-settings{
-  border: 1px solid var(--border-strong, var(--border));
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 6px;
-  padding: 0 14px;
-  min-height: 34px;
-  cursor: pointer;
-  font-weight: 650;
-}
-
-marketplace-modal .marketplace-agent-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
-marketplace-modal .marketplace-enable-mode {
-  min-width: 108px;
-  min-height: 34px;
-  border: 1px solid var(--border-strong, var(--border));
-  border-radius: 6px;
-  padding: 0 28px 0 10px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-}
-
-marketplace-modal .marketplace-repo-toggle.active,
-marketplace-modal .marketplace-agent-toggle.active {
-  color: var(--red);
-  border-color: color-mix(in srgb, var(--red) 55%, var(--border));
-  background: color-mix(in srgb, var(--red) 8%, var(--surface));
-}
-
-marketplace-modal #marketplaceAddRepo:hover,
-marketplace-modal .marketplace-repo-toggle:hover,
-marketplace-modal .marketplace-agent-toggle:hover,
-marketplace-modal .marketplace-agent-settings:hover{
-  border-color: var(--accent, var(--border-strong));
-  background: var(--bg);
-}
-
-marketplace-modal button:disabled,
-marketplace-modal select:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 marketplace-modal .marketplace-status {
-  min-height: 18px;
   color: var(--text-soft);
-  font-size: 13px;
-  border-radius: 6px;
-  line-height: 1.4;
+  font-size: var(--font-sm);
 }
 
 marketplace-modal .marketplace-status.error {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #991b1b;
-  padding: 8px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  color: var(--danger);
 }
 
 marketplace-modal .marketplace-status-dismiss {
+  flex: 0 0 auto;
   border: 1px solid currentColor;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   cursor: pointer;
-  flex: 0 0 auto;
-  padding: 3px 8px;
+  font: inherit;
+  padding: 2px 8px;
 }
 
 marketplace-modal .marketplace-content {
-  flex: 1;
-  min-height: 0;
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 marketplace-modal .marketplace-panel {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  min-height: 0;
-  height: 100%;
-  width: 100%;
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  background: var(--surface, var(--file-exp-panel));
-}
-
-marketplace-modal .marketplace-panel-header {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-marketplace-modal .marketplace-panel-header h3 {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-marketplace-modal .marketplace-agent-search {
-  width: min(280px, 50%);
-  flex: 0 1 auto;
+  gap: var(--space-md);
+  min-width: 0;
+  min-height: 0;
 }
 
 marketplace-modal .marketplace-list {
-  overflow: auto;
-  padding: 8px;
-  flex: 1;
-}
-
-marketplace-modal .marketplace-empty,
-marketplace-modal .marketplace-row {
-  padding: 10px;
-}
-
-marketplace-modal .marketplace-row {
   display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 4px var(--space-lg) 2px;
+}
+
+/* Groups: a heading line, then one bordered list whose rows are divided by thin lines. */
+marketplace-modal .marketplace-group {
+  flex: 0 0 auto;
+}
+
+marketplace-modal .marketplace-group-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+  margin-bottom: var(--space-sm);
+  font-size: var(--font-base);
+  font-weight: var(--font-semibold);
+}
+
+marketplace-modal .marketplace-group-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+marketplace-modal .marketplace-group-toggle:hover {
+  background: var(--bg-active);
+}
+
+marketplace-modal .marketplace-group-arrow {
+  display: inline-block;
+  width: 1em;
+  color: var(--text-soft);
+  text-align: center;
+  transition: transform 120ms ease;
+}
+
+marketplace-modal .marketplace-group-toggle[aria-expanded="true"] .marketplace-group-arrow {
+  transform: rotate(90deg);
+}
+
+marketplace-modal .marketplace-group-count {
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+  font-weight: var(--font-regular);
+}
+
+marketplace-modal .marketplace-group-hint {
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+  font-weight: var(--font-regular);
+}
+
+marketplace-modal .marketplace-group-rows {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+/* Agent rows: identity, state, controls. Every row has the same control columns. */
+marketplace-modal .marketplace-row {
+  display: grid;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  border-radius: 6px;
+  gap: var(--space-xs) var(--space-lg);
+  padding: 10px var(--space-lg);
 }
 
 marketplace-modal .marketplace-row + .marketplace-row {
   border-top: 1px solid var(--border);
 }
 
-marketplace-modal .marketplace-repo-tree-node {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+marketplace-modal .marketplace-row:hover {
+  background: var(--surface-soft);
 }
 
-marketplace-modal .marketplace-repo-row {
-  align-items: flex-start;
+marketplace-modal .marketplace-agent-row {
+  grid-template-columns: minmax(0, 1fr) 92px auto;
 }
 
-marketplace-modal .marketplace-tree-toggle {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-soft);
-  border-radius: 4px;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
+marketplace-modal .marketplace-repository-row {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
-marketplace-modal .marketplace-tree-toggle:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-marketplace-modal .marketplace-tree-arrow {
-  display: inline-block;
-  transform: rotate(0deg);
-  transition: transform 0.15s ease;
-  line-height: 1;
-  font-size: 24px;
-  font-weight: 500;
-}
-
-marketplace-modal .marketplace-tree-toggle.expanded .marketplace-tree-arrow {
-  transform: rotate(90deg);
-}
-
-marketplace-modal .marketplace-repo-info {
-  flex: 1;
+marketplace-modal .marketplace-identity {
   min-width: 0;
-}
-
-marketplace-modal .marketplace-repo-title {
-  margin-right: 10px;
-}
-
-marketplace-modal .marketplace-agent-tree-children {
-  margin-left: 28px;
-  padding-left: 10px;
-  border-left: 1px dashed var(--border);
 }
 
 marketplace-modal .marketplace-title {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 650;
+  align-items: baseline;
+  gap: var(--space-sm);
+  min-width: 0;
+  font-weight: var(--font-semibold);
+  overflow-wrap: anywhere;
 }
 
-marketplace-modal .marketplace-agent-status {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 7px;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.2;
+marketplace-modal .marketplace-agent-alias {
   color: var(--text-soft);
-  background: var(--bg);
+  font-size: var(--font-sm);
+  font-weight: var(--font-regular);
 }
 
-marketplace-modal .marketplace-agent-status.running {
-  border-color: var(--success);
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 10%, var(--surface));
-}
-
-marketplace-modal .marketplace-agent-status.failed {
-  border-color: var(--danger);
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
-}
-
-marketplace-modal .marketplace-agent-status.starting,
-marketplace-modal .marketplace-agent-status.paused,
-marketplace-modal .marketplace-agent-status.unknown {
-  border-color: var(--warning);
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
-}
-
-marketplace-modal .marketplace-agent-status.stopped,
-marketplace-modal .marketplace-agent-status.disabled {
-  border-color: var(--border-strong, var(--border));
+marketplace-modal .marketplace-description,
+marketplace-modal .marketplace-meta {
   color: var(--text-soft);
-  background: var(--bg);
+  font-size: var(--font-sm);
 }
 
-marketplace-modal .marketplace-meta,
-marketplace-modal .marketplace-description {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--text-soft);
-}
-
-marketplace-modal .marketplace-badges {
+marketplace-modal .marketplace-agent-row .marketplace-description {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 6px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
-marketplace-modal .marketplace-badge {
-  border: 1px solid var(--border);
+marketplace-modal .marketplace-agent-repo {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+marketplace-modal .marketplace-agent-about {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+marketplace-modal .marketplace-agent-about::before {
+  content: '\00b7';
+  margin: 0 6px;
+}
+
+marketplace-modal .marketplace-repository-row .marketplace-description {
+  overflow-wrap: anywhere;
+}
+
+marketplace-modal :is(.marketplace-agent-status, .marketplace-agent-state) {
+  justify-self: start;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: 999px;
-  padding: 2px 7px;
-  font-size: 11px;
+  background: color-mix(in srgb, var(--text-soft) 12%, var(--surface));
+  color: var(--text-soft);
+  font-size: var(--font-xs);
+  font-weight: var(--font-semibold);
+  line-height: var(--line-tight);
+  white-space: nowrap;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+marketplace-modal :is(.marketplace-agent-status, .marketplace-agent-state).running {
+  background: color-mix(in srgb, var(--success) 12%, var(--surface));
+  color: var(--success);
+}
+
+marketplace-modal :is(.marketplace-agent-status, .marketplace-agent-state).failed {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+}
+
+marketplace-modal :is(.marketplace-agent-status, .marketplace-agent-state):is(.starting, .paused, .unknown) {
+  background: color-mix(in srgb, var(--warning) 22%, var(--surface));
+  color: var(--text);
+}
+
+marketplace-modal .marketplace-agent-controls {
+  display: grid;
+  grid-template-columns: 104px 92px auto 84px;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+marketplace-modal .marketplace-agent-actions {
+  display: grid;
+  grid-template-columns: 100px 112px;
+  gap: var(--space-sm);
+}
+
+/* A row with several instances keeps its columns: the buttons are on the instance lines. */
+marketplace-modal .marketplace-agent-controls > .marketplace-agent-actions[hidden] {
+  display: grid !important;
+  visibility: hidden;
+}
+
+marketplace-modal .marketplace-agent-actions:empty {
+  display: none;
+}
+
+marketplace-modal .marketplace-action,
+marketplace-modal .marketplace-enable-mode {
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: var(--font-sm);
+}
+
+marketplace-modal .marketplace-action {
+  justify-content: center;
+  width: 100%;
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+}
+
+marketplace-modal .marketplace-enable-mode {
+  width: 100%;
+}
+
+marketplace-modal .marketplace-enable-mode:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+/* Unavailable actions keep their pointer so the reason in their title can be read. */
+marketplace-modal .marketplace-modal .marketplace-action[aria-disabled="true"] {
+  background: transparent;
+  pointer-events: auto;
+}
+
+marketplace-modal .marketplace-modal .marketplace-action[aria-busy="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  cursor: progress;
+}
+
+marketplace-modal .marketplace-modal :is(.marketplace-repo-toggle, .marketplace-agent-toggle).active:not(:disabled):not([aria-disabled="true"]) {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+marketplace-modal .marketplace-repository-row .marketplace-action {
+  min-width: 96px;
+}
+
+/* Feedback of one row: why an action is unavailable, and the progress and outcome of the last one. */
+marketplace-modal .marketplace-agent-reason,
+marketplace-modal .marketplace-agent-note {
+  grid-column: 1 / -1;
+  font-size: var(--font-sm);
+}
+
+marketplace-modal .marketplace-agent-reason {
   color: var(--text-soft);
 }
 
-marketplace-modal .marketplace-tree-empty {
-  margin-left: 0;
+marketplace-modal .marketplace-agent-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: 4px var(--space-md);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
-dialog.marketplace-agent-settings-dialog {
-  width: 100vw;
+marketplace-modal .marketplace-agent-note.pending {
+  border-left-color: var(--accent);
+}
+
+marketplace-modal .marketplace-agent-note.success {
+  border-left-color: var(--success);
+}
+
+marketplace-modal .marketplace-agent-note.error {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--danger);
+}
+
+marketplace-modal .marketplace-agent-instances {
+  grid-column: 1 / -1;
+}
+
+marketplace-modal .marketplace-agent-instance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 524px;
+  align-items: center;
+  gap: var(--space-xs) var(--space-lg);
+  padding: 4px 0 4px var(--space-lg);
+}
+
+/* The instance buttons stand under the Restart and Reinstall columns of the rows. */
+marketplace-modal .marketplace-agent-instance .marketplace-agent-actions {
+  justify-content: start;
+  margin-left: 212px;
+}
+
+marketplace-modal .marketplace-agent-instance-label {
+  font-size: var(--font-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Repositories */
+marketplace-modal .marketplace-repo-tools {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: minmax(220px, 1fr) minmax(120px, 200px) minmax(100px, 160px) auto;
+  align-items: end;
+  gap: var(--space-md);
+}
+
+marketplace-modal .marketplace-field {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+}
+
+marketplace-modal .marketplace-field .form-input,
+marketplace-modal .marketplace-search,
+marketplace-modal #marketplaceAddRepo {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: var(--font-base);
+}
+
+marketplace-modal .marketplace-repo-kind-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-sm);
+}
+
+marketplace-modal .marketplace-repo-kind-tab {
+  font-size: var(--font-sm);
+  padding: 5px 10px;
+}
+
+/* Settings of one agent, in place of the list. */
+marketplace-modal .marketplace-details-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-lg);
+  padding-bottom: var(--space-md);
+  border-bottom: 1px solid var(--border);
+}
+
+marketplace-modal .marketplace-details-title {
+  font-size: var(--font-lg);
+  font-weight: var(--font-semibold);
+}
+
+marketplace-modal .marketplace-details-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+marketplace-modal .marketplace-details-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--surface);
+}
+
+marketplace-modal .marketplace-details-component {
+  position: static;
+  width: 100%;
   max-width: none;
-  height: 100vh;
+  height: 100%;
   max-height: none;
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 0;
-  overflow: hidden;
-}
-
-dialog.marketplace-agent-settings-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.36);
-}
-
-dialog.marketplace-agent-settings-dialog > * {
-  min-height: 0;
-}
-
-dialog.marketplace-agent-settings-dialog .modal-header {
-  min-height: 48px;
-  padding: 0 16px;
-}
-
-.marketplace-agent-settings-close {
-  border: 1px solid var(--border-strong, var(--border));
   background: var(--surface);
-  color: var(--text);
-  border-radius: 6px;
-  min-height: 32px;
-  padding: 0 12px;
-  cursor: pointer;
-  font-weight: 650;
+  color: inherit;
 }
 
-.marketplace-agent-settings-dialog-body {
-  height: calc(100% - 48px);
-  min-height: 0;
+/* The details view already names the settings and has its own way back. */
+marketplace-modal .marketplace-details-component .modal-header {
+  display: none;
 }
 
-.marketplace-agent-settings-frame {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
-  background: var(--surface);
-}
-
-@media (max-width: 720px) {
-  marketplace-modal {
-    min-width: 0;
-  }
-
-  marketplace-modal .modal-header,
-  marketplace-modal .marketplace-modal-body {
-    width: 100%;
-    height: auto;
-    min-width: 0;
-    padding: 12px;
-  }
-
-  dialog marketplace-modal .marketplace-modal-body {
-    width: calc(100vw - 16px);
-    height: calc(100dvh - 96px);
-    min-width: 0;
-  }
-
-  marketplace-modal .marketplace-repo-tools {
-    grid-template-columns: 1fr;
-  }
-
-  marketplace-modal .marketplace-panel-header,
-  marketplace-modal .marketplace-row {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  marketplace-modal .marketplace-repo-row {
-    align-items: center;
-    flex-direction: row;
-  }
-
-  marketplace-modal .marketplace-repo-row .marketplace-repo-info {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  marketplace-modal .marketplace-agent-search,
-  marketplace-modal .marketplace-agent-controls,
-  marketplace-modal .marketplace-enable-mode,
-  marketplace-modal .marketplace-agent-toggle,
-  marketplace-modal .marketplace-agent-settings {
-    width: 100%;
+@container marketplace (max-width: 980px) {
+  marketplace-modal .marketplace-agent-row {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   marketplace-modal .marketplace-agent-controls {
-    display: grid;
-    grid-template-columns: 1fr;
+    grid-column: 1 / -1;
+    justify-content: start;
   }
 
-  marketplace-modal .marketplace-repo-kind-tabs {
-    overflow-x: auto;
+  marketplace-modal .marketplace-agent-row .marketplace-agent-status {
+    justify-self: end;
+  }
+
+  marketplace-modal .marketplace-agent-instance {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  marketplace-modal .marketplace-agent-instance .marketplace-agent-actions {
+    margin-left: 0;
+  }
+}
+
+@container marketplace (max-width: 620px) {
+  marketplace-modal .marketplace-search {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  marketplace-modal .marketplace-repo-tools,
+  marketplace-modal .marketplace-repository-row,
+  marketplace-modal .marketplace-agent-instance {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  marketplace-modal .marketplace-agent-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-content: stretch;
+  }
+
+  marketplace-modal .marketplace-agent-actions {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  marketplace-modal .marketplace-agent-controls > .marketplace-agent-actions[hidden],
+  marketplace-modal .marketplace-agent-settings-slot:empty {
+    display: none !important;
+  }
+
+  marketplace-modal .marketplace-agent-row .marketplace-description {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  marketplace-modal .marketplace-group-arrow {
+    transition: none;
   }
 }

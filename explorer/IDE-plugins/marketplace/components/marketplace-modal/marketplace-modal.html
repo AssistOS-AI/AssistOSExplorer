@@ -6,37 +6,49 @@
 </div>
 <div class="modal-body marketplace-modal-body">
   <div class="marketplace-modal">
-    <div class="marketplace-description">Manage available agents and repository sources.</div>
-
-    <nav class="marketplace-tabs settings-tabs" role="tablist" aria-label="Marketplace sections">
-      <button type="button" class="marketplace-tab settings-tab active" data-tab="agents" role="tab" aria-selected="true">Agents</button>
-      <button type="button" class="marketplace-tab settings-tab" data-tab="repos" role="tab" aria-selected="false">Repos</button>
-    </nav>
-
-    <div id="marketplaceStatus" class="marketplace-status" role="status"></div>
-
-    <main class="marketplace-content">
-      <section class="marketplace-panel marketplace-tab-panel" data-panel="agents" role="tabpanel">
-        <div class="marketplace-panel-header">
-          <h3>Agents</h3>
-          <input id="marketplaceAgentSearch" class="marketplace-agent-search" type="search" placeholder="Search agents or repos" autocomplete="off">
+    <section class="marketplace-view" data-view="list">
+      <div class="marketplace-head">
+        <div class="marketplace-tabs settings-tabs" role="tablist" aria-label="Marketplace sections">
+          <button type="button" class="marketplace-tab settings-tab active" id="marketplaceTabAgents" data-tab="agents" role="tab" aria-selected="true" aria-controls="marketplacePanelAgents">Agents</button>
+          <button type="button" class="marketplace-tab settings-tab" id="marketplaceTabRepos" data-tab="repos" role="tab" aria-selected="false" aria-controls="marketplacePanelRepos" tabindex="-1">Repositories</button>
         </div>
-        <div id="marketplaceAgents" class="marketplace-list marketplace-agent-list"></div>
-      </section>
+        <input id="marketplaceAgentSearch" class="form-input marketplace-search" data-search-for="agents" type="search" placeholder="Search agents or repositories" aria-label="Search agents" autocomplete="off">
+        <input id="marketplaceRepoSearch" class="form-input marketplace-search" data-search-for="repos" type="search" placeholder="Search repositories" aria-label="Search repositories" autocomplete="off" hidden>
+      </div>
 
-      <section class="marketplace-panel marketplace-tab-panel hidden" data-panel="repos" role="tabpanel" hidden>
-        <div class="marketplace-repo-tools">
-          <input id="marketplaceRepoUrl" type="url" placeholder="Git repository URL" autocomplete="off">
-          <input id="marketplaceRepoName" type="text" placeholder="Repository name (optional)" autocomplete="off">
-          <input id="marketplaceRepoBranch" type="text" placeholder="Branch (optional)" autocomplete="off">
-          <button id="marketplaceAddRepo" type="button">Install</button>
+      <p id="marketplaceNotice" class="marketplace-notice" hidden></p>
+      <div id="marketplaceStatus" class="marketplace-status" role="status"></div>
+
+      <div class="marketplace-content">
+        <div class="marketplace-panel marketplace-tab-panel" id="marketplacePanelAgents" data-panel="agents" role="tabpanel" aria-labelledby="marketplaceTabAgents">
+          <div id="marketplaceAgents" class="marketplace-list marketplace-agent-list"></div>
         </div>
-        <div class="marketplace-repo-kind-tabs" role="tablist" aria-label="Repository type">
-          <button type="button" class="marketplace-repo-kind-tab active" data-repo-kind-tab="agents" role="tab" aria-selected="true">Agent Repos</button>
-          <button type="button" class="marketplace-repo-kind-tab" data-repo-kind-tab="others" role="tab" aria-selected="false">Others</button>
+
+        <div class="marketplace-panel marketplace-tab-panel hidden" id="marketplacePanelRepos" data-panel="repos" role="tabpanel" aria-labelledby="marketplaceTabRepos" hidden>
+          <div class="marketplace-repo-tools">
+            <label class="marketplace-field marketplace-field-url"><span>Git repository URL</span>
+              <input id="marketplaceRepoUrl" class="form-input" type="url" placeholder="https://github.com/team/agents.git" autocomplete="off"></label>
+            <label class="marketplace-field"><span>Name (optional)</span>
+              <input id="marketplaceRepoName" class="form-input" type="text" autocomplete="off"></label>
+            <label class="marketplace-field"><span>Branch (optional)</span>
+              <input id="marketplaceRepoBranch" class="form-input" type="text" autocomplete="off"></label>
+            <button id="marketplaceAddRepo" class="general-button" type="button">Install</button>
+          </div>
+          <div class="marketplace-repo-kind-tabs" role="tablist" aria-label="Repository type">
+            <button type="button" class="settings-tab marketplace-repo-kind-tab active" data-repo-kind-tab="agents" role="tab" aria-selected="true">Agent repositories</button>
+            <button type="button" class="settings-tab marketplace-repo-kind-tab" data-repo-kind-tab="others" role="tab" aria-selected="false" tabindex="-1">Others</button>
+          </div>
+          <div id="marketplaceRepositories" class="marketplace-list"></div>
         </div>
-        <div id="marketplaceRepositories" class="marketplace-list"></div>
-      </section>
-    </main>
+      </div>
+    </section>
+
+    <section class="marketplace-view marketplace-details" data-view="details" aria-labelledby="marketplaceDetailsTitle" hidden>
+      <div class="marketplace-details-head">
+        <button type="button" id="marketplaceDetailsBack" class="gray-button">Back to agents</button>
+        <h2 id="marketplaceDetailsTitle" class="marketplace-details-title" tabindex="-1"></h2>
+      </div>
+      <div id="marketplaceDetailsBody" class="marketplace-details-body"></div>
+    </section>
   </div>
 </div>

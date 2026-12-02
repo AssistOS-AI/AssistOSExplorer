@@ -3,38 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {getVisibleMarketplaceCatalog} from '../../IDE-plugins/marketplace/components/marketplace-modal/marketplaceVisibility.js';
 import {loadMarketplaceModal} from '../helpers/marketplaceModal.js';
+import {Element, elements} from '../helpers/marketplaceDom.js';
 import {marketplaceCatalog, hiddenRepositoryNames, visibleRepositoryNames, visibleAgentRefs} from '../helpers/marketplaceCatalog.js';
-
-class Element {
-    constructor(tagName) {
-        this.tagName = tagName;
-        this.children = [];
-        this.dataset = {};
-        this.textContent = '';
-        this.className = '';
-        this.classList = {toggle() {}};
-    }
-    append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children; }
-    set innerHTML(value) { this.children = []; this.textContent = value; }
-    setAttribute(name, value) { this[name] = value; }
-    removeAttribute(name) { delete this[name]; }
-    toggleAttribute(name, value) { this[name] = value; }
-    querySelectorAll(selector) {
-        return this.children.flatMap(elements).filter(element => {
-            if (selector.startsWith('.')) return element.className.split(' ').includes(selector.slice(1));
-            const attribute = selector.match(/^\[data-([a-z-]+)\]$/);
-            if (!attribute) return false;
-            const key = attribute[1].replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
-            return key in element.dataset;
-        });
-    }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-}
-
-function elements(root) {
-    return [root, ...root.children.flatMap(elements)];
-}
 
 function renderedRefs(modal) {
     return elements(modal.agentsEl).map(row => row.dataset.marketplaceAgentRef).filter(Boolean);
@@ -47,10 +17,20 @@ function repositoryNotes(modal) {
     }));
 }
 
+// Agents tab: the repository label of every listed row. Repositories tab: every listed repository.
 function renderedRepos(modal, tab) {
-    const className = tab === 'agents' ? 'marketplace-repo-title' : 'marketplace-title';
+    const className = tab === 'agents' ? 'marketplace-agent-repo' : 'marketplace-title';
     return elements(tab === 'agents' ? modal.agentsEl : modal.repositoriesEl)
         .filter(row => row.className.split(' ').includes(className)).map(row => row.textContent);
+}
+
+function repositoryRows(modal) {
+    return elements(modal.repositoriesEl).filter(row => row.dataset.marketplaceRepoName);
+}
+
+function groupRefs(modal) {
+    return Object.fromEntries(modal.agentsEl.children.map(section => [section.dataset.agentGroup,
+        elements(section).map(row => row.dataset.marketplaceAgentRef).filter(Boolean)]));
 }
 
 async function createModal(t) {
@@ -61,9 +41,6 @@ async function createModal(t) {
     modal.repositoriesEl = new Element('div');
     modal.agentsEl = new Element('div');
     modal.state.marketplace = marketplaceCatalog();
-    modal.state.expandedAgentRepos = Object.fromEntries([
-        ...modal.state.marketplace.repositories.map(repo => repo.name), 'AllowedOrphan', '__no_repo__',
-    ].map(name => [name, true]));
     modal.state.agentSettingsItems = [{
         key: 'worker-settings', available: true, ownerAgent: 'AchillesIDE/worker', settingsComponent: 'worker-settings',
     }];
@@ -127,7 +104,7 @@ test('Marketplace enabled counts distinguish case-sensitive agent names from hid
     assert.equal(visible.repositories[0].activeAgentsCount, 1);
 });
 
-test('Marketplace keeps distinct local repository groups, counts and lifecycle refs despite similar visibility identities', async (t) => {
+test('Marketplace keeps distinct local repositories, counts and lifecycle refs despite similar visibility identities', async (t) => {
     const modal = await createModal(t);
     const repositories = ['tools', 'tools.git', 'Tools'].map(name => ({name, kind: 'agents', installed: true}));
     const agents = repositories.map((repo, index) => ({
@@ -144,14 +121,10 @@ test('Marketplace keeps distinct local repository groups, counts and lifecycle r
     }), [['tools', 1], ['tools.git', 1], ['Tools', 1]], 'one enabled record per distinct local repository');
 
     modal.state.marketplace = catalog;
-    modal.state.expandedAgentRepos = Object.fromEntries(repositories.map(repo => [repo.name, true]));
     modal.renderState();
-    const groups = modal.agentsEl.children.map(group => ({
-        name: elements(group).find(row => row.className.includes('marketplace-repo-title')).textContent,
-        refs: elements(group).map(row => row.dataset.marketplaceAgentRef).filter(Boolean),
-    }));
-    assert.deepEqual(groups, repositories.map(repo => ({name: repo.name, refs: [`${repo.name}/worker`]})));
-    assert.deepEqual(modal.repositoriesEl.children.map(row => (
+    assert.deepEqual(groupRefs(modal), {running: ['tools/worker', 'Tools/worker'], stopped: [], available: ['tools.git/worker']});
+    assert.deepEqual(renderedRepos(modal, 'agents'), ['tools', 'Tools', 'tools.git']);
+    assert.deepEqual(repositoryRows(modal).map(row => (
         elements(row).filter(child => child.className === 'marketplace-meta' && !child.hidden).length
     )), [1, 0, 1], 'each repository warning counts only its own enabled agents');
 
@@ -168,13 +141,18 @@ test('Marketplace renders only visible repositories and agents in both tabs and 
     const modal = await createModal(t);
     modal.renderState();
     assert.deepEqual(renderedRefs(modal), visibleAgentRefs);
+    assert.deepEqual(groupRefs(modal), {
+        running: visibleRepositoryNames.map(name => `${name}/worker`), stopped: [], available: ['AllowedOrphan/worker', 'Standalone'],
+    });
     assert.deepEqual(renderedRepos(modal, 'agents'), [...visibleRepositoryNames, 'AllowedOrphan', '(No repository)']);
-    assert.deepEqual(renderedRepos(modal, 'repos'), visibleRepositoryNames.filter(name => name !== 'resources'));
+    const installedFirst = ['AchillesIDE', 'AchillesCLI', 'proxies', 'basic-tools', 'mixed-source', 'skill-tools'];
+    assert.deepEqual(renderedRepos(modal, 'repos'), installedFirst);
+    assert.deepEqual(modal.repositoriesEl.children.map(section => section.dataset.repoGroup), ['installed', 'available']);
     modal.switchRepoKindTab({currentTarget: {dataset: {repoKindTab: 'others'}}});
     assert.deepEqual(renderedRepos(modal, 'repos'), ['resources']);
     modal.switchRepoKindTab({currentTarget: {dataset: {repoKindTab: 'skills'}}});
     assert.equal(modal.state.activeRepoKindTab, 'agents', 'a stale skills selection returns to Agent Repos');
-    assert.deepEqual(renderedRepos(modal, 'repos'), visibleRepositoryNames.filter(name => name !== 'resources'));
+    assert.deepEqual(renderedRepos(modal, 'repos'), installedFirst);
     const html = await fs.readFile(new URL('../../IDE-plugins/marketplace/components/marketplace-modal/marketplace-modal.html', import.meta.url), 'utf8');
     assert.doesNotMatch(html, /Skills Repos|data-repo-kind-tab="skills"/);
     assert.match(elements(modal.repositoriesEl).map(row => row.textContent).join(' '), /1 enabled agent will be removed/);
@@ -195,7 +173,18 @@ test('Marketplace search cannot restore hidden groups or entries, while allowed 
     assert.deepEqual(renderedRefs(modal), ['AllowedOrphan/worker']);
     modal.state.agentSearchQuery = 'hidden-skill';
     modal.renderAgents();
-    assert.match(modal.agentsEl.textContent, /No agents or repositories match/);
+    assert.match(elements(modal.agentsEl).map(item => item.textContent).join(' '), /No agents or repositories match/);
+    modal.state.agentSearchQuery = '';
+    modal.renderAgents();
+    assert.deepEqual(renderedRefs(modal), visibleAgentRefs, 'clearing the search restores every group');
+
+    modal.handleRepoSearchInput({target: {value: 'SKILL-tools'}});
+    t.mock.timers.tick(500);
+    assert.deepEqual(renderedRepos(modal, 'repos'), ['skill-tools']);
+    modal.state.repoSearchQuery = 'alias-';
+    modal.renderRepositories();
+    assert.deepEqual(renderedRepos(modal, 'repos'), []);
+    assert.match(elements(modal.repositoriesEl).map(item => item.textContent).join(' '), /No repositories match/);
 });
 
 test('Marketplace load, agent polling and repository refresh apply the same visibility policy', async (t) => {
@@ -274,10 +263,10 @@ test('Uninstall notes say what happens to the skills of an installed mixed repos
         'plain-agents': '',
     });
 
-    const rows = [...modal.repositoriesEl.children];
+    const rows = repositoryRows(modal);
     repositories[3].kind = 'mixed';
     modal.mergeMarketplaceSnapshot({repositories: structuredClone(repositories)});
-    assert.deepEqual(modal.repositoriesEl.children, rows, 'gaining skills updates the note in place');
+    assert.deepEqual(repositoryRows(modal), rows, 'gaining skills updates the note in place');
     assert.equal(repositoryNotes(modal)['plain-agents'], 'Uninstalling also deletes the skills in this repo.');
 });
 
@@ -313,7 +302,8 @@ test('Marketplace snapshots preserve actual rows, runtime-mode choices, expansio
         .find(row => row.dataset.marketplaceAgentRef === 'AllowedOrphan/worker');
     const inactiveMode = inactiveRow.querySelector('[data-enable-mode-for]');
     inactiveMode.value = 'devel';
-    const expanded = modal.state.expandedAgentRepos;
+    modal.toggleAgentGroup('available');
+    const collapsed = modal.state.collapsedGroups;
     modal.state.agentMutationBusyRef = 'AchillesIDE/worker';
     modal.state.agentMutationVerb = 'Disabling';
     const refreshed = structuredClone(modal.state.marketplace);
@@ -326,11 +316,13 @@ test('Marketplace snapshots preserve actual rows, runtime-mode choices, expansio
     assert.equal(modal.repositoriesEl.querySelectorAll('[data-marketplace-repo-name]').find(row => row.dataset.marketplaceRepoName === 'AchillesIDE'), repoRow);
     assert.equal(agentRow.querySelector('[data-enable-mode-for]'), mode);
     assert.equal(mode.value, 'global');
-    assert.equal(modal.state.expandedAgentRepos, expanded);
+    assert.equal(modal.state.collapsedGroups, collapsed);
     assert.equal(status.textContent, 'Disabled');
     assert.equal(status.title, 'Disabled by administrator.');
     assert.equal(toggle.textContent, 'Disabling...');
-    assert.equal(toggle.disabled, true);
+    assert.equal(toggle['aria-disabled'], 'true');
+    assert.notEqual(toggle.disabled, true, 'a natively disabled button would lose the focus of the press');
+    assert.deepEqual(groupRefs(modal).available.includes(agent.ref), true, 'the row moves to the group of its new state');
     assert.equal(note.hidden, true);
     assert.equal(note.textContent, '');
     assert.equal(modal.state.marketplace.enabledAgents, refreshed.enabledAgents);
@@ -347,7 +339,7 @@ test('Marketplace snapshots preserve actual rows, runtime-mode choices, expansio
     assert.equal(mode.value, 'isolated', 'an enabled agent shows its authoritative runtime mode');
     assert.equal(inactiveRow.querySelector('[data-enable-mode-for]'), inactiveMode);
     assert.equal(inactiveMode.value, 'devel', 'another inactive agent retains its selected mode through runtime replacement');
-    assert.equal(modal.state.expandedAgentRepos, expanded);
+    assert.equal(modal.state.collapsedGroups, collapsed);
 });
 
 test('Marketplace offers only manifest enable modes and enables with the manifest default', async (t) => {
