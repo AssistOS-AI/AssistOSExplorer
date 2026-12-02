@@ -10,7 +10,7 @@ const OPERATIONS = Object.freeze({
 });
 
 function requestError(response, data) {
-    return Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status });
+    return Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status, code: data?.error });
 }
 
 // An enable receipt names its mode; a restart or reinstall receipt names its action and instance alias.

@@ -33,18 +33,46 @@ export const AGENT_ACTIONS = Object.freeze({
 // Reasons the page already states in one place, so a row does not repeat them in visible text.
 const REASONS_STATED_ONCE = new Set(['disabled_in_production', 'not_enabled', 'action_pending']);
 
-export function agentLifecycleStatus(agent) {
-    if (agent?.active !== true) return 'disabled';
-    if (agent?.running === true) return 'running';
-    const status = String(agent?.status || '').trim().toLowerCase();
-    if (status === 'running') return agent?.running === false ? 'stopped' : 'running';
+// Highest first: the state of an agent with several instances is the highest state among them.
+const STATUS_RANK = Object.freeze(['running', 'starting', 'failed', 'paused', 'stopped', 'unknown']);
+
+// The state of one record that is enabled: an agent that is enabled, or one of its instances.
+function recordLifecycleStatus(record) {
+    if (record?.running === true) return 'running';
+    const status = String(record?.status || '').trim().toLowerCase();
+    if (status === 'running') return record?.running === false ? 'stopped' : 'running';
     if (Object.hasOwn(AGENT_STATUS_LABELS, status) && status !== 'disabled') return status;
     return 'unknown';
 }
 
+function instanceStatuses(agent) {
+    return agentInstances(agent).map(recordLifecycleStatus);
+}
+
+// Without instances (an older Ploinky, or none listed) the parent fields are all there is.
+export function agentLifecycleStatus(agent) {
+    if (agent?.active !== true) return 'disabled';
+    const statuses = instanceStatuses(agent);
+    if (!statuses.length) return recordLifecycleStatus(agent);
+    return STATUS_RANK.find(status => statuses.includes(status)) || 'unknown';
+}
+
 export function agentStatusPresentation(agent) {
     const status = agentLifecycleStatus(agent);
-    return {status, label: AGENT_STATUS_LABELS[status], detail: String(agent?.statusDetail || '').trim()};
+    const records = agentInstances(agent);
+    const parentDetail = String(agent?.statusDetail || '').trim();
+    if (records.length < 2) {
+        const own = records[0] ? String(records[0].statusDetail || '').trim() : '';
+        return {status, label: AGENT_STATUS_LABELS[status], detail: parentDetail || own};
+    }
+    const running = records.filter(record => recordLifecycleStatus(record) === 'running').length;
+    const label = status === 'running' && running < records.length ? `${running} of ${records.length} running` : AGENT_STATUS_LABELS[status];
+    const detail = records.map(record => {
+        const state = AGENT_STATUS_LABELS[recordLifecycleStatus(record)];
+        const note = String(record.statusDetail || '').trim();
+        return `${agentInstanceLabel(record)}: ${state}${note ? ` (${note})` : ''}`;
+    }).join('\n');
+    return {status, label, detail};
 }
 
 export function agentGroupKey(agent) {
@@ -53,15 +81,47 @@ export function agentGroupKey(agent) {
     return status === 'running' || status === 'starting' ? 'running' : 'stopped';
 }
 
+// Records of the enabled instances, each with the stable `key` of its logical instance: its alias. The
+// container of an instance changes when it is reinstalled, so it is part of the key only of records
+// that share an alias (`duplicate`), which nothing else tells apart; a repeated key gets an ordinal.
 export function agentInstances(agent) {
     if (agent?.active !== true || !Array.isArray(agent.instances)) return [];
-    return agent.instances
+    const records = agent.instances
         .filter(instance => instance && typeof instance === 'object')
-        .map(instance => ({...instance, alias: String(instance.alias || ''), active: true}));
+        .map(instance => ({
+            ...instance, alias: String(instance.alias || ''), containerName: String(instance.containerName || '').trim(), active: true,
+        }));
+    const aliases = new Map();
+    for (const record of records) aliases.set(record.alias, (aliases.get(record.alias) || 0) + 1);
+    const seen = new Map();
+    return records.map((record, index) => {
+        const duplicate = aliases.get(record.alias) > 1;
+        const base = duplicate && record.containerName ? `${record.alias}#${record.containerName}` : record.alias;
+        const ordinal = seen.get(base) || 0;
+        seen.set(base, ordinal + 1);
+        return {...record, key: ordinal ? `${base}#${ordinal}` : base, ordinal: index + 1, duplicate};
+    });
 }
 
 export function agentInstanceLabel(instance) {
     return instance?.alias || 'Default instance';
+}
+
+// Configure opens the settings the agent serves on its own route: the default instance if one is
+// enabled, otherwise any instance.
+export function agentOperational(agent) {
+    if (agent?.active !== true) return false;
+    const records = agentInstances(agent);
+    if (!records.length) return recordLifecycleStatus(agent) === 'running' && agent?.running === true;
+    const serving = records.some(record => record.alias === '') ? records.filter(record => record.alias === '') : records;
+    return serving.some(record => recordLifecycleStatus(record) === 'running' && record.running === true);
+}
+
+export function agentConfigureReason(agent, name) {
+    const records = agentInstances(agent);
+    if (!records.length) return `Configure is available once ${name} is running.`;
+    if (records.some(record => record.alias === '')) return `Configure is available once the default instance of ${name} is running.`;
+    return `Configure is available once an instance of ${name} is running.`;
 }
 
 // The state of one action on one instance: what Ploinky says about the instance, then what this

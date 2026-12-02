@@ -30,11 +30,13 @@ import {
     AGENT_ACTIONS,
     AGENT_GROUPS,
     agentActionState,
+    agentConfigureReason,
     agentGroupKey,
     agentInstanceLabel,
     agentInstances,
     agentLifecycleStatus,
     agentMatchesQuery,
+    agentOperational,
     agentStatusPresentation,
     rowReason,
 } from './marketplaceAgentModel.js';
@@ -45,10 +47,23 @@ const REPOSITORY_GROUPS = Object.freeze([
   Object.freeze({key: 'installed', title: 'Installed'}),
   Object.freeze({key: 'available', title: 'Available'})
 ]);
-// Notes belong to one instance, named by its alias, or to the agent as a whole. `*` is not a valid alias.
+// Notes belong to one instance, named by its key (see agentInstances), or to the agent as a whole.
+// `*` is not a valid alias.
 const AGENT_SCOPE = '*';
 const noteKey = (agentRef, scope) => `${agentRef}\n${scope}`;
+// Disable of one instance is not an action of the Restart and Reinstall family: it stays available in production.
+const DISABLE_INSTANCE = Object.freeze({action: 'disable_agent', label: 'Disable', pending: 'Disabling…'});
+const STALE_INSTANCE = 'This instance changed after the row was drawn, so nothing was sent. Check the row and try again.';
+const MANAGEMENT_LOST = 'Marketplace management access was removed, so the agent settings were closed.';
+// A 403 that is not a loss of management: a missing or stale proof or origin is renewed by the next request,
+// and production, an unsupported action or an agent caller refuse the request, not the administrator.
+const NOT_A_LOSS = new Set([
+  'csrf_invalid', 'browser_csrf_invalid', 'control_origin_required', 'browser_origin_required',
+  'disabled_in_production', 'agent_action_forbidden', 'stable_identity_required', 'user_delegation_unsupported',
+]);
 const REFRESH_AFTER_MUTATION_MS = 10_000;
+const FOCUSABLE_CONTROLS = ['[data-agent-action]', '[data-agent-disable]', '[data-agent-ref]', '[data-agent-settings-key]', '[data-enable-mode-for]'];
+const elementsWithin = (root) => FOCUSABLE_CONTROLS.flatMap(selector => Array.from(root?.querySelectorAll?.(selector) || []));
 
 export class MarketplaceModal {
   constructor(element, invalidate) {
@@ -73,7 +88,8 @@ export class MarketplaceModal {
       agentMutationBusyRef: '',
       agentMutationVerb: '',
       agentMutationAction: '',
-      agentMutationAlias: '',
+      agentMutationKey: '',
+      noticeDismissed: false,
       agentNotes: {}
     };
     this.agentRows = new Map();
@@ -239,7 +255,7 @@ export class MarketplaceModal {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data?.ok === false) {
-      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status });
+      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), { status: response.status, code: data?.error });
     }
     return data.marketplace || data;
   }
@@ -267,6 +283,7 @@ export class MarketplaceModal {
           signal: AbortSignal.any([signal, AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS)])
         }).catch((error) => {
           if (signal.aborted) throw error;
+          if (this.isManagementLoss(error)) this.revokeManagement(error);
           return null;
         });
         return options.raw === true ? { ...data, marketplace } : marketplace;
@@ -298,7 +315,7 @@ export class MarketplaceModal {
       ({ response, data } = await sendRequest());
     }
     if (!response.ok || data?.ok === false) {
-      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {status: response.status});
+      throw Object.assign(new Error(data?.message || data?.error || `Marketplace request failed (${response.status})`), {status: response.status, code: data?.error});
     }
     return options.raw === true ? data : data.marketplace;
   }
@@ -341,13 +358,28 @@ export class MarketplaceModal {
     });
   }
 
+  // Which instances every agent lists. A change of it can change which rows a search matches and
+  // what the buttons of a row stand for.
+  instanceMembership(marketplace) {
+    return JSON.stringify(getVisibleMarketplaceCatalog(marketplace).agents.map(agent => [
+      this.agentRefOf(agent), agentInstances(agent).map(item => item.key),
+    ]));
+  }
+
   applyMarketplaceSnapshot(marketplace) {
     const structureChanged = this.marketplaceStructure(this.state.marketplace) !== this.marketplaceStructure(marketplace);
+    const membershipChanged = !structureChanged && this.instanceMembership(this.state.marketplace) !== this.instanceMembership(marketplace);
     this.state.marketplace = marketplace;
+    this.pruneAgentNotes();
+    // The settings of an agent are for administrators: they close with the permission.
+    const closed = this.detailsOpen() && !this.canManageMarketplace() ? this.closeDetails() : null;
+    if (closed) this.setStatus(MANAGEMENT_LOST, 'error');
     if (structureChanged) {
       this.renderState();
+      if (closed) this.restoreSettingsFocus(closed);
       return;
     }
+    if (membershipChanged) this.renderAgents();
     const {repositories, agents} = getVisibleMarketplaceCatalog(marketplace);
     for (const agent of agents) this.updateAgentRuntimeUi(agent);
     this.placeAgentRows();
@@ -358,6 +390,20 @@ export class MarketplaceModal {
       if (repository && note) this.updateRepositoryCount(note, repository);
     }
     this.syncInteractiveState();
+    if (closed) this.restoreSettingsFocus(closed);
+  }
+
+  // Notes of instances that are no longer listed are over. A note of the agent as a whole stays while the
+  // agent is listed, and the note of an action that is still pending stays until that action ends.
+  pruneAgentNotes() {
+    const notes = Object.entries(this.state.agentNotes || {});
+    if (!notes.length) return;
+    const agents = new Map(getVisibleMarketplaceCatalog(this.state.marketplace).agents.map(agent => [this.agentRefOf(agent), agent]));
+    this.state.agentNotes = Object.fromEntries(notes.filter(([, note]) => {
+      if (note.type === 'pending') return true;
+      const agent = agents.get(note.agentRef);
+      return Boolean(agent) && (note.scope === AGENT_SCOPE || agentInstances(agent).some(item => item.key === note.scope));
+    }));
   }
 
   mergeMarketplaceSnapshot(partial) {
@@ -408,7 +454,8 @@ export class MarketplaceModal {
       ? agent.enableModes : ['isolated', 'global', 'devel'];
     if (mode && agent.active === true && modes.includes(agent.enableMode)) mode.value = agent.enableMode;
 
-    const toggle = row.querySelector('[data-agent-ref]');
+    const found = row.querySelector('[data-agent-ref]');
+    const toggle = found ? this.bindToggle(row, found, agent) : null;
     if (toggle) {
       toggle.dataset.active = agent.active ? 'true' : 'false';
       toggle.classList.toggle('active', agent.active === true);
@@ -416,8 +463,87 @@ export class MarketplaceModal {
       toggle.textContent = toggling
         ? `${this.state.agentMutationVerb || (agent.active ? 'Disabling' : 'Enabling')}...`
         : (agent.active ? 'Disable' : 'Enable');
+      // With several instances each line has its own Disable: this one would not say which to disable.
+      toggle.hidden = agent.active === true && agentInstances(agent).length > 1;
     }
     this.updateAgentInstances(row, agent);
+  }
+
+  instanceIdentity(agentRef, instance) {
+    return instance ? [agentRef, instance.key].join('\n') : '';
+  }
+
+  // A button is built for one logical instance of one agent and keeps that identity.
+  stampBinding(button, agentRef, instance) {
+    Object.assign(button.dataset, {
+      agentTarget: agentRef,
+      agentAlias: instance?.alias || '',
+      agentInstanceKey: instance ? instance.key : '',
+      agentBound: instance ? 'true' : 'false',
+    });
+  }
+
+  // The instance a button was built for, if the catalog still lists it with the same identity. A button
+  // that was built for none is valid only while the agent lists none.
+  resolveBound(agent, dataset = {}) {
+    // An agent that is not enabled has no instance to retarget: the action explains why it is unavailable.
+    if (agent?.active !== true) return {ok: true, instance: null};
+    const instances = agentInstances(agent);
+    if (dataset.agentBound !== 'true') return {ok: instances.length === 0, instance: null};
+    const instance = instances.find(item => item.key === (dataset.agentInstanceKey || ''));
+    const same = Boolean(instance) && instance.alias === (dataset.agentAlias || '');
+    return {ok: same, instance: same ? instance : null};
+  }
+
+  singleInstance(agent) {
+    const instances = agentInstances(agent);
+    return instances.length === 1 ? instances[0] : null;
+  }
+
+  // The row toggle disables the one instance of its agent. When that instance is another one, the
+  // button is a new element, so a press that began on the old one cannot reach the new one.
+  bindToggle(row, toggle, agent) {
+    if (agent?.active !== true) {
+      delete toggle.dataset.instanceIdentity;
+      return toggle;
+    }
+    const agentRef = this.agentRefOf(agent);
+    const single = this.singleInstance(agent);
+    const identity = this.instanceIdentity(agentRef, single);
+    const prior = toggle.dataset.instanceIdentity || '';
+    let current = toggle;
+    if (identity && prior && identity !== prior && toggle.parentNode?.replaceChildren) {
+      const hadFocus = globalThis.document?.activeElement === toggle;
+      current = this.createToggleButton(agent, toggle.dataset.enableMode);
+      toggle.parentNode.replaceChildren(current);
+      if (hadFocus) this.focusRowFallback(row);
+    }
+    if (single) {
+      this.stampBinding(current, agentRef, single);
+      current.dataset.instanceIdentity = identity;
+    } else if (!agentInstances(agent).length) {
+      this.stampBinding(current, agentRef, null);
+    }
+    return current;
+  }
+
+  // The buttons of a row with one instance carry its identity. They keep it while the instance is
+  // listed, and are replaced when it is another one. Several instances each get a line of their own.
+  bindActions(row, actions, agent, single) {
+    const agentRef = this.agentRefOf(agent);
+    const identity = this.instanceIdentity(agentRef, single);
+    const prior = actions.dataset.instanceIdentity || '';
+    if (identity && prior && identity !== prior) {
+      const hadFocus = actions.contains?.(globalThis.document?.activeElement);
+      actions.replaceChildren();
+      this.createActionButtons(actions, agent, single);
+      if (hadFocus) this.focusRowFallback(row);
+    } else {
+      for (const button of actions.querySelectorAll?.('[data-agent-action]') || []) {
+        if (button.dataset.agentBound !== 'true' && single) this.stampBinding(button, agentRef, single);
+      }
+    }
+    if (identity) actions.dataset.instanceIdentity = identity;
   }
 
   // Restart and Reinstall act on one instance. An agent with one instance carries the buttons in
@@ -437,37 +563,50 @@ export class MarketplaceModal {
       alias.hidden = !single?.alias;
     }
     actions.hidden = several;
+    if (!several) this.bindActions(row, actions, agent, single);
     const states = several ? [] : this.updateActionButtons(actions, agent, single);
     const reason = row.querySelector('.marketplace-agent-reason');
     if (reason) {
       reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
       reason.hidden = !reason.textContent;
     }
-    // The row shows every note that no instance line of this agent shows.
-    const shownByLines = several ? instances.map(instance => instance.alias) : [];
-    this.updateRowNote(row.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, scope => !shownByLines.includes(scope)), states);
+    // The row shows the notes of the agent as a whole, of its only instance, and of an action whose
+    // instance is not listed (yet). The notes of an instance line are shown on that line.
+    const listed = new Set(instances.map(instance => instance.key));
+    this.updateRowNote(row.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, note => note.scope === AGENT_SCOPE
+      || (single && note.scope === single.key) || (note.type === 'pending' && !listed.has(note.scope))), states);
 
     list.hidden = !several;
-    const existing = new Map(Array.from(list.children).map(line => [line.dataset.agentInstanceAlias, line]));
+    const existing = new Map(Array.from(list.children).map(line => [line.dataset.agentInstanceIdentity, line]));
     const lines = several ? instances.map(instance => {
-      const line = existing.get(instance.alias) || this.createInstanceLine(agent, instance);
+      const line = existing.get(this.instanceIdentity(agentRef, instance)) || this.createInstanceLine(agent, instance);
       this.updateInstanceLine(line, agent, instance);
       return line;
     }) : [];
     if (lines.length !== list.children.length || lines.some((line, index) => list.children[index] !== line)) {
-      this.replaceKeepingFocus(list, lines);
+      this.replaceKeepingFocus(list, lines, () => this.focusRowFallback(row));
     }
   }
 
   createInstanceLine(agent, instance) {
+    const agentRef = this.agentRefOf(agent);
     const line = document.createElement('div');
     line.className = 'marketplace-agent-instance';
+    line.dataset.agentInstanceKey = instance.key;
     line.dataset.agentInstanceAlias = instance.alias;
+    line.dataset.agentInstanceIdentity = this.instanceIdentity(agentRef, instance);
     line.setAttribute('role', 'group');
-    line.setAttribute('aria-label', `${this.getAgentDisplayName(agent)}, ${agentInstanceLabel(instance)}`);
+    const name = document.createElement('div');
+    name.className = 'marketplace-agent-instance-name';
     const label = document.createElement('span');
     label.className = 'marketplace-agent-instance-label';
     label.textContent = agentInstanceLabel(instance);
+    // Records that share an alias are told apart by their container, or by their place in the list.
+    const detail = document.createElement('span');
+    detail.className = 'marketplace-agent-instance-id';
+    detail.hidden = !instance.duplicate;
+    detail.textContent = instance.duplicate ? (instance.containerName || `record ${instance.ordinal}`) : '';
+    name.append(label, detail);
     const status = document.createElement('span');
     status.className = 'marketplace-instance-status';
     const actions = document.createElement('div');
@@ -477,12 +616,38 @@ export class MarketplaceModal {
     note.setAttribute('role', 'status');
     const reason = document.createElement('p');
     reason.className = 'marketplace-agent-reason';
-    line.append(label, status, actions, reason, note);
-    this.createActionButtons(actions, agent);
+    line.append(name, status, actions, reason, note);
+    this.createActionButtons(actions, agent, instance);
+    if (this.canManageMarketplace()) actions.append(this.createInstanceDisable(agent, instance));
     return line;
   }
 
+  // What names one instance to a person: its alias or "Default instance", and its container if records share the alias.
+  instanceName(instance) {
+    const label = agentInstanceLabel(instance);
+    if (!instance.duplicate) return label;
+    return `${label} (${instance.containerName || `record ${instance.ordinal}`})`;
+  }
+
+  createInstanceDisable(agent, instance) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'gray-button marketplace-action marketplace-agent-instance-disable';
+    button.dataset.agentDisable = 'true';
+    this.stampBinding(button, this.agentRefOf(agent), instance);
+    button.textContent = DISABLE_INSTANCE.label;
+    button.setAttribute('aria-label', `Disable ${this.instanceName(instance)} of ${this.getAgentDisplayName(agent)}`);
+    return button;
+  }
+
   updateInstanceLine(line, agent, instance) {
+    // Whether a record shares its alias with another changes when records come and go.
+    const detail = line.querySelector('.marketplace-agent-instance-id');
+    if (detail) {
+      detail.hidden = !instance.duplicate;
+      detail.textContent = instance.duplicate ? (instance.containerName || `record ${instance.ordinal}`) : '';
+    }
+    line.setAttribute('aria-label', `${this.getAgentDisplayName(agent)}, ${this.instanceName(instance)}`);
     const status = line.querySelector('.marketplace-instance-status');
     const presentation = agentStatusPresentation(instance);
     status.className = `marketplace-instance-status marketplace-agent-state ${presentation.status}`;
@@ -490,14 +655,24 @@ export class MarketplaceModal {
     if (presentation.detail) status.title = presentation.detail;
     else status.removeAttribute('title');
     const states = this.updateActionButtons(line.querySelector('.marketplace-agent-actions'), agent, instance);
+    const disable = line.querySelector('[data-agent-disable]');
+    if (disable) {
+      const agentRef = this.agentRefOf(agent);
+      const own = this.state.agentMutationBusyRef === agentRef && this.state.agentMutationAction === DISABLE_INSTANCE.action
+        && this.state.agentMutationKey === instance.key;
+      disable.textContent = own ? DISABLE_INSTANCE.pending : DISABLE_INSTANCE.label;
+      disable.setAttribute('aria-label', `Disable ${this.instanceName(instance)} of ${this.getAgentDisplayName(agent)}`);
+      disable.setAttribute('aria-busy', own ? 'true' : 'false');
+      disable.setAttribute('aria-disabled', this.state.busy === true || Boolean(this.state.agentMutationBusyRef) ? 'true' : 'false');
+    }
     const reason = line.querySelector('.marketplace-agent-reason');
     reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
     reason.hidden = !reason.textContent;
     const agentRef = this.agentRefOf(agent);
-    this.updateRowNote(line.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, scope => scope === instance.alias), states);
+    this.updateRowNote(line.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, note => note.scope === instance.key), states);
   }
 
-  createActionButtons(container, agent) {
+  createActionButtons(container, agent, instance = null) {
     if (!this.canManageMarketplace()) return;
     const agentRef = this.agentRefOf(agent);
     for (const [action, definition] of Object.entries(AGENT_ACTIONS)) {
@@ -505,7 +680,7 @@ export class MarketplaceModal {
       button.type = 'button';
       button.className = `gray-button marketplace-action marketplace-action-${definition.field}`;
       button.dataset.agentAction = action;
-      button.dataset.agentTarget = agentRef;
+      this.stampBinding(button, agentRef, instance);
       button.textContent = definition.label;
       container.append(button);
     }
@@ -518,12 +693,10 @@ export class MarketplaceModal {
     for (const button of buttons) {
       const action = button.dataset.agentAction;
       const definition = AGENT_ACTIONS[action];
-      const alias = instance?.alias || '';
       const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
       const own = this.state.agentMutationBusyRef === this.agentRefOf(agent)
-        && this.state.agentMutationAction === action && this.state.agentMutationAlias === alias;
+        && this.state.agentMutationAction === action && this.state.agentMutationKey === (button.dataset.agentInstanceKey || '');
       const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
-      button.dataset.agentAlias = alias;
       button.dataset.agentActionAvailable = state.available ? 'true' : 'false';
       button.textContent = own || state.pending ? definition.pending : definition.label;
       button.setAttribute('aria-disabled', state.available && !blocked ? 'false' : 'true');
@@ -536,14 +709,14 @@ export class MarketplaceModal {
 
   latestNote(agentRef, matches) {
     return Object.values(this.state.agentNotes || {})
-      .filter(note => note.agentRef === agentRef && matches(note.scope))
+      .filter(note => note.agentRef === agentRef && matches(note))
       .sort((left, right) => right.sequence - left.sequence)[0] || null;
   }
 
   // An explanation of why an action was unavailable goes away once every action is available.
   updateRowNote(element, agentRef, latest, states) {
     if (!element) return;
-    const note = latest?.type === 'info' && states.length && states.every(state => state.available) ? null : latest;
+    const note = latest?.type === 'info' && !latest.persist && states.length && states.every(state => state.available) ? null : latest;
     element.hidden = !note;
     element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
     element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
@@ -556,21 +729,21 @@ export class MarketplaceModal {
     const message = document.createElement('span');
     message.textContent = text;
     element.replaceChildren(message);
-    if (note?.type !== 'error') return;
+    if (note?.type !== 'error' && note?.type !== 'info') return;
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'marketplace-status-dismiss';
     dismiss.dataset.dismissNote = key;
-    dismiss.setAttribute('aria-label', 'Dismiss error');
+    dismiss.setAttribute('aria-label', note.type === 'error' ? 'Dismiss error' : 'Dismiss note');
     dismiss.textContent = 'Dismiss';
     element.append(dismiss);
   }
 
-  setAgentNote(agentRef, scope, type, text) {
+  setAgentNote(agentRef, scope, type, text, options = {}) {
     const notes = { ...(this.state.agentNotes || {}) };
     const key = noteKey(agentRef, scope);
     this.noteSequence = (this.noteSequence || 0) + 1;
-    if (text) notes[key] = { agentRef, scope, type, text, sequence: this.noteSequence };
+    if (text) notes[key] = { agentRef, scope, type, text, sequence: this.noteSequence, persist: options.persist === true };
     else delete notes[key];
     this.state.agentNotes = notes;
     const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
@@ -647,7 +820,8 @@ export class MarketplaceModal {
       const result = response?.result || {};
       this.setStatus(`${result.name || name || url} installed.`);
     } catch (error) {
-      this.setStatus(error?.message || 'Failed to install repository.', 'error');
+      if (this.isManagementLoss(error)) this.revokeManagement(error);
+      else this.setStatus(error?.message || 'Failed to install repository.', 'error');
     } finally {
       this.state.busy = false;
       this.renderState();
@@ -667,10 +841,13 @@ export class MarketplaceModal {
     if (dismiss) {
       const [agentRef, scope = AGENT_SCOPE] = String(dismiss.dataset.dismissNote || '').split('\n');
       const row = this.agentRow(agentRef);
-      const line = Array.from(row?.querySelectorAll?.('[data-agent-instance-alias]') || [])
-        .find(candidate => candidate.dataset.agentInstanceAlias === scope);
+      const line = Array.from(row?.querySelectorAll?.('[data-agent-instance-key]') || [])
+        .find(candidate => candidate.dataset.agentInstanceKey === scope);
       this.setAgentNote(agentRef, scope, '', '');
-      (line?.querySelector?.('[data-agent-action]') || row?.querySelector?.('[data-agent-ref]'))?.focus?.();
+      // The focus goes to the same instance, or to the row when the note was the agent's.
+      const target = line ? line.querySelector?.('[data-agent-action]') : (scope === AGENT_SCOPE ? row?.querySelector?.('[data-agent-ref]') : null);
+      target?.focus?.();
+      if (!target || globalThis.document?.activeElement !== target) this.focusRowFallback(row);
       return;
     }
 
@@ -683,7 +860,13 @@ export class MarketplaceModal {
 
     const actionButton = event.target?.closest?.('[data-agent-action]');
     if (actionButton) {
-      await this.runAgentAction(actionButton.dataset.agentAction, actionButton.dataset.agentTarget, actionButton.dataset.agentAlias || '');
+      await this.runAgentAction(actionButton.dataset.agentAction, actionButton.dataset.agentTarget, actionButton.dataset);
+      return;
+    }
+
+    const disableButton = event.target?.closest?.('[data-agent-disable]');
+    if (disableButton) {
+      await this.disableInstance(disableButton.dataset.agentTarget, disableButton.dataset);
       return;
     }
 
@@ -698,12 +881,27 @@ export class MarketplaceModal {
     // An empty mode lets Ploinky apply the agent manifest's default mode.
     const mode = String(modeSelect?.value || button.dataset.enableMode || '').trim();
 
+    let instance = null;
+    if (active) {
+      const agent = this.catalogAgent(agentRef);
+      if (agentInstances(agent).length > 1) {
+        this.setAgentNote(agentRef, AGENT_SCOPE, 'info', 'This agent has several instances. Disable the one you mean on its own line.', {persist: true});
+        return;
+      }
+      const resolved = this.resolveBound(agent, button.dataset);
+      if (!resolved.ok) {
+        this.setAgentNote(agentRef, AGENT_SCOPE, 'info', STALE_INSTANCE, {persist: true});
+        return;
+      }
+      instance = resolved.instance;
+    }
     const verb = active ? 'Disabling' : 'Enabling';
     await this.mutateAgent({
       agentRef, verb,
       body: {
         action: active ? 'disable_agent' : 'enable_agent',
         agentRef,
+        ...(active && instance?.containerName ? { instance: instance.containerName } : {}),
         ...(!active ? { mode } : {})
       },
       sending: `${verb}…`,
@@ -713,19 +911,28 @@ export class MarketplaceModal {
     });
   };
 
-  async runAgentAction(action, agentRef, alias = '') {
+  catalogAgent(agentRef) {
+    return getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+  }
+
+  async runAgentAction(action, agentRef, bound = {}) {
     const definition = AGENT_ACTIONS[action];
     if (!definition || this.state.busy || this.state.agentMutationBusyRef) return;
-    const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
-    const instances = agentInstances(agent);
-    const instance = instances.find(item => item.alias === alias) || null;
-    const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
-    if (!state.available) {
-      this.setAgentNote(agentRef, alias, 'info', state.reason);
+    const agent = this.catalogAgent(agentRef);
+    const resolved = this.resolveBound(agent, bound);
+    if (!resolved.ok) {
+      this.setAgentNote(agentRef, AGENT_SCOPE, 'info', STALE_INSTANCE, {persist: true});
       return;
     }
+    const instance = resolved.instance;
+    const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
+    if (!state.available) {
+      this.setAgentNote(agentRef, instance ? instance.key : AGENT_SCOPE, 'info', state.reason);
+      return;
+    }
+    const alias = instance?.alias || '';
     await this.mutateAgent({
-      agentRef, alias, action, verb: definition.pending,
+      agentRef, alias, instanceKey: instance?.key || '', instanceName: instance ? agentInstanceLabel(instance) : '', action, verb: definition.pending,
       body: { action, agentRef, ...(alias ? { alias } : {}) },
       sending: `Sending the ${definition.noun} request…`,
       accepted: `${definition.label} accepted. Waiting for Ploinky to finish…`,
@@ -734,19 +941,44 @@ export class MarketplaceModal {
     });
   }
 
+  // The Disable of one instance of several. Ploinky names the instance by its container.
+  async disableInstance(agentRef, bound = {}) {
+    if (this.state.busy || this.state.agentMutationBusyRef) return;
+    const agent = this.catalogAgent(agentRef);
+    const resolved = this.resolveBound(agent, bound);
+    if (!resolved.ok || !resolved.instance) {
+      this.setAgentNote(agentRef, AGENT_SCOPE, 'info', STALE_INSTANCE, {persist: true});
+      return;
+    }
+    const instance = resolved.instance;
+    if (!instance.containerName) {
+      this.setAgentNote(agentRef, instance.key, 'info', `Ploinky did not name the container of ${this.instanceName(instance)}, so it cannot be disabled on its own from here.`, {persist: true});
+      return;
+    }
+    await this.mutateAgent({
+      agentRef, alias: instance.alias, instanceKey: instance.key, instanceName: agentInstanceLabel(instance), action: DISABLE_INSTANCE.action,
+      verb: DISABLE_INSTANCE.pending,
+      body: { action: DISABLE_INSTANCE.action, agentRef, instance: instance.containerName },
+      sending: 'Disabling…',
+      accepted: 'Disabling…',
+      done: 'Disabled.',
+      failure: 'Failed to disable the instance.'
+    });
+  }
+
   // One agent mutation at a time. Its progress and outcome are shown in the agent's own row, and
   // the row's state is read from Ploinky again when it ends, whatever the outcome.
-  async mutateAgent({ agentRef, alias = '', action = '', verb, body, sending, accepted, done, failure }) {
+  async mutateAgent({ agentRef, alias = '', instanceKey = '', instanceName = '', action = '', verb, body, sending, accepted, done, failure }) {
     // Outcomes and explanations of earlier actions are over. A failure stays until it is dismissed
     // or the same row, or the same instance line, starts another action.
-    const scope = action ? alias : AGENT_SCOPE;
-    const own = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
-    const lines = agentInstances(own).length > 1 ? agentInstances(own).map(instance => instance.alias) : [];
+    const scope = action ? instanceKey : AGENT_SCOPE;
+    const own = this.catalogAgent(agentRef);
+    const lines = agentInstances(own).length > 1 ? agentInstances(own).map(instance => instance.key) : [];
     const replaced = note => note.agentRef === agentRef && (lines.includes(scope) ? note.scope === scope : !lines.includes(note.scope));
     this.state.agentNotes = Object.fromEntries(Object.entries(this.state.agentNotes || {})
       .filter(([, note]) => note.type === 'error' && !replaced(note)));
     Object.assign(this.state, {
-      agentMutationBusyRef: agentRef, agentMutationVerb: verb, agentMutationAction: action, agentMutationAlias: alias
+      agentMutationBusyRef: agentRef, agentMutationVerb: verb, agentMutationAction: action, agentMutationKey: instanceKey
     });
     this.setAgentNote(agentRef, scope, 'pending', sending);
     this.refreshAgentRows();
@@ -760,15 +992,22 @@ export class MarketplaceModal {
     } catch (error) {
       if (this.unloaded) return;
       outcome = { type: 'error', text: error?.message || failure };
+      if (this.isManagementLoss(error)) this.revokeManagement(error);
       await this.refreshAfterFailure();
     } finally {
       Object.assign(this.state, {
-        agentMutationBusyRef: '', agentMutationVerb: '', agentMutationAction: '', agentMutationAlias: ''
+        agentMutationBusyRef: '', agentMutationVerb: '', agentMutationAction: '', agentMutationKey: ''
       });
       if (!this.unloaded) {
-        const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
+        const agent = this.catalogAgent(agentRef);
         if (agent) this.expandGroup(agentGroupKey(agent));
-        this.setAgentNote(agentRef, scope, outcome.type, outcome.text);
+        // The outcome of an instance that is no longer listed is reported for the agent, naming it.
+        if (scope !== AGENT_SCOPE && !agentInstances(agent).some(instance => instance.key === scope)) {
+          this.setAgentNote(agentRef, scope, '', '');
+          this.setAgentNote(agentRef, AGENT_SCOPE, outcome.type, `${instanceName || 'The instance'}: ${outcome.text}`);
+        } else {
+          this.setAgentNote(agentRef, scope, outcome.type, outcome.text);
+        }
         this.refreshAgentRows();
         this.scheduleAgentStatusRefresh();
       }
@@ -779,8 +1018,9 @@ export class MarketplaceModal {
     try {
       const agents = await this.fetchMarketplaceHalf('agents', { signal: AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS) });
       if (!this.unloaded) this.mergeMarketplaceSnapshot(agents);
-    } catch (_) {
+    } catch (error) {
       // The regular refresh reads the state again; the mutation's own error is what the row shows.
+      if (!this.unloaded && this.isManagementLoss(error)) this.revokeManagement(error);
     }
   }
 
@@ -821,6 +1061,7 @@ export class MarketplaceModal {
     if (!key || !this.canManageMarketplace()) return;
     if (!this.state.agentSettingsDataLoaded) {
       await this.loadAgentSettingsData();
+      if (this.unloaded || !this.canManageMarketplace()) return;
     }
     const item = (this.state.agentSettingsItems || []).find((entry) => entry?.key === key);
     if (!item || !item.available || !item.sourcePlugin || (!item.settingsUrl && !item.settingsComponent)) {
@@ -836,7 +1077,14 @@ export class MarketplaceModal {
         ? this.createSettingsFrame(item)
         : await this.createSettingsComponent(item);
       if (this.unloaded) return;
+      // Management can end while the settings load: what was built is dropped, never shown.
+      if (!this.canManageMarketplace()) {
+        content.replaceChildren?.();
+        return;
+      }
       this.settingsOpener = opener;
+      this.settingsOpenerKey = key;
+      this.settingsAgentRef = opener?.dataset?.agentTarget || '';
       this.showDetails(`${item.label || item.key} settings`, content);
       this.setStatus('');
     } catch (error) {
@@ -898,15 +1146,80 @@ export class MarketplaceModal {
     this.detailsTitleEl.focus();
   }
 
-  closeAgentSettings = () => {
-    if (!this.detailsViewEl || this.detailsViewEl.hidden) return;
+  detailsOpen() {
+    return Boolean(this.detailsViewEl && this.listViewEl && !this.detailsViewEl.hidden);
+  }
+
+  // Shows the list again and unmounts the settings, so a component or iframe stops running.
+  closeDetails() {
+    if (!this.detailsOpen()) return null;
     this.detailsViewEl.hidden = true;
     this.listViewEl.hidden = false;
     this.detailsBodyEl.replaceChildren();
-    const opener = this.settingsOpener;
+    const closed = {opener: this.settingsOpener, key: this.settingsOpenerKey || '', agentRef: this.settingsAgentRef || ''};
     this.settingsOpener = null;
-    if (opener?.isConnected) opener.focus();
+    this.settingsOpenerKey = '';
+    this.settingsAgentRef = '';
+    return closed;
+  }
+
+  closeAgentSettings = () => {
+    const closed = this.closeDetails();
+    if (closed) this.restoreSettingsFocus(closed);
   };
+
+  // The row may have been rebuilt while the settings were open: the focus goes to the Configure button
+  // of the same agent that exists now, then to the opener if it is still on the page, then to a safe place.
+  restoreSettingsFocus({opener = null, key = '', agentRef = ''} = {}) {
+    const focusIfUsable = (element) => {
+      if (!element || element.disabled === true || element.hidden === true) return false;
+      element.focus?.({preventScroll: true});
+      return globalThis.document?.activeElement === element;
+    };
+    const buttons = Array.from(this.agentsEl?.querySelectorAll?.('[data-agent-settings-key]') || [])
+      .filter(button => button.dataset.agentSettingsKey === key && (!agentRef || !button.dataset.agentTarget || button.dataset.agentTarget === agentRef));
+    if (buttons.some(focusIfUsable)) return;
+    if (opener?.isConnected === true && focusIfUsable(opener)) return;
+    this.focusRowFallback(agentRef ? this.agentRow(agentRef) : null);
+  }
+
+  // A row that cannot hand the focus on gets it on its name, which is focusable without being a control.
+  focusRowFallback(row) {
+    const target = row?.querySelector?.('.marketplace-agent-name');
+    if (target) {
+      target.focus?.({preventScroll: true});
+      if (globalThis.document?.activeElement === target) return;
+    }
+    this.focusSafeFallback();
+  }
+
+  focusSafeFallback() {
+    const search = this.state.activeTab === 'repos' ? this.repoSearchInput : this.agentSearchInput;
+    for (const target of [search, this.agentsEl?.querySelector?.('[data-agent-group-toggle]')]) {
+      if (!target) continue;
+      target.focus?.({preventScroll: true});
+      if (globalThis.document?.activeElement === target) return;
+    }
+  }
+
+  isManagementLoss(error) {
+    const status = Number(error?.status);
+    return status === 401 || (status === 403 && !NOT_A_LOSS.has(String(error?.code || '')));
+  }
+
+  // Ploinky no longer lets this session manage Marketplace: the controls and the settings go, and the
+  // list says why.
+  revokeManagement(error) {
+    const closed = this.closeDetails();
+    this.state.marketplace = {
+      ...this.state.marketplace,
+      permissions: {...this.state.marketplace?.permissions, canManage: false},
+    };
+    // An earlier error stays in the status line, unless it is the settings that were closed.
+    if (closed || this.state.statusType !== 'error') this.setStatus(error?.message || MANAGEMENT_LOST, 'error');
+    this.renderState();
+    if (closed) this.restoreSettingsFocus(closed);
+  }
 
   toggleAgentGroup(key) {
     if (!AGENT_GROUPS.some(group => group.key === key)) return;
@@ -937,7 +1250,8 @@ export class MarketplaceModal {
       const resultName = response?.result?.name || name || url;
       this.setStatus(`${resultName} ${installed ? 'uninstalled' : 'installed'}.`);
     } catch (error) {
-      this.setStatus(error?.message || 'Failed to update repository installation.', 'error');
+      if (this.isManagementLoss(error)) this.revokeManagement(error);
+      else this.setStatus(error?.message || 'Failed to update repository installation.', 'error');
     } finally {
       this.state.busy = false;
       this.renderState();
@@ -966,14 +1280,35 @@ export class MarketplaceModal {
     }
   }
 
+  // The production notice is information: it can be dismissed for this view, and it comes back when production
+  // is turned off and on again.
   renderNotice() {
     if (!this.noticeEl) return;
     const production = this.state.marketplace?.permissions?.production === true && this.canManageMarketplace();
-    this.noticeEl.hidden = !production;
-    this.noticeEl.textContent = production
-      ? 'Production: Restart, Reinstall and repository changes are off here. Agent code changes only through the deploy workflow.'
-      : '';
+    if (!production) this.state.noticeDismissed = false;
+    const visible = production && this.state.noticeDismissed !== true;
+    this.noticeEl.hidden = !visible;
+    if (!visible) {
+      this.noticeEl.replaceChildren();
+      return;
+    }
+    if (this.noticeEl.children?.length) return;
+    const text = document.createElement('span');
+    text.textContent = 'Production: Restart, Reinstall and repository changes are off here. Agent code changes only through the deploy workflow.';
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'marketplace-status-dismiss';
+    dismiss.setAttribute('aria-label', 'Dismiss production notice');
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', this.dismissNotice);
+    this.noticeEl.replaceChildren(text, dismiss);
   }
+
+  dismissNotice = () => {
+    this.state.noticeDismissed = true;
+    this.renderNotice();
+    this.focusSafeFallback();
+  };
 
   syncInteractiveState() {
     const busy = this.state.busy === true;
@@ -992,6 +1327,9 @@ export class MarketplaceModal {
     this.agentsEl?.querySelectorAll?.('[data-agent-action]')?.forEach((button) => {
       const available = button.dataset.agentActionAvailable === 'true';
       button.setAttribute('aria-disabled', available && !busy && !mutationBusy ? 'false' : 'true');
+    });
+    this.agentsEl?.querySelectorAll?.('[data-agent-disable]')?.forEach((button) => {
+      button.setAttribute('aria-disabled', busy || mutationBusy ? 'true' : 'false');
     });
     this.agentsEl?.querySelectorAll?.('[data-agent-settings-key]')?.forEach((button) => {
       const isOperational = button.dataset.agentOperational === 'true';
@@ -1169,8 +1507,9 @@ export class MarketplaceModal {
     return agentStatusPresentation(agent);
   }
 
+  // Configure opens what the agent serves on its own route: see agentOperational.
   isAgentOperational(agent) {
-    return agentLifecycleStatus(agent) === 'running' && agent?.running === true;
+    return agentOperational(agent);
   }
 
   updateAgentStatusElement(element, agent) {
@@ -1190,7 +1529,7 @@ export class MarketplaceModal {
       || this.state.agentSettingsBusyKey === button.dataset.agentSettingsKey;
     button.setAttribute('aria-disabled', button.disabled ? 'true' : 'false');
     if (isOperational) button.removeAttribute('title');
-    else button.title = `Configure is available once ${this.getAgentDisplayName(agent)} is running.`;
+    else button.title = agentConfigureReason(agent, this.getAgentDisplayName(agent));
   }
 
   scheduleAgentStatusRefresh() {
@@ -1219,14 +1558,8 @@ export class MarketplaceModal {
       if (this.unloaded || controller.signal.aborted || revision !== (this.agentStatusRevision || 0)) return;
       if (!isRetryableMarketplaceStatusError(error)) {
         this.agentStatusRefreshStopped = true;
-        if (this.state.statusType !== 'error') this.setStatus(error?.message || 'Failed to refresh marketplace.', 'error');
-        if ([401, 403].includes(Number(error?.status))) {
-          this.state.marketplace = {
-            ...this.state.marketplace,
-            permissions: {...this.state.marketplace?.permissions, canManage: false},
-          };
-          this.renderState();
-        }
+        if (this.isManagementLoss(error)) this.revokeManagement(error);
+        else if (this.state.statusType !== 'error') this.setStatus(error?.message || 'Failed to refresh marketplace.', 'error');
       }
     } finally {
       if (this.agentStatusRefreshController === controller) this.agentStatusRefreshController = null;
@@ -1238,6 +1571,13 @@ export class MarketplaceModal {
   // unchanged is kept, so its controls, chosen mode and focus survive.
   renderAgents() {
     if (!this.agentsEl) return;
+    if (this.agentsEl.dataset) this.agentsEl.dataset.canManage = this.canManageMarketplace() ? 'true' : 'false';
+    const saved = this.captureFocus();
+    this.buildAgentRows();
+    this.restoreFocus(saved);
+  }
+
+  buildAgentRows() {
     const {repositories, agents} = getVisibleMarketplaceCatalog(this.state.marketplace);
     if (!this.state.marketplace || !agents.length) {
       this.agentRows = new Map();
@@ -1266,6 +1606,48 @@ export class MarketplaceModal {
     }
     this.placeAgentRows();
     for (const agent of agents) this.updateAgentRuntimeUi(agent);
+  }
+
+  // What a focused control stands for: the kind of control and the instance it was built for.
+  focusSignature(element) {
+    const data = element?.dataset;
+    if (!data) return '';
+    let kind = '';
+    if (data.agentAction) kind = `action:${data.agentAction}`;
+    else if ('agentDisable' in data) kind = 'disable';
+    else if ('agentRef' in data) kind = 'toggle';
+    else if (data.agentSettingsKey !== undefined) kind = `configure:${data.agentSettingsKey}`;
+    else if (data.enableModeFor !== undefined) kind = 'mode';
+    if (!kind) return '';
+    const bound = 'agentBound' in data ? [data.agentInstanceKey, data.agentAlias, data.agentBound] : [];
+    return [kind, ...bound].join('\n');
+  }
+
+  // The control that has the focus in the list, before rows are rebuilt or removed.
+  captureFocus() {
+    const focused = globalThis.document?.activeElement;
+    if (!focused || !this.agentsEl?.contains?.(focused)) return null;
+    for (const [agentRef, row] of this.agentRows || []) {
+      if (row.contains?.(focused)) return {agentRef, signature: this.focusSignature(focused)};
+    }
+    return {agentRef: '', signature: ''};
+  }
+
+  // Gives the focus back to the same control of the same instance. If it is gone, to a safe place: never to
+  // a control that stands for another instance.
+  restoreFocus(saved) {
+    if (!saved) return;
+    const current = globalThis.document?.activeElement;
+    if (current && this.agentsEl?.contains?.(current)) return;
+    const row = saved.agentRef ? this.agentRows?.get(saved.agentRef) : null;
+    if (row && saved.signature) {
+      const same = elementsWithin(row).find(element => this.focusSignature(element) === saved.signature);
+      if (same && same.hidden !== true) {
+        same.focus?.({preventScroll: true});
+        if (globalThis.document?.activeElement === same) return;
+      }
+    }
+    this.focusRowFallback(row);
   }
 
   agentRowSignature(agent, repository) {
@@ -1315,12 +1697,19 @@ export class MarketplaceModal {
     if (focusedRow?.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
-  // Replacing a list's lines drops the focus inside them; give it back to the same control.
-  replaceKeepingFocus(container, children) {
-    const focused = document.activeElement;
-    const inside = Boolean(focused && children.some(child => child.contains?.(focused)));
+  // Replacing a list's lines drops the focus inside them: a line that stays gets it back, and when the line
+  // that had it is gone, `fallback` decides where it goes.
+  replaceKeepingFocus(container, children, fallback = () => {}) {
+    const focused = globalThis.document?.activeElement;
+    const had = Boolean(focused && container.contains?.(focused));
+    const stays = Boolean(focused && children.some(child => child.contains?.(focused)));
     container.replaceChildren(...children);
-    if (inside && document.activeElement !== focused) focused.focus({ preventScroll: true });
+    if (!had) return;
+    if (stays) {
+      if (globalThis.document.activeElement !== focused) focused.focus({ preventScroll: true });
+    } else {
+      fallback();
+    }
   }
 
   createAgentGroup(group) {
@@ -1367,6 +1756,17 @@ export class MarketplaceModal {
     section.querySelector('.marketplace-group-rows').hidden = !expanded;
   }
 
+  createToggleButton(agent, mode) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = `gray-button marketplace-action marketplace-agent-toggle${agent.active ? ' active' : ''}`;
+    toggle.dataset.agentRef = agent.ref;
+    toggle.dataset.active = agent.active ? 'true' : 'false';
+    toggle.dataset.enableMode = mode;
+    toggle.textContent = agent.active ? 'Disable' : 'Enable';
+    return toggle;
+  }
+
   createAgentRow(agent, repository) {
     const canManage = this.canManageMarketplace();
     const agentRef = this.agentRefOf(agent);
@@ -1383,6 +1783,8 @@ export class MarketplaceModal {
     const name = document.createElement('span');
     name.className = 'marketplace-agent-name';
     name.textContent = displayName;
+    // Where the focus rests when the control that had it no longer exists.
+    name.setAttribute('tabindex', '-1');
     const alias = document.createElement('span');
     alias.className = 'marketplace-agent-alias';
     alias.hidden = true;
@@ -1430,7 +1832,7 @@ export class MarketplaceModal {
 
     const actions = document.createElement('div');
     actions.className = 'marketplace-agent-actions';
-    this.createActionButtons(actions, agent);
+    this.createActionButtons(actions, agent, this.singleInstance(agent));
     if (canManage) {
       const settingsItem = this.getAgentSettingsItem(agent);
       const settingsSlot = document.createElement('div');
@@ -1440,19 +1842,16 @@ export class MarketplaceModal {
         settingsButton.type = 'button';
         settingsButton.className = 'gray-button marketplace-action marketplace-agent-settings';
         settingsButton.dataset.agentSettingsKey = settingsItem.key;
+        settingsButton.dataset.agentTarget = agentRef;
         this.updateAgentSettingsButton(settingsButton, agent);
         settingsButton.textContent = 'Configure';
         settingsSlot.append(settingsButton);
       }
 
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = `gray-button marketplace-action marketplace-agent-toggle${agent.active ? ' active' : ''}`;
-      toggle.dataset.agentRef = agent.ref;
-      toggle.dataset.active = agent.active ? 'true' : 'false';
-      toggle.dataset.enableMode = currentMode;
-      toggle.textContent = agent.active ? 'Disable' : 'Enable';
-      controls.append(settingsSlot, actions, toggle);
+      const toggleSlot = document.createElement('div');
+      toggleSlot.className = 'marketplace-agent-toggle-slot';
+      toggleSlot.append(this.createToggleButton(agent, currentMode));
+      controls.append(settingsSlot, actions, toggleSlot);
     } else {
       controls.append(actions);
     }

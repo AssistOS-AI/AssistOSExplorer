@@ -42,14 +42,16 @@ const rowOf = (modal, ref) => elements(modal.agentsEl).find(item => item.dataset
 const buttonsIn = root => elements(root).filter(item => item.dataset.agentAction);
 const buttonOf = (root, action, alias = '') => buttonsIn(root).find(item => item.dataset.agentAction === action && item.dataset.agentAlias === alias);
 const noteOf = row => elements(row).find(item => item.className.startsWith('marketplace-agent-note'));
-const noteText = note => note.children.map(child => child.textContent).join(' ');
+const noteText = note => note.children.filter(child => !child.dataset.dismissNote).map(child => child.textContent).join(' ');
+// The state of an agent is the state of its instances, so a test that changes it changes them too.
+const withState = (item, state) => ({...item, ...state, instances: (item.instances || []).map(record => ({...record, status: state.status ?? record.status, running: state.running ?? record.running}))});
 const click = (modal, element, selector) => modal.handleAgentClick({target: {closest: value => (value === selector ? element : null)}});
 
 test('agents are grouped by their runtime state', () => {
     assert.equal(agentGroupKey(agent('repo/a')), 'running');
-    assert.equal(agentGroupKey(agent('repo/a', {status: 'starting', running: false})), 'running');
+    assert.equal(agentGroupKey(withState(agent('repo/a'), {status: 'starting', running: false})), 'running');
     for (const status of ['stopped', 'failed', 'paused', 'unknown']) {
-        assert.equal(agentGroupKey(agent('repo/a', {status, running: false})), 'stopped', status);
+        assert.equal(agentGroupKey(withState(agent('repo/a'), {status, running: false})), 'stopped', status);
     }
     assert.equal(agentGroupKey(disabledAgent('repo/a')), 'available');
 });
@@ -148,7 +150,7 @@ test('a pending action blocks repeated and other requests, reports acceptance ap
     accept();
     assert.equal(noteText(noteOf(row)), 'Restart accepted. Waiting for Ploinky to finish…');
     const after = structuredClone(modal.state.marketplace);
-    Object.assign(after.agents[0], {status: 'starting', running: false});
+    after.agents[0] = withState(after.agents[0], {status: 'starting', running: false});
     finish(after);
     await running;
     assert.equal(noteText(noteOf(row)), 'Restarted.');
@@ -165,7 +167,7 @@ test('a failed action stays on its row until dismissed and the state is still re
     modal.fetchMarketplaceHalf = async () => {
         reads += 1;
         const agents = structuredClone(modal.state.marketplace.agents);
-        Object.assign(agents[0], {status: 'failed', running: false});
+        agents[0] = withState(agents[0], {status: 'failed', running: false});
         return {agents};
     };
     modal.state.collapsedGroups = {stopped: true};
@@ -198,31 +200,39 @@ test('the pressed control keeps the focus wherever its row moves, also into a co
         const row = rowOf(modal, 'repo/a');
         const toggle = elements(row).find(item => item.dataset.agentRef);
         for (const control of [buttonOf(row, 'restart_agent'), toggle]) {
-            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? {...item, active: true, instances: [instance('')], ...from} : item))});
+            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? withState({...item, active: true, instances: [instance('')]}, from) : item))});
             control.focus();
             if (globalThis.document.activeElement !== control) continue; // its first group is the collapsed one
-            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? {...item, ...to} : item))});
+            modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents: modal.state.marketplace.agents.map(item => (item.ref === 'repo/a' ? withState({...item, ...to}, to) : item))});
             assert.equal(rowOf(modal, 'repo/a'), row);
             assert.equal(globalThis.document.activeElement, control, JSON.stringify([from.status, to.status, collapsed]));
         }
     }
 });
 
-test('a failed Enable or Disable is shown on its row for every kind of instance', async (t) => {
-    for (const instances of [[instance('')], [instance('blue')], [instance('blue'), instance('green')], [instance(''), instance('blue')]]) {
+test('a failed Enable or Disable is shown for its agent, or on the line of its instance', async (t) => {
+    for (const instances of [[instance('')], [instance('blue')], [instance('blue', {containerName: 'c-blue'}), instance('green', {containerName: 'c-green'})]]) {
         const modal = await createModal(t, [agent('repo/a', {instances})]);
         modal.requestMarketplace = async () => { throw new Error('disable refused'); };
         modal.fetchMarketplaceHalf = async () => ({agents: structuredClone(modal.state.marketplace.agents)});
         const row = rowOf(modal, 'repo/a');
-        await click(modal, elements(row).find(item => item.dataset.agentRef), '[data-agent-ref]');
-        const note = row.querySelector('.marketplace-agent-note');
-        assert.equal(note.hidden, false, instances.map(item => item.alias).join());
-        assert.match(noteText(note), /disable refused/);
         const lines = elements(row).filter(item => item.className === 'marketplace-agent-instance');
-        assert.ok(lines.every(line => noteOf(line).hidden), 'it belongs to the agent, not to one instance');
-        await click(modal, elements(note).find(item => item.dataset.dismissNote), '[data-dismiss-note]');
-        assert.equal(row.querySelector('.marketplace-agent-note').hidden, true);
-        assert.equal(globalThis.document.activeElement, elements(row).find(item => item.dataset.agentRef));
+        if (instances.length === 1) {
+            await click(modal, elements(row).find(item => item.dataset.agentRef), '[data-agent-ref]');
+            const note = row.querySelector('.marketplace-agent-note');
+            assert.equal(note.hidden, false, instances.map(item => item.alias).join());
+            assert.match(noteText(note), /disable refused/);
+            await click(modal, elements(note).find(item => item.dataset.dismissNote), '[data-dismiss-note]');
+            assert.equal(row.querySelector('.marketplace-agent-note').hidden, true);
+            assert.equal(globalThis.document.activeElement, elements(row).find(item => item.dataset.agentRef));
+        } else {
+            // With several instances the row toggle is hidden: each line disables its own instance.
+            assert.equal(elements(row).find(item => item.dataset.agentRef).hidden, true);
+            await click(modal, elements(lines[1]).find(item => 'agentDisable' in item.dataset), '[data-agent-disable]');
+            assert.match(noteText(noteOf(lines[1])), /disable refused/);
+            assert.equal(noteOf(lines[0]).hidden, true);
+            assert.equal(noteOf(row).hidden, true, 'it belongs to the instance, not to the agent');
+        }
     }
 });
 
