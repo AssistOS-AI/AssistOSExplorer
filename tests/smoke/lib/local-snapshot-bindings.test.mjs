@@ -834,3 +834,94 @@ for (const root of ["/srv/it's $HOME `x` ${y} \"q\"", '/Volumes/Ünïcode ws/ñ 
     assert.equal(check.status, 0, check.stderr);
   });
 }
+
+// A real Box: every agent container binds the workspace root onto itself (Ploinky agentHomeLayout.js), which protects the
+// whole workspace, and the Box itself adds two read-only binds inside it: the empty host-state skeleton over .ploinky-box
+// (hostStateMaskMount) and the invoking Ploinky checkout over itself (checkoutShadowMount).
+function standardBox(f) {
+  fs.mkdirSync(path.join(f.root, '.ploinky-box/empty'), { recursive: true });
+  for (const container of f.containers) container.mounts.push(bind(f.root, f.root, true));
+  const ploinky = f.options.repositories.ploinky.repositoryPath;
+  const mask = bind(`${f.root}/.ploinky-box/empty`, `${f.root}/.ploinky-box`);
+  const shadow = bind(ploinky, ploinky);
+  f.outerMounts.push(mask, shadow);
+  return { mask, shadow, ploinky };
+}
+
+test('the Box\'s own host-state mask and checkout shadow are accepted when agents bind the workspace onto itself', t => {
+  const f = fixture(t);
+  standardBox(f);
+  assert.equal(collect(f).explorer.active, true);
+  assert.equal(collect(f).roboTeamAgent.active, true);
+});
+
+test('with the workspace protected, any other mount inside it is still refused, with or without the standard two', t => {
+  for (const withStandard of [false, true]) {
+    for (const [label, add] of [
+      ['a read-only foreign bind inside the workspace', f => f.outerMounts.push(bind(`${f.root}-foreign`, `${f.root}/foreign`))],
+      ['a read-only bind over .ploinky', f => f.outerMounts.push(bind(`${f.root}-foreign`, `${f.root}/.ploinky`))],
+      ['a second bind under the mask', f => f.outerMounts.push(bind(`${f.root}-foreign`, `${f.root}/.ploinky-box/empty`))],
+      ['a writable bind inside the workspace', f => f.outerMounts.push(bind(`${f.root}-foreign`, `${f.root}/rw-extra`, true))],
+      ['another read-only bind of a workspace folder onto itself', f => f.outerMounts.push(bind(`${f.root}/AdvancedLanguageAgent`, `${f.root}/AdvancedLanguageAgent`))],
+    ]) {
+      const f = fixture(t);
+      if (withStandard) standardBox(f); else for (const container of f.containers) container.mounts.push(bind(f.root, f.root, true));
+      add(f);
+      assert.throws(() => collect(f), /mount shadowing/, `${label} (standard mounts ${withStandard ? 'present' : 'absent'})`);
+    }
+  }
+});
+
+for (const [label, change, pattern] of [
+  ['a writable mask', ({ mask }) => { mask.RW = true; }, /exact verified read-only source mount at .*\.ploinky-box/],
+  ['a mask from another source', ({ mask, ploinky }) => { mask.Source = `${ploinky}/Agent`; }, /exact verified read-only source mount at .*\.ploinky-box/],
+  ['a mask whose source is spelled through a link', ({ mask }, f) => {
+    fs.symlinkSync(`${f.root}/.ploinky-box/empty`, `${f.root}/.ploinky-box/alias`);
+    mask.Source = `${f.root}/.ploinky-box/alias`;
+  }, /exact verified read-only source mount at .*\.ploinky-box/],
+  ['a mask that is not a bind', ({ mask }) => { mask.Type = 'volume'; }, /exact verified read-only source mount/],
+  ['a mask whose empty directory is itself a link to a foreign directory, with the source spelled exactly', (mounts, f) => {
+    fs.rmSync(`${f.root}/.ploinky-box/empty`, { recursive: true });
+    fs.symlinkSync(`${f.root}-foreign`, `${f.root}/.ploinky-box/empty`);
+  }, /exact verified read-only source mount at .*\.ploinky-box/],
+  ['a shadow that is not a bind', ({ shadow }) => { shadow.Type = 'volume'; }, /exact verified read-only source mount at .*ploinky/],
+  ['a shadow whose source is spelled through a link to the checkout', ({ shadow, ploinky }, f) => {
+    fs.symlinkSync(ploinky, `${f.root}/ploinky-alias`);
+    shadow.Source = `${f.root}/ploinky-alias`;
+  }, /exact verified read-only source mount at .*ploinky/],
+  ['a writable shadow', ({ shadow }) => { shadow.RW = true; }, /exact verified read-only source mount at .*ploinky/],
+  ['a shadow from another source', ({ shadow }, f) => { shadow.Source = `${f.root}-foreign`; }, /exact verified read-only source mount at .*ploinky/],
+]) {
+  test(`${label} is refused even though the standard mounts are otherwise expected`, t => {
+    const f = fixture(t);
+    const mounts = standardBox(f);
+    fs.mkdirSync(`${f.root}-foreign`, { recursive: true });
+    t.after(() => fs.rmSync(`${f.root}-foreign`, { recursive: true, force: true }));
+    change(mounts, f);
+    assert.throws(() => collect(f), pattern);
+  });
+}
+
+test('a duplicated mask is refused, and a bind of another repository over a checkout path in the workspace is refused', t => {
+  const f = fixture(t);
+  const { mask } = standardBox(f);
+  f.outerMounts.push({ ...mask });
+  assert.throws(() => collect(f), /exact verified read-only source mount at .*\.ploinky-box/);
+  const g = fixture(t);
+  standardBox(g);
+  g.outerMounts.push(bind(`${g.root}/achillesAgentLib`, `${g.root}/AssistOSExplorer`));
+  assert.throws(() => collect(g), /mount shadowing/);
+});
+
+test('a duplicated shadow is refused, and the refusal names the Ploinky checkout, not the mask', t => {
+  const f = fixture(t);
+  const { shadow, ploinky } = standardBox(f);
+  f.outerMounts.push({ ...shadow });
+  assert.throws(() => collect(f), error => error.message.endsWith(`exact verified read-only source mount at ${ploinky}.`));
+});
+
+test('a Box without the standard mounts is not made to fail by their absence', t => {
+  const f = fixture(t);
+  for (const container of f.containers) container.mounts.push(bind(f.root, f.root, true));
+  assert.equal(collect(f).explorer.active, true);
+});

@@ -4,7 +4,7 @@ export const FREE_COPILOT_MODEL = 'soul-gateway/openrouter-free/nvidia/nemotron-
 const BASE = '/base-agent-additional-server/roboTeamAgent/3001';
 
 export function requiresFreeCopilotSetup(spec) {
-    return /(?:^|\/)(?:\d+-copilot[^/]*|07-live-sessions|08-robowork-restart|70-copilot-semantic-routing)\.spec\.mjs$/u.test(spec);
+    return /(?:^|\/)(?:\d+-copilot[^/]*|07-live-sessions|08-robowork-restart|09-robot-agent-restart|70-copilot-semantic-routing)\.spec\.mjs$/u.test(spec);
 }
 
 export function requireFreeCopilotSetup(env = process.env) {

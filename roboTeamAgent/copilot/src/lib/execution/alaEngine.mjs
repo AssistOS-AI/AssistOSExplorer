@@ -12,7 +12,8 @@ import * as workspaceSettings from '../config/achillesSettings.mjs';
 import { acquireExecutionLease } from '../storage/workspaceStateLock.mjs';
 import { errorFields, logDiagnostic } from '../storage/copilotDiagnostics.mjs';
 import { ACHILLES_PRIVATE_DIRECTORY_NAME, resolveAchillesWorkspaceRoot } from '../storage/privateDataRoot.mjs';
-import { createPloinkyTaskContext } from '../ploinky/ploinkyTaskContext.mjs';
+import { createPloinkyTaskContext, probeAgentLifecycle } from '../ploinky/ploinkyTaskContext.mjs';
+import { agentLifecycleClient } from '../../../../server/agent-lifecycle-client.mjs';
 import { createSanitizer } from '../skillRuntimePolicy.mjs';
 import { webchatTurnLogUrl } from '../webchat/webchatTurnLog.mjs';
 import { codingAgentLabel } from '../webchat/webchatProgressState.mjs';
@@ -75,7 +76,7 @@ export function alaFailureText(code, diagnostics = '') {
 
 export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settings = workspaceSettings,
     interactions, backgroundTasks, installation, execution = {}, webchatLogsBase = '', modelCache = null, livePublisher = null,
-    roboWork = new RoboWorkClient() } = {}) {
+    roboWork = new RoboWorkClient(), lifecycleClient = null } = {}) {
     if (!sessionStore || !skillCatalog) throw new TypeError('ALA requires a session store and Anthropic skill catalog.');
     const active = new Set();
     let closed = false;
@@ -217,7 +218,11 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             if (['pi', 'omp', 'vibe', 'agy'].includes(backend) && permissionMode === 'ask-for-approval') {
                 throw new Error(`${codingAgentLabel(backend)} does not support ask-for-approval; select full-access or use Codex, OpenCode or Claude Code.`);
             }
-            const snapshot = await skillCatalog.refresh(sessionId, { execution: true, cwd });
+            // One scope probe per execution: the catalog resolves twice in a turn and must agree. Nothing is kept between executions.
+            const lifecycle = lifecycleClient || await agentLifecycleClient(env).catch(() => null);
+            const agentLifecycle = await probeAgentLifecycle({ client: lifecycle, workingFolder: path.relative(config.workspaceRoot, cwd),
+                onDiagnostic: message => emit({ type: 'diagnostic', category: 'skill-catalog', message }) });
+            const snapshot = await skillCatalog.refresh(sessionId, { execution: true, cwd, agentLifecycle });
             catalogRelease = snapshot.release;
             if (snapshot.revision) await emit({ type: 'skill-catalog', revision: snapshot.revision, policyVersion: snapshot.policyVersion });
             for (const diagnostic of snapshot.diagnostics || []) await emit({ type: 'diagnostic', category: 'skill-catalog', message: `${diagnostic.state}: ${diagnostic.message}` });
@@ -252,7 +257,8 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
                 origin: structuredClone(context.origin || context.webchatOrigin || {}) };
             // A turn that runs in another agent's container keeps its callback sockets under /data, which that
             // container sees through the workspace.
-            scriptContext = await createPloinkyTaskContext({ context: captured, robotId: config.robotId,
+            scriptContext = await createPloinkyTaskContext({ context: captured, robotId: config.robotId, robotName,
+                workspaceRoot: config.workspaceRoot, lifecycleClient: agentLifecycle ? lifecycle : null,
                 env, onTask: (task) => backgroundTasks?.observeScriptTask(task, captured) });
             let nativePrompt = buildNativePrompt({ prompt, resume: config.resume,
                 selectedSkillName: selected?.name, systemPrompt: execution.systemPrompt });

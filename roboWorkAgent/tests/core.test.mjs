@@ -292,6 +292,27 @@ test('callback capability gates access and relays pending/replied JSON', async t
     assert.deepEqual(await response, { status: 200, body: { answer: 'yes' } }); assert.equal(channels.list().length, 0);
 });
 
+test('ploinky-runtime channel accepts the agent lifecycle path with the run token and refuses unknown paths', async t => {
+    const { paths } = await fixture(t);
+    const channels = new RunChannels({ directory: path.join(paths.dataDir, 'channels'), definitions: [{ name: 'ploinky-runtime', context: {} }] });
+    const [mount] = await channels.prepare(); t.after(() => channels.close());
+    const { token } = JSON.parse(await fs.readFile(path.join(mount.source, 'context.json'), 'utf8'));
+    const request = (route, capability) => new Promise((resolve, reject) => {
+        const req = http.request({ socketPath: path.join(mount.source, 'request.sock'), method: 'POST', path: route,
+            headers: { 'x-task-capability': capability } }, res => { let text = ''; res.on('data', chunk => { text += chunk; }); res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) })); });
+        req.on('error', reject); req.end(JSON.stringify({ operation: 'start', agent: 'demo' }));
+    });
+    assert.equal((await request('/agent-lifecycle2', token)).status, 403);
+    assert.equal((await request('/agent-lifecycle', 'wrong')).status, 403);
+    assert.equal(channels.list().length, 0);
+    const response = request('/agent-lifecycle', token);
+    for (let attempt = 0; attempt < 30 && !channels.list().length; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    const [callback] = channels.list();
+    assert.equal(callback.path, '/agent-lifecycle'); assert.equal(callback.body.agent, 'demo');
+    await channels.reply({ id: callback.id, status: 200, body: { ok: true } });
+    assert.deepEqual(await response, { status: 200, body: { ok: true } }); assert.equal(channels.list().length, 0);
+});
+
 test('native environment excludes service credentials and unrelated variables', () => {
     const env = nativeEnvironment({ PATH: '/bin', PLOINKY_AGENT_SECRET: 'forbidden', ROBOWORK_INTERNAL_TOKEN: 'forbidden', API_KEY: 'forbidden', NODE_OPTIONS: '--bad' }, '/home/aaa');
     assert.equal(env.HOME, '/home/aaa'); assert.equal(env.USER, 'aaa'); assert.equal(env.ALA_SANDBOX_HOME, '/home/aaa');

@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {loadMarketplaceModal} from '../helpers/marketplaceModal.js';
+import {Element, elements} from '../helpers/marketplaceDom.js';
+import {
+    LIFECYCLE_LABEL_MAX,
+    agentLastAction,
+    lifecycleSentence,
+} from '../../IDE-plugins/marketplace/components/marketplace-modal/marketplaceAgentModel.js';
 
 test('Marketplace status and busy updates do not rebuild reactive child components', async () => {
     const {MarketplaceModal} = await loadMarketplaceModal();
@@ -561,4 +567,190 @@ test('Marketplace unload stops accepted activation observation without fetching 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.method, 'POST');
     assert.equal(modal.agentActivationController, null);
+});
+
+// The note under an agent row (or an instance line) that says who last restarted or reinstalled it, and
+// when. The Router sends `lastLifecycle` to administrators only, and an older Router sends none.
+// The time is shown in the viewer's time zone, so the expected text is derived from local dates.
+const THIS_YEAR = new Date().getFullYear();
+const at = new Date(THIS_YEAR, 11, 3, 10, 42).toISOString();
+const lifecycle = (extra = {}) => ({
+    action: 'restart_agent', result: 'succeeded', at,
+    actor: {kind: 'agent', via: 'AchillesIDE/roboTeamAgent', label: 'Ada'}, ...extra,
+});
+const available = {available: true};
+const instance = (alias, extra = {}) => ({alias, status: 'running', running: true, restart: available, reinstall: available, ...extra});
+const marketplaceAgent = (instances, extra = {}) => ({
+    ref: 'repo/a', repo: 'repo', name: 'a', active: true, status: 'running', running: true, instances, ...extra,
+});
+
+async function mountedMarketplace(t, agents) {
+    const originalDocument = globalThis.document;
+    globalThis.document = {createElement: tag => new Element(tag), activeElement: null};
+    const {MarketplaceModal} = await loadMarketplaceModal();
+    const modal = new MarketplaceModal({querySelector() {}}, () => {});
+    Object.assign(modal, {
+        repositoriesEl: new Element('div'), agentsEl: new Element('div'), statusEl: new Element('div'),
+        noticeEl: new Element('p'), agentSearchInput: new Element('input'), repoSearchInput: new Element('input'),
+        listViewEl: new Element('section'), detailsViewEl: Object.assign(new Element('section'), {hidden: true}),
+        detailsTitleEl: new Element('h2'), detailsBodyEl: new Element('div'),
+    });
+    modal.listViewEl.append(modal.statusEl, modal.noticeEl, modal.agentSearchInput, modal.agentsEl);
+    modal.scheduleAgentStatusRefresh = () => {};
+    modal.state.marketplace = {
+        repositories: [{name: 'repo', kind: 'agents', installed: true}], agents,
+        permissions: {canManage: true, canRestart: true, canReinstall: true, production: false},
+    };
+    t.after(() => {
+        if (originalDocument === undefined) delete globalThis.document;
+        else globalThis.document = originalDocument;
+    });
+    modal.renderState();
+    return modal;
+}
+
+const showAgents = (modal, agents) => modal.applyMarketplaceSnapshot({...modal.state.marketplace, agents});
+const lastActionsOf = root => elements(root).filter(item => item.className === 'marketplace-agent-last-action');
+const agentRowOf = modal => elements(modal.agentsEl).find(item => item.dataset.marketplaceAgentRef === 'repo/a');
+
+test('Marketplace words the last Restart or Reinstall with its actor and time', () => {
+    const sentence = (extra) => lifecycleSentence(lifecycle(extra));
+    assert.equal(sentence(), 'Restarted by robot Ada, 3 Dec 10:42');
+    assert.equal(sentence({action: 'reinstall_agent'}), 'Reinstalled by robot Ada, 3 Dec 10:42');
+    assert.equal(sentence({action: 'reinstall_agent', result: 'failed', actor: {kind: 'admin', user: 'admin@example.com'}}),
+        'Reinstall by admin@example.com failed, 3 Dec 10:42');
+    assert.equal(sentence({result: 'failed', code: 'agent_source_changed'}), 'Restart by robot Ada failed, 3 Dec 10:42');
+    // Without a name the actor is still told apart by kind; an old year is not left implicit.
+    assert.equal(sentence({actor: {kind: 'agent'}}), 'Restarted by an agent, 3 Dec 10:42');
+    assert.equal(sentence({actor: {kind: 'agent', via: 'AchillesIDE/roboTeamAgent'}}), 'Restarted by agent AchillesIDE/roboTeamAgent, 3 Dec 10:42');
+    assert.equal(sentence({actor: {kind: 'admin'}}), 'Restarted by an administrator, 3 Dec 10:42');
+    assert.equal(lifecycleSentence(lifecycle({at: new Date(THIS_YEAR - 1, 0, 9, 7, 5).toISOString()})),
+        `Restarted by robot Ada, 9 Jan ${THIS_YEAR - 1} 07:05`);
+    assert.equal(lifecycleSentence(lifecycle({at: 'not a time'})), 'Restarted by robot Ada');
+});
+
+test('Marketplace shows no last-action sentence for a record it cannot read', () => {
+    assert.equal(lifecycleSentence(undefined), '');
+    assert.equal(lifecycleSentence(null), '');
+    assert.equal(lifecycleSentence('restart_agent'), '');
+    assert.equal(lifecycleSentence(lifecycle({action: 'enable_agent'})), '');
+    assert.equal(lifecycleSentence(lifecycle({action: 'constructor'})), '');
+    assert.equal(lifecycleSentence(lifecycle({result: 'pending'})), '');
+    assert.equal(lifecycleSentence(lifecycle({actor: {kind: 'system', label: 'x'}})), '');
+    assert.equal(lifecycleSentence(lifecycle({actor: null})), '');
+    assert.equal(agentLastAction(marketplaceAgent([instance('')])), '');
+    assert.equal(agentLastAction({active: false, instances: [instance('', {lastLifecycle: lifecycle()})]}), '');
+    assert.equal(agentLastAction({active: true, lastLifecycle: lifecycle()}), '', 'only an instance carries the record');
+});
+
+test('Marketplace cuts a 200-character label to 64 characters and keeps it plain text', () => {
+    const long = 'x'.repeat(200);
+    const robot = lifecycleSentence(lifecycle({actor: {kind: 'agent', label: long}}));
+    assert.equal(robot, `Restarted by robot ${'x'.repeat(LIFECYCLE_LABEL_MAX)}, 3 Dec 10:42`);
+    assert.equal(LIFECYCLE_LABEL_MAX, 64);
+    assert.doesNotMatch(robot, /x{65}/);
+    const admin = lifecycleSentence(lifecycle({actor: {kind: 'admin', user: `${long}@example.com`}}));
+    assert.doesNotMatch(admin, /x{65}/);
+    assert.equal(admin, `Restarted by ${'x'.repeat(64)}, 3 Dec 10:42`);
+    // The cut counts characters, not UTF-16 units, so a pair is not split.
+    const emoji = lifecycleSentence(lifecycle({actor: {kind: 'agent', label: '\u{1F916}'.repeat(100)}}));
+    assert.equal(Array.from(emoji.split(', ')[0].replace('Restarted by robot ', '')).length, 64);
+    // Markup stays literal characters; line breaks and bidirectional controls do not reach the sentence.
+    const markup = '<img src=x onerror=alert(1)>';
+    assert.equal(lifecycleSentence(lifecycle({actor: {kind: 'agent', label: markup}})), `Restarted by robot ${markup}, 3 Dec 10:42`);
+    assert.equal(lifecycleSentence(lifecycle({actor: {kind: 'agent', label: 'Ada\n\u202Eevil\tbot'}})),
+        'Restarted by robot Ada evil bot, 3 Dec 10:42');
+});
+
+test('Marketplace shows the last action of a single-instance agent on its row and removes it with the record', async (t) => {
+    const modal = await mountedMarketplace(t, [marketplaceAgent([instance('', {lastLifecycle: lifecycle()})])]);
+    const row = agentRowOf(modal);
+    const [note, ...others] = lastActionsOf(row);
+    assert.equal(others.length, 0);
+    assert.equal(note.hidden, false);
+    assert.equal(note.textContent, 'Restarted by robot Ada, 3 Dec 10:42');
+    assert.equal(note.role, undefined, 'a poll that repeats the sentence must not announce it again');
+    assert.equal(note.parentNode, row, 'a full-width child of the row, outside the state and controls columns');
+    assert.deepEqual(row.children.slice(0, 3).map(child => child.className.split(' ')[0]),
+        ['marketplace-identity', 'marketplace-agent-status', 'marketplace-agent-controls']);
+
+    showAgents(modal, [marketplaceAgent([instance('', {lastLifecycle: lifecycle({
+        action: 'reinstall_agent', result: 'failed', actor: {kind: 'admin', user: 'admin@example.com'},
+    })})])]);
+    assert.equal(agentRowOf(modal), row, 'the row is updated in place');
+    assert.equal(lastActionsOf(row)[0], note);
+    assert.equal(note.textContent, 'Reinstall by admin@example.com failed, 3 Dec 10:42');
+
+    showAgents(modal, [marketplaceAgent([instance('')])]);
+    assert.equal(note.hidden, true);
+    assert.equal(note.textContent, '');
+});
+
+test('Marketplace renders a label as text, never as markup', async (t) => {
+    const label = '<b onclick="steal()">Ada</b>';
+    const modal = await mountedMarketplace(t, [marketplaceAgent([instance('', {
+        lastLifecycle: lifecycle({actor: {kind: 'agent', label}}),
+    })])]);
+    const [note] = lastActionsOf(agentRowOf(modal));
+    assert.equal(note.textContent, `Restarted by robot ${label}, 3 Dec 10:42`);
+    assert.equal(note.children.length, 0, 'the sentence is one text node, not parsed markup');
+
+    // From here any markup assignment on the note is a failure; a 200-character markup label is cut at the element too.
+    Object.defineProperty(note, 'innerHTML', {set() { throw new Error('the note must not be set as markup'); }});
+    const long = `<i>${'y'.repeat(200)}</i>`;
+    showAgents(modal, [marketplaceAgent([instance('', {lastLifecycle: lifecycle({actor: {kind: 'agent', label: long}})})])]);
+    assert.equal(note.textContent, `Restarted by robot <i>${'y'.repeat(61)}, 3 Dec 10:42`);
+});
+
+test('Marketplace shows the last action of each instance of a multi-instance agent on its own line', async (t) => {
+    const modal = await mountedMarketplace(t, [marketplaceAgent([
+        instance('', {lastLifecycle: lifecycle()}),
+        instance('blue', {lastLifecycle: lifecycle({action: 'reinstall_agent', result: 'failed', actor: {kind: 'admin', user: 'admin@example.com'}})}),
+        instance('green'),
+    ])]);
+    const row = agentRowOf(modal);
+    const lines = elements(row).filter(item => item.className === 'marketplace-agent-instance');
+    assert.equal(lines.length, 3);
+    const notes = lines.map(line => lastActionsOf(line));
+    assert.deepEqual(notes.map(list => list.length), [1, 1, 1]);
+    assert.deepEqual(notes.map(([note]) => note.textContent), [
+        'Restarted by robot Ada, 3 Dec 10:42', 'Reinstall by admin@example.com failed, 3 Dec 10:42', '',
+    ]);
+    assert.deepEqual(notes.map(([note]) => note.hidden), [false, false, true]);
+    const rowNote = row.children.find(child => child.className === 'marketplace-agent-last-action');
+    assert.equal(rowNote.hidden, true, 'with several instances the row itself carries no sentence');
+    assert.equal(rowNote.textContent, '');
+
+    showAgents(modal, [marketplaceAgent([
+        instance('', {lastLifecycle: lifecycle()}), instance('blue'), instance('green'),
+    ])]);
+    assert.deepEqual(lines.map(line => lastActionsOf(line)[0].hidden), [false, true, true]);
+    assert.equal(lastActionsOf(lines[1])[0].textContent, '');
+
+    // Back to one instance: the row carries the sentence again and the lines are gone.
+    showAgents(modal, [marketplaceAgent([instance('blue', {lastLifecycle: lifecycle({actor: {kind: 'agent', label: 'Bo'}})})])]);
+    assert.equal(rowNote.hidden, false);
+    assert.equal(rowNote.textContent, 'Restarted by robot Bo, 3 Dec 10:42');
+});
+
+test('Marketplace keeps the focus on a control while the last-action note changes', async (t) => {
+    const modal = await mountedMarketplace(t, [marketplaceAgent([instance('')])]);
+    const row = agentRowOf(modal);
+    const restart = elements(row).find(item => item.dataset.agentAction === 'restart_agent');
+    restart.focus();
+    assert.equal(globalThis.document.activeElement, restart);
+    showAgents(modal, [marketplaceAgent([instance('', {lastLifecycle: lifecycle()})])]);
+    assert.equal(globalThis.document.activeElement, restart);
+    assert.equal(lastActionsOf(row)[0].textContent, 'Restarted by robot Ada, 3 Dec 10:42');
+    showAgents(modal, [marketplaceAgent([instance('')])]);
+    assert.equal(globalThis.document.activeElement, restart);
+});
+
+test('Marketplace stylesheet places the last-action note across the row without moving its columns', async () => {
+    const {readFile} = await import('node:fs/promises');
+    const css = await readFile(new URL('../../IDE-plugins/marketplace/components/marketplace-modal/marketplace-modal.css', import.meta.url), 'utf8');
+    assert.match(css, /\.marketplace-agent-note,\s*marketplace-modal \.marketplace-agent-last-action\s*\{\s*grid-column: 1 \/ -1;/);
+    assert.match(css, /marketplace-modal \.marketplace-agent-row\s*\{\s*grid-template-columns: minmax\(0, 1fr\) 92px auto;/);
+    assert.doesNotMatch(css, /\.marketplace-agent-last-action\s*\{[^}]*display:/);
+    assert.doesNotMatch(css, /\.marketplace-agent-last-action\s*\{[^}]*#[0-9a-f]{3,6}/i);
 });

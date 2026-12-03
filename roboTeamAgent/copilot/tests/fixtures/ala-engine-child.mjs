@@ -119,6 +119,21 @@ if (prompt.includes('FORCED_FAILURE')) {
             request.end(JSON.stringify({ question: 'Which one?' }));
         });
     }
+    // A robot listing the agents it may restart posts to the run's agent-lifecycle callback.
+    let lifecycle = null;
+    if (prompt.includes('AGENT_LIFECYCLE_LIST')) {
+        const { token } = JSON.parse(await fs.readFile(path.join(folder, 'context.json'), 'utf8'));
+        lifecycle = await new Promise((resolve, reject) => {
+            const request = http.request({ socketPath: path.join(folder, 'request.sock'), path: '/agent-lifecycle', method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-task-capability': token } }, (response) => {
+                let body = '';
+                response.on('data', (chunk) => { body += chunk; });
+                response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(body) }));
+            });
+            request.on('error', reject);
+            request.end(JSON.stringify({ op: 'list' }));
+        });
+    }
     let openCodeModels = [];
     if (backend === 'opencode') {
         const { SoulGateway } = await import(pathToFileURL(path.join(home, '.config/opencode/plugins/soul-gateway.js')));
@@ -130,7 +145,7 @@ if (prompt.includes('FORCED_FAILURE')) {
         } finally { await plugin.dispose(); }
     }
     const output = JSON.stringify({ prompt, skill: args.includes('--skill') ? value('--skill') : null, choice, resumed: args.includes('--resume-session'), config,
-        openCodeModels, humanInput, folders: args.flatMap((value, index) => value === '--folder' ? [{ source: args[index + 1], alias: args[index + 2] === 'as' ? args[index + 3] : null,
+        openCodeModels, humanInput, lifecycle, folders: args.flatMap((value, index) => value === '--folder' ? [{ source: args[index + 1], alias: args[index + 2] === 'as' ? args[index + 3] : null,
             ...(args[index + 2] === 'at' ? { target: args[index + 3], expose: args[index + 4] === 'expose' } : {}),
             ...(args[index + 2] === 'as' ? { expose: args[index + 4] === 'expose' } : {}) }] : []),
         effortOverride: value('--effort') ?? null, repositories: process.env.ALA_TASK_REPOSITORIES, model: value('--model') || config.models[backend] || null, modelOverride: value('--model') || null, ca: value('--ca') || null,

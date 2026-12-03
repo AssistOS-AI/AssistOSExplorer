@@ -19,19 +19,19 @@ export function createRobotSkillCatalog({ context, sessionStore, workingDir, ini
         return { robot, policyId, policy, cwd: workingDir };
     }
     const api = {
-        async refresh(sessionId = initialSessionId, { execution = false, cwd } = {}) {
+        async refresh(sessionId = initialSessionId, { execution = false, cwd, agentLifecycle = false } = {}) {
             sessionId ||= (await sessionStore.ensureCurrentSession()).sessionId;
             const resolved = await policyFor(sessionId);
             let snapshot;
             try { snapshot = resolved.policy.mode === 'pinned' ? await context.skillsets.pinnedInventory(resolved.robot, resolved.policy)
-                : await context.skillsets.inventory(resolved.robot, { ...resolved, cwd: cwd || resolved.cwd, workflowSkills, workflowExecution });
+                : await context.skillsets.inventory(resolved.robot, { ...resolved, cwd: cwd || resolved.cwd, workflowSkills, workflowExecution, agentLifecycle });
             } catch (error) {
                 if (execution) throw error;
                 snapshot = { skills: [], policy: resolved.policy, policyVersion: resolved.policy.policyVersion, diagnostics: [{ state: 'unavailable', message: error.message }] };
             }
             catalogs.set(sessionId, snapshot.skills);
             if (!execution) return snapshot;
-            const captured = await installLiveSkills({ service: context.skillsets, robot: resolved.robot, policyId: resolved.policyId, sessionId, cwd: cwd || resolved.cwd, workflowSkills, workflowExecution });
+            const captured = await installLiveSkills({ service: context.skillsets, robot: resolved.robot, policyId: resolved.policyId, sessionId, cwd: cwd || resolved.cwd, workflowSkills, workflowExecution, agentLifecycle });
             const skills = captured.entries.map((entry) => ({ ...entry, enabled: true, type: 'anthropic',
                 skillDir: entry.sourcePath, skillFile: `${entry.sourcePath}/SKILL.md` }));
             const { release, ...record } = captured;

@@ -25,6 +25,7 @@
     }
   },
   "routerAccess": {
+    "agentLifecycle": true,
     "httpRoutes": [
       {
         "path": "/base-agent-additional-server/roboTeamAgent/3001/*",
