@@ -43,7 +43,9 @@ function deferred() {
     return { promise, resolve };
 }
 
-async function harness(t, interactions = {}, { workspaceAtRoot = false, execution = {}, webchatLogsBase = '', skillSnapshot = {}, livePublisher = null, backgroundTasks = undefined, roboWork = undefined } = {}) {
+async function harness(t, interactions = {}, { workspaceAtRoot = false, execution = {}, webchatLogsBase = '', skillSnapshot = {}, livePublisher = null, backgroundTasks = undefined, roboWork = undefined,
+    // The Router's lifecycle scope: by default nothing is available, so a turn neither adds restart-agent nor reaches a real client.
+    lifecycleClient = { async scope() { return { status: 200, body: { lifecycleScope: { available: false } } }; } } } = {}) {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'achilles-engine-'));
     const oldRoot = process.env.PLOINKY_WORKSPACE_ROOT;
     process.env.PLOINKY_WORKSPACE_ROOT = workspaceAtRoot ? workingDir : path.dirname(workingDir);
@@ -60,7 +62,8 @@ async function harness(t, interactions = {}, { workspaceAtRoot = false, executio
     const configFile = path.join(home, '.ala', 'config.json');
     const setModels = (models) => alaConfig.saveConfig(configFile, { codingAgent: 'codex', models, efforts: {} });
     await setModels({ codex: 'native-first' });
-    const catalog = { async refresh() { return { ...skillSnapshot, skills: records.map((record) => ({ ...record })),
+    const refreshCalls = [];
+    const catalog = { async refresh(_sessionId, options = {}) { refreshCalls.push(options); return { ...skillSnapshot, skills: records.map((record) => ({ ...record })),
         taskRepositories: records.filter((record) => record.enabled).map((record) => record.skillDir) }; } };
     const installation = {
         entryPath: childEntry, loadConfig: alaConfig.loadConfig,
@@ -72,11 +75,11 @@ async function harness(t, interactions = {}, { workspaceAtRoot = false, executio
     const standIn = roboWork ? null : await createRunManagerRoboWork({ workspaceRoot: process.env.PLOINKY_WORKSPACE_ROOT, home, childEntry,
         robot: { config: () => installation.loadConfig(configFile), agents: () => installation.discoverCodingAgents({ env: process.env }) } });
     const engine = createAlaEngine({ workingDir, sessionStore: store, skillCatalog: catalog, installation,
-        execution: { robotId, ...execution }, webchatLogsBase, livePublisher, backgroundTasks, roboWork: roboWork || standIn,
+        execution: { robotId, ...execution }, webchatLogsBase, livePublisher, backgroundTasks, roboWork: roboWork || standIn, lifecycleClient,
         settings: { readAchillesSettings: () => ({}), getPermissionMode: () => 'ask-for-approval' },
         interactions: { cancelTurn() {}, resolve() {}, ...interactions } });
     t.after(async () => { await engine.close(); await standIn?.close(); await fs.rm(workingDir, { recursive: true, force: true }); await fs.rm(home, { recursive: true, force: true }); });
-    return { workingDir, engine, store, installation, roboWork: standIn, sessionId: session.sessionId, home, configFile,
+    return { workingDir, engine, store, installation, refreshCalls, roboWork: standIn, sessionId: session.sessionId, home, configFile,
         setSkills: (next) => { records = next; }, setModels };
 }
 
@@ -707,4 +710,71 @@ test('a task delegated during the turn starts its run before the turn\'s run end
     assert.deepEqual(observed, ['remote-live-task']);
     assert.deepEqual(publisher.record.order, [['start', 'copilot-turn'], ['start', 'copilot-task'], ['end', 'copilot-task'], ['end', 'copilot-turn']]);
     assert.equal(publisher.record.starts[1].owner, owner, 'the task carries the turn\'s claim');
+});
+
+// The Router's lifecycle scope for a robot run. Every call is recorded; `available` is what the scope read answers.
+function lifecycleClientStandIn(available, calls) {
+    return {
+        async scope(input) { calls.push(['scope', input]); return { status: 200, body: { lifecycleScope: { available, agents: [] } } }; },
+        async start(input) { calls.push(['start', input]); return { status: 500, body: null }; },
+        async read(input) { calls.push(['read', input]); return { status: 500, body: null }; },
+    };
+}
+
+const workingFolderOf = async h => path.relative(await fs.realpath(path.dirname(h.workingDir)), await fs.realpath(h.workingDir));
+
+test('one lifecycle scope probe per execution with the working folder; the catalog is asked for restart-agent only when it is available', { timeout: 30000 }, async (t) => {
+    const calls = [];
+    const h = await harness(t, {}, { lifecycleClient: lifecycleClientStandIn(true, calls) });
+    const folder = await workingFolderOf(h);
+    assert.notEqual(folder, '');
+    await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'First turn' });
+    assert.deepEqual(calls, [['scope', { workingFolder: folder }]], 'one scope read, for this working folder');
+    assert.equal(h.refreshCalls.length, 1);
+    assert.equal(h.refreshCalls[0].execution, true);
+    assert.equal(h.refreshCalls[0].agentLifecycle, true);
+    await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Second turn' });
+    assert.equal(calls.filter(([method]) => method === 'scope').length, 2, 'one more per execution, nothing kept between them');
+    assert.deepEqual(calls.filter(([method]) => method !== 'scope'), []);
+});
+
+test('an unavailable lifecycle scope leaves the skill out and gives the relay no client', { timeout: 30000 }, async (t) => {
+    const calls = [];
+    const events = [];
+    const h = await harness(t, {}, { lifecycleClient: lifecycleClientStandIn(false, calls) });
+    const result = await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'AGENT_LIFECYCLE_LIST', onEvent: event => events.push(event) });
+    assert.equal(h.refreshCalls[0].agentLifecycle, false);
+    // The robot's own list callback reaches a relay without a client, so the scope is not read a second time.
+    assert.deepEqual(JSON.parse(result.outputText).lifecycle, { status: 200, body: { ok: false, error: 'agent_lifecycle_unavailable',
+        message: 'Agent restart is not available for this execution.' } });
+    assert.equal(calls.length, 1, 'only the probe read the scope');
+    assert.equal(events.some(event => event.type === 'diagnostic' && /restart-agent is omitted/.test(event.message)), false, 'an answer of "not available" is not an anomaly');
+});
+
+test('an available lifecycle scope gives the relay the client, which receives the run\'s own working folder', { timeout: 30000 }, async (t) => {
+    const calls = [];
+    const h = await harness(t, {}, { lifecycleClient: lifecycleClientStandIn(true, calls) });
+    const result = await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'AGENT_LIFECYCLE_LIST' });
+    const folder = await workingFolderOf(h);
+    assert.deepEqual(JSON.parse(result.outputText).lifecycle.body, { ok: true, available: true, agents: [] });
+    assert.deepEqual(calls, [['scope', { workingFolder: folder }], ['scope', { workingFolder: folder }]], 'the probe, then the robot\'s list');
+});
+
+test('a lifecycle probe that throws or answers without a scope omits the skill, emits one diagnostic and the turn proceeds', { timeout: 30000 }, async (t) => {
+    // The last case has no injected client, so the loader looks in an Agent library that does not hold the lifecycle client.
+    const library = await fs.mkdtemp(path.join(os.tmpdir(), 'achilles-agent-lib-'));
+    const previousLibrary = process.env.PLOINKY_AGENT_LIB_DIR;
+    process.env.PLOINKY_AGENT_LIB_DIR = library;
+    t.after(async () => {
+        if (previousLibrary === undefined) delete process.env.PLOINKY_AGENT_LIB_DIR; else process.env.PLOINKY_AGENT_LIB_DIR = previousLibrary;
+        await fs.rm(library, { recursive: true, force: true });
+    });
+    for (const client of [{ async scope() { throw new Error('router unreachable'); } }, { async scope() { return { status: 200, body: { agents: [] } }; } }, null]) {
+        const events = [];
+        const h = await harness(t, {}, { lifecycleClient: client });
+        const result = await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Proceed', onEvent: event => events.push(event) });
+        assert.equal(result.session.messages.at(-1).status, 'completed');
+        assert.equal(h.refreshCalls[0].agentLifecycle, false);
+        assert.equal(events.filter(event => event.type === 'diagnostic' && event.category === 'skill-catalog' && /restart-agent is omitted/.test(event.message)).length, 1);
+    }
 });

@@ -37,8 +37,9 @@ export class LiveSkillCatalog {
     constructor(service) { this.service = service; }
     root(robotId) { return path.join(this.service.robotStore.robotPath(robotId), 'runtime', 'skill-catalogs'); }
 
-    // workflowSkills adds list-workflows and launch-workflow, which only WebChat conversations receive.
-    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false } = {}) {
+    // workflowSkills adds list-workflows and launch-workflow, which only WebChat conversations receive. agentLifecycle adds
+    // restart-agent when the Router reported, for this execution, that the robot's working folder may restart agents.
+    async resolve(robot, policy, cwd, { workflowSkills = false, workflowExecution = false, agentLifecycle = false } = {}) {
         const workspace = await fs.realpath(this.service.workspaceRoot);
         const scope = await fs.realpath(policy.scopeRoot);
         if (scope !== path.resolve(policy.scopeRoot) || !inside(workspace, scope)) throw skillError('saved skill scope is outside the workspace');
@@ -147,7 +148,7 @@ export class LiveSkillCatalog {
         }
         entries.push(required);
         for (const name of [workflowExecution && 'report-task-blocked', policy.workflowCreator && 'workflow-creator', policy.allowsHumanInput && 'require-human-input',
-            ...(workflowSkills ? WEBCHAT_WORKFLOW_SKILLS : [])].filter(Boolean)) {
+            agentLifecycle === true && 'restart-agent', ...(workflowSkills ? WEBCHAT_WORKFLOW_SKILLS : [])].filter(Boolean)) {
             const root = await fs.realpath(copilotSkillsRoot);
             const sourcePath = await fs.realpath(path.join(root, name));
             if (!inside(root, sourcePath)) throw skillError(`Required ${name} skill is outside its repository`);
@@ -159,7 +160,7 @@ export class LiveSkillCatalog {
             entries.push({ ...inspected, identity: `required/${name}`, source: 'RoboFlow', sourceId: 'required',
                 sourcePath, owner: root, type: 'anthropic', required: true, readOnly: true,
                 ...(name === 'report-task-blocked' ? { executionOnly: true } : {}),
-                ...(name === 'report-task-blocked' || WEBCHAT_WORKFLOW_SKILLS.includes(name) ? { builtin: true } : {}),
+                ...(name === 'report-task-blocked' || name === 'restart-agent' || WEBCHAT_WORKFLOW_SKILLS.includes(name) ? { builtin: true } : {}),
                 enabled: true, explicit: true, state: 'selected' });
         }
         const groups = new Map();

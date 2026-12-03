@@ -21,12 +21,12 @@ const hiddenWorkspaceEntry = name => {
 
 // The execution lease serializes publication for one session. Different sessions
 // publish into different directories and never change the project's skill links.
-export async function installLiveSkills({ service, robot, policyId, sessionId, cwd, client, workflowSkills = false, workflowExecution = false }) {
+export async function installLiveSkills({ service, robot, policyId, sessionId, cwd, client, workflowSkills = false, workflowExecution = false, agentLifecycle = false }) {
     client ||= service.repositoriesClient || await repositoryClient();
     const policy = await service.policies.read(robot.id, policyId);
     if (!policy) throw new Error('Missing conversation skill policy');
     if (policy.mode === 'pinned') throw new Error('Pinned snapshots cannot be mounted as live skills; select current skills first');
-    const inventory = await service.live.resolve(robot, policy, cwd, { workflowSkills, workflowExecution });
+    const inventory = await service.live.resolve(robot, policy, cwd, { workflowSkills, workflowExecution, agentLifecycle });
     const repositories = await client.listRepositories();
     const entries = inventory.entries.filter(entry => entry.enabled).map(entry => ({ ...entry }));
     const options = service.workspaceRoot ? { env: { PLOINKY_WORKSPACE_ROOT: service.workspaceRoot } } : {};
