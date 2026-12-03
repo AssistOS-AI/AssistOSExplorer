@@ -1,5 +1,6 @@
 import { callDpu, callMonitor, historyFailureMessage } from './workspace-monitor-api.js';
 import { renderHistoryChart } from './workspace-monitor-charts.js';
+import { WorkspaceMonitorAgentLogs } from './workspace-monitor-agent-logs.js';
 import { WorkspaceMonitorLogs } from './workspace-monitor-logs.js';
 import { runtimeIsReady, WorkspaceMonitorResources } from './workspace-monitor-resources.js';
 
@@ -55,6 +56,11 @@ export class WorkspaceMonitorDashboard {
       callDpu,
       setStatus: (message) => this.setStatus(message)
     });
+    this.agentLogs = new WorkspaceMonitorAgentLogs(element, {
+      callMonitor,
+      setStatus: (message) => this.setStatus(message),
+      getStatus: () => this.status?.textContent
+    });
     this.resources = new WorkspaceMonitorResources(element, {
       onSelectionChange: () => void this.loadSelectedRuntimeHistory(),
       onSelectionCleared: () => void this.loadSelectedRuntimeHistory(),
@@ -71,6 +77,7 @@ export class WorkspaceMonitorDashboard {
   afterRender() {
     this.status = this.element.querySelector('[data-role="status"]');
     this.logs.initialize();
+    this.agentLogs.initialize();
     this.initializeHistoryWindow();
     this.initializeRuntimeHistoryWindow();
     for (const role of ['history-from', 'history-to', 'runtime-history-from', 'runtime-history-to']) {
@@ -110,6 +117,7 @@ export class WorkspaceMonitorDashboard {
       void this.loadSelectedRuntimeHistory();
     }
     if (tab === 'router' || tab === 'policy' || tab === 'dpu') void this.logs.start(tab);
+    if (tab === 'agents') void this.agentLogs.start();
   }
 
   setStatus(message) { if (this.status) this.status.textContent = message; }
@@ -118,6 +126,7 @@ export class WorkspaceMonitorDashboard {
     for (const controller of this.controllers.values()) controller.abort();
     this.controllers.clear();
     this.logs.stop();
+    this.agentLogs.stop();
   }
 
   startOverview() {

@@ -21,7 +21,8 @@
     "historicalRequiredCount": 25,
     "fresh-live-sessions": 2,
     "browserRegressionIdentities": 6,
-    "currentIdentityCount": 52,
+    "agentLogsIdentities": 2,
+    "currentIdentityCount": 54,
     "note": "The original counts and provenance describe the historical baseline only. Added identities have no prior execution result."
   },
   "commonControls": {
@@ -1319,6 +1320,68 @@
       "expectedExecutionOutcome": "passed",
       "executionAllowedByThisPlan": false,
       "acceptanceRule": "Currently not validated. Keep blocked or separately owned until its prerequisite/profile is selected; scope exclusion is never a pass."
+    },
+    {
+      "identity": "98-agent-logs-admin.spec.mjs::an administrator picks an agent, reads its output and searches the loaded lines",
+      "file": "98-agent-logs-admin.spec.mjs",
+      "sourceLine": 51,
+      "title": "an administrator picks an agent, reads its output and searches the loaded lines",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-agent-logs-98",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/98-agent-logs-admin.spec.mjs",
+        "title": "an administrator picks an agent, reads its output and searches the loaded lines",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:agent-logs wrapper selects both identities."
+      },
+      "requiredFlags": {
+        "SMOKE_AGENT_LOGS": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "Local or QA Explorer deployment with the workspace monitor agent enabled. Administrator and ordinary-user accounts. SMOKE_WORKSPACE_ROOT set to the deployed workspace root.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "Both identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
+    },
+    {
+      "identity": "98-agent-logs-admin.spec.mjs::a non-administrator session is not offered the Workspace monitor entry and is refused the agent log list tool",
+      "file": "98-agent-logs-admin.spec.mjs",
+      "sourceLine": 99,
+      "title": "a non-administrator session is not offered the Workspace monitor entry and is refused the agent log list tool",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-agent-logs-98",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/98-agent-logs-admin.spec.mjs",
+        "title": "a non-administrator session is not offered the Workspace monitor entry and is refused the agent log list tool",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:agent-logs wrapper selects both identities."
+      },
+      "requiredFlags": {
+        "SMOKE_AGENT_LOGS": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "Local or QA Explorer deployment with the workspace monitor agent enabled. Administrator and ordinary-user accounts. SMOKE_WORKSPACE_ROOT set to the deployed workspace root.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "Both identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
     }
   ]
 }

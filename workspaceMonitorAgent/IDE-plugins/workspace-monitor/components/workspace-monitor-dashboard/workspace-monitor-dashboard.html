@@ -23,6 +23,11 @@
                     </button>
                 </div>
                 <div class="workspace-monitor-tab-shell">
+                    <button type="button" class="workspace-monitor-tab" data-local-action="selectTab agents"
+                            data-tab="agents" role="tab" aria-selected="false">Agent Logs
+                    </button>
+                </div>
+                <div class="workspace-monitor-tab-shell">
                     <button type="button" class="workspace-monitor-tab" data-local-action="selectTab policy"
                             data-tab="policy" role="tab" aria-selected="false">Policy Audit
                     </button>
@@ -272,6 +277,70 @@
                     <button type="button" class="general-button secondary" data-role="router-log-reload">Reload</button>
                 </div>
                 <pre data-role="router-log"></pre>
+            </section>
+            <section class="monitor-panel" data-panel="agents" hidden>
+                <div class="log-toolbar agent-log-toolbar">
+                    <select data-role="agent-log-agents" aria-label="Agent"></select>
+                    <input type="search" data-role="agent-log-search" aria-label="Search loaded lines"
+                           placeholder="Search loaded lines" autocomplete="off">
+                    <span class="agent-log-counter" data-role="agent-log-counter" aria-live="polite"></span>
+                    <button type="button" class="general-button secondary" data-role="agent-log-prev" disabled>Prev
+                    </button>
+                    <button type="button" class="general-button secondary" data-role="agent-log-next" disabled>Next
+                    </button>
+                    <button type="button" class="general-button secondary" data-role="agent-log-reload">Reload</button>
+                </div>
+                <div class="log-toolbar agent-log-toolbar agent-log-options">
+                    <label class="agent-log-lines">Lines
+                        <select data-role="agent-log-lines" aria-label="Number of lines">
+                            <option value="200">200</option>
+                            <option value="500" selected>500</option>
+                            <option value="1000">1,000</option>
+                            <option value="5000">5,000</option>
+                        </select>
+                    </label>
+                    <div class="agent-log-streams" data-role="agent-log-streams" role="group" aria-label="Stream filter"
+                         hidden>
+                        <button type="button" class="general-button secondary agent-log-toggle"
+                                data-role="agent-log-stream-all" aria-pressed="true">All
+                        </button>
+                        <button type="button" class="general-button secondary agent-log-toggle"
+                                data-role="agent-log-stream-stdout" aria-pressed="false">stdout
+                        </button>
+                        <button type="button" class="general-button secondary agent-log-toggle"
+                                data-role="agent-log-stream-stderr" aria-pressed="false">stderr
+                        </button>
+                    </div>
+                    <button type="button" class="general-button secondary agent-log-toggle"
+                            data-role="agent-log-only-matches" aria-pressed="false">Only matches
+                    </button>
+                    <button type="button" class="general-button secondary agent-log-toggle" data-role="agent-log-wrap"
+                            aria-pressed="true">Wrap
+                    </button>
+                    <button type="button" class="general-button secondary agent-log-toggle"
+                            data-role="agent-log-timestamps" aria-pressed="false" hidden>Timestamps
+                    </button>
+                    <button type="button" class="general-button secondary agent-log-toggle" data-role="agent-log-pause"
+                            aria-pressed="false">Pause
+                    </button>
+                    <button type="button" class="general-button secondary" data-role="agent-log-copy">Copy</button>
+                    <button type="button" class="general-button secondary" data-role="agent-log-download">Download
+                    </button>
+                </div>
+                <p class="agent-log-meta" data-role="agent-log-meta"></p>
+                <p class="agent-log-note" data-role="agent-log-masking-note">Output is shown with basic masking only. Treat it as sensitive: some secrets may still be visible.</p>
+                <p class="agent-log-note">Search covers only the lines loaded in this view.</p>
+                <div class="agent-log-view">
+                    <div class="agent-log-viewport" data-role="agent-log-viewport" role="log" aria-live="off"
+                         aria-label="Agent log output" aria-busy="false" tabindex="0">
+                        <p class="agent-log-notice" data-role="agent-log-notice" hidden></p>
+                        <p class="agent-log-instance" data-role="agent-log-instance" hidden></p>
+                        <div class="agent-log-rows" data-role="agent-log-rows"></div>
+                    </div>
+                    <button type="button" class="general-button primary agent-log-jump" data-role="agent-log-jump"
+                            hidden>Jump to latest
+                    </button>
+                </div>
             </section>
             <section class="monitor-panel" data-panel="policy" hidden>
                 <div class="log-toolbar">

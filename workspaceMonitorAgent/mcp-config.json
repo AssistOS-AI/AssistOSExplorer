@@ -92,6 +92,28 @@
         "limit": { "type": "number", "optional": true }
       },
       "env": { "TOOL_NAME": "workspace_monitor_logs_search" }
+    },
+    {
+      "name": "workspace_monitor_agent_logs_list",
+      "title": "Workspace Monitor Agent Logs List",
+      "description": "List the Ploinky agents whose runtime output can be read through the private Ploinky log service.",
+      "command": "tools/workspace_monitor_tool.sh",
+      "cwd": "workspace",
+      "inputSchema": {},
+      "env": { "TOOL_NAME": "workspace_monitor_agent_logs_list" }
+    },
+    {
+      "name": "workspace_monitor_agent_logs_get",
+      "title": "Workspace Monitor Agent Logs Get",
+      "description": "Read the most recent runtime or startup output lines of one Ploinky agent through the private Ploinky log service.",
+      "command": "tools/workspace_monitor_tool.sh",
+      "cwd": "workspace",
+      "inputSchema": {
+        "agent": { "type": "string", "optional": false },
+        "lines": { "type": "number", "optional": true },
+        "maxBytes": { "type": "number", "optional": true }
+      },
+      "env": { "TOOL_NAME": "workspace_monitor_agent_logs_get" }
     }
   ]
 }

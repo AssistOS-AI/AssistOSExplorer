@@ -24,13 +24,13 @@ test('Workspace Monitor keeps read-only concerns in separate tabs', () => {
     const base = path.join(agentRoot, 'IDE-plugins', 'workspace-monitor', 'components', 'workspace-monitor-dashboard');
     const html = fs.readFileSync(path.join(base, 'workspace-monitor-dashboard.html'), 'utf8');
     const dashboardScript = fs.readFileSync(path.join(base, 'workspace-monitor-dashboard.js'), 'utf8');
-    const moduleNames = ['workspace-monitor-api.js', 'workspace-monitor-charts.js', 'workspace-monitor-logs.js', 'workspace-monitor-resources.js'];
+    const moduleNames = ['workspace-monitor-api.js', 'workspace-monitor-charts.js', 'workspace-monitor-logs.js', 'workspace-monitor-resources.js', 'workspace-monitor-agent-log-model.js', 'workspace-monitor-agent-logs.js'];
     const moduleScripts = moduleNames.map((name) => fs.readFileSync(path.join(base, name), 'utf8'));
     const script = [dashboardScript, ...moduleScripts].join('\n');
     const css = fs.readFileSync(path.join(base, 'workspace-monitor-dashboard.css'), 'utf8');
     const buttonScript = fs.readFileSync(path.join(agentRoot, 'IDE-plugins', 'workspace-monitor', 'workspace-monitor-button.js'), 'utf8');
     const buttonHtml = fs.readFileSync(path.join(agentRoot, 'IDE-plugins', 'workspace-monitor', 'workspace-monitor-button.html'), 'utf8');
-    for (const label of ['Overview', 'Resources', 'Router Logs', 'Policy Audit', 'DPU Audit']) {
+    for (const label of ['Overview', 'Resources', 'Router Logs', 'Agent Logs', 'Policy Audit', 'DPU Audit']) {
         assert.match(html, new RegExp(`>${label}\\s*<`));
     }
     for (const sharedClass of ['panel', 'workspace-monitor-tabs', 'workspace-monitor-tab-shell', 'workspace-monitor-tab', 'status visible']) {
@@ -129,6 +129,10 @@ test('Workspace Monitor keeps read-only concerns in separate tabs', () => {
     assert.match(script, /dpu_audit_get/);
     assert.match(script, /dpu_audit_search/);
     assert.match(script, /workspace_monitor_logs_search/);
+    assert.match(script, /workspace_monitor_agent_logs_list/);
+    assert.match(script, /workspace_monitor_agent_logs_get/);
+    assert.match(html, /data-panel="agents"/);
+    assert.match(html, /data-local-action="selectTab agents"/);
     assert.match(html, /data-role="router-log-search"/);
     assert.match(html, /data-role="policy-log-search"/);
     assert.match(html, /data-role="dpu-log-search"/);
