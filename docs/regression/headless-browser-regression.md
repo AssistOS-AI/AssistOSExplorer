@@ -38,6 +38,8 @@ SMOKE_BASE_URL=http://127.0.0.1:8080 npm test
 
 The suite records traces, videos, screenshots, browser console events, failed requests, and upload/session evidence outside tracked source. See `tests/smoke/README.md` for flags such as `SMOKE_OPEN_INTERPRETER=1`, `SMOKE_WEBMEET_MEDIA=1`, `SMOKE_ONLYOFFICE=1`, and `SMOKE_GITHUB=1`.
 
+See [Explorer browser regressions](../../tests/smoke/browser-regressions.md) for WebTTY continuity, robot-card conversations, four-user WebMeet recovery, DPU Research, Google sign-in, CSV Mail and the QA cache probe.
+
 Box acceptance requires explicit complete spec filenames, pinned container/image
 ID/reference, selected application and Box origins, same-path workspace and the
 exact release or local-snapshot source manifest. Common preflight compares those

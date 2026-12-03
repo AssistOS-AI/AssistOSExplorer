@@ -1477,6 +1477,38 @@ test.describe('Ploinky core WebTTY release gate', () => {
       await waitForAgentProcess(initialRuntime, initialGitAgent, replacementVictimPattern, true);
       expect(replacementVictimDiagnostics.actionableEvents(), 'the replacement victim must be healthy before target removal').toEqual([]);
 
+      const survivingBox = await openTerminalFromExplorer(page, fixture.nestedDirectoryPath, undefined, terminals);
+      const survivingBoxDiagnostics = attachPageDiagnostics(survivingBox.terminalPage, testInfo, 'webtty-surviving-box');
+      expect(survivingBox.session.target.kind).toBe('box');
+      await waitForConnectedTerminal(survivingBox.terminalPage);
+      const shellNonce = `shell-${crypto.randomUUID()}`;
+      const beforePath = path.join(fixture.nestedRoot, 'box-shell-before-restart.txt');
+      const afterPath = path.join(fixture.nestedRoot, 'box-shell-after-restart.txt');
+      const beforeInput = await browserMutation(survivingBox.terminalPage, `/webtty/sessions/${survivingBox.session.id}/input`, {
+        body: { data: `WEBTTY_CONTINUITY='${shellNonce}'; printf '%s:%s\\n' "$$" "$WEBTTY_CONTINUITY" > box-shell-before-restart.txt\r` },
+      });
+      expect(beforeInput).toMatchObject({ status: 200, payload: { ok: true } });
+      let shellIdentity = '';
+      await expect.poll(() => {
+        try { shellIdentity = fs.readFileSync(beforePath, 'utf8').trim(); } catch { shellIdentity = ''; }
+        return shellIdentity;
+      }, { message: 'the owned Box shell must record its process and unique shell state before the agent restart' })
+        .toMatch(new RegExp(`^[1-9][0-9]*:${escapeRegExp(shellNonce)}$`));
+      expect(survivingBoxDiagnostics.actionableEvents(), 'the Box shell must be healthy before detaching').toEqual([]);
+      survivingBoxDiagnostics.pause();
+      await survivingBox.terminalPage.close();
+      await survivingBoxDiagnostics.flush();
+      await expect.poll(async () => {
+        const response = await page.request.get('/webtty/live-sessions');
+        expect(response.ok()).toBe(true);
+        const rows = await response.json();
+        const row = rows.sessions?.find((candidate) => candidate.id === survivingBox.session.id);
+        if (row?.status === 'exited') requireDetachedShell(rows, survivingBox.session.id);
+        if (row?.status !== 'detached' || row.viewerCount !== 0) return false;
+        requireDetachedShell(rows, survivingBox.session.id);
+        return true;
+      }, { message: 'the owned Box shell must remain detached before the unrelated agent restart' }).toBe(true);
+
       const replacementChooser = await openPlainTerminalDiscovery(page, fixture.nestedDirectoryPath);
       const staleGitTarget = replacementChooser.discovery.targets.find((target) => (
         target.kind === 'agent'
@@ -1698,6 +1730,21 @@ test.describe('Ploinky core WebTTY release gate', () => {
         message: 'the replacement terminal must use the independently translated cwd',
         timeout: smokeConfig.timeouts.navigation,
       }).toContain(`__WEBTTY_REPLACEMENT_PWD__${replacementGitAgent.mapping.translatedCwd}__`);
+
+      const survivingBoxView = await attachFromLiveSessions(page, survivingBox.session.id, 'owner');
+      await expect(survivingBoxView.frame.locator('#status')).toHaveText('Connected');
+      const afterInput = await browserMutation(page, `/webtty/sessions/${survivingBox.session.id}/input`, {
+        body: { data: `printf '%s:%s\\n' "$$" "$WEBTTY_CONTINUITY" > box-shell-after-restart.txt\r` },
+      });
+      expect(afterInput).toMatchObject({ status: 200, payload: { ok: true } });
+      await expect.poll(() => {
+        try { return fs.readFileSync(afterPath, 'utf8').trim(); } catch { return ''; }
+      }, { message: 'the same reattached Box shell must execute input with its original process and shell state' })
+        .toBe(shellIdentity);
+      await closeTerminal(survivingBox, { requestPage: page });
+      await expect(survivingBoxView.content.locator('#liveSessionsViewer')).toBeHidden({ timeout: smokeConfig.timeouts.navigation });
+      await survivingBoxView.panel.getByRole('button', { name: 'Close panel', exact: true }).click();
+      await expect(survivingBoxView.panel).toBeHidden();
 
       const logoutSleepSeconds = 353;
       const logoutSleepInput = await browserMutation(
@@ -2112,6 +2159,7 @@ test.describe('Ploinky core WebTTY release gate', () => {
           agentBidirectionalIo: true,
           agentResize: true,
           agentKillRemovedExecAndForegroundProcess: true,
+          detachedBoxShellSurvivedUnrelatedAgentRestart: true,
           predecessorTargetRemoved: true,
           activeTargetReplacementRemovedExactMarkerContainer: true,
           staleLaunchStatus: staleLaunch.status,

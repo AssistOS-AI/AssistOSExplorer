@@ -20,7 +20,8 @@
     "historicalIdentityCount": 44,
     "historicalRequiredCount": 25,
     "fresh-live-sessions": 2,
-    "currentIdentityCount": 46,
+    "browserRegressionIdentities": 6,
+    "currentIdentityCount": 52,
     "note": "The original counts and provenance describe the historical baseline only. Added identities have no prior execution result."
   },
   "commonControls": {
@@ -400,6 +401,153 @@
       "expectedExecutionOutcome": "passed",
       "executionAllowedByThisPlan": false,
       "acceptanceRule": "This identity must pass in its assigned valid cohort; skip, retry, flaky, cancellation, missing identity or exit0 without pass fails coverage."
+    },
+    {
+      "identity": "02-google-wizard.spec.mjs::Google popup cancellation, email navigation and retry return to Explorer",
+      "file": "02-google-wizard.spec.mjs",
+      "title": "Google popup cancellation, email navigation and retry return to Explorer",
+      "observedStatus": "not-run",
+      "cohort": "google-wizard",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 --headed specs/02-google-wizard.spec.mjs",
+      "selection": {
+        "spec": "specs/02-google-wizard.spec.mjs",
+        "title": "Google popup cancellation, email navigation and retry return to Explorer"
+      },
+      "requiredFlags": {
+        "SMOKE_GOOGLE_WIZARD": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_GOOGLE_WIZARD_EMAIL"
+      ],
+      "prerequisite": "HTTPS deployment with Google sign-in enabled, a dedicated Google account and a headed operator-assisted browser.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
+    },
+    {
+      "identity": "13-robot-card-conversations.spec.mjs::robot cards reopen their own Copilot conversations",
+      "file": "13-robot-card-conversations.spec.mjs",
+      "title": "robot cards reopen their own Copilot conversations",
+      "observedStatus": "not-run",
+      "cohort": "robot-card-conversations",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 specs/13-robot-card-conversations.spec.mjs",
+      "selection": {
+        "spec": "specs/13-robot-card-conversations.spec.mjs",
+        "title": "robot cards reopen their own Copilot conversations"
+      },
+      "requiredFlags": {
+        "SMOKE_ROBOT_CARD_CONVERSATIONS": "1",
+        "SMOKE_ROBOWORK_MODEL_SETUP": "1",
+        "SMOKE_ACCEPTANCE": "1"
+      },
+      "privateInputNamesOrCategories": [],
+      "prerequisite": "Fresh owned exact-candidate Box, administrator, and configured real free OpenCode provider.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
+    },
+    {
+      "identity": "21-dpu-research-launch.spec.mjs::DPU Research opens from Explorer Tools with an online editable composer",
+      "file": "21-dpu-research-launch.spec.mjs",
+      "title": "DPU Research opens from Explorer Tools with an online editable composer",
+      "observedStatus": "not-run",
+      "cohort": "dpu-research-launch",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 specs/21-dpu-research-launch.spec.mjs",
+      "selection": {
+        "spec": "specs/21-dpu-research-launch.spec.mjs",
+        "title": "DPU Research opens from Explorer Tools with an online editable composer"
+      },
+      "requiredFlags": {},
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD"
+      ],
+      "prerequisite": "Configured Explorer deployment and a test account that can open DPU Research.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
+    },
+    {
+      "identity": "36-webmeet-four-user-recovery.spec.mjs::four participants retain their room during network changes and recover media after offline",
+      "file": "36-webmeet-four-user-recovery.spec.mjs",
+      "title": "four participants retain their room during network changes and recover media after offline",
+      "observedStatus": "not-run",
+      "cohort": "webmeet-four-user-recovery",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 specs/36-webmeet-four-user-recovery.spec.mjs",
+      "selection": {
+        "spec": "specs/36-webmeet-four-user-recovery.spec.mjs",
+        "title": "four participants retain their room during network changes and recover media after offline"
+      },
+      "requiredFlags": {
+        "SMOKE_WEBMEET_FOUR_USER_RECOVERY": "1",
+        "SMOKE_WEBMEET_MEDIA": "1",
+        "SMOKE_ACCEPTANCE": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_WEBMEET_THIRD_USERNAME",
+        "SMOKE_WEBMEET_FOURTH_USERNAME"
+      ],
+      "prerequisite": "Fresh owned exact-candidate Box with WebMeet and LiveKit available and four distinct test accounts.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
+    },
+    {
+      "identity": "81-csv-mail-launch.spec.mjs::CSV Mail opens from Explorer Tools and loads projects",
+      "file": "81-csv-mail-launch.spec.mjs",
+      "title": "CSV Mail opens from Explorer Tools and loads projects",
+      "observedStatus": "not-run",
+      "cohort": "csv-mail-launch",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 specs/81-csv-mail-launch.spec.mjs",
+      "selection": {
+        "spec": "specs/81-csv-mail-launch.spec.mjs",
+        "title": "CSV Mail opens from Explorer Tools and loads projects"
+      },
+      "requiredFlags": {
+        "SMOKE_CSV_MAIL": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD"
+      ],
+      "prerequisite": "Explicit deployment with the CSV Mail launcher enabled, an administrator test account, and a readable project.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
+    },
+    {
+      "identity": "82-qa-cache-edge.spec.mjs::QA Cache settings match anonymous hits and credentialed bypass",
+      "file": "82-qa-cache-edge.spec.mjs",
+      "title": "QA Cache settings match anonymous hits and credentialed bypass",
+      "observedStatus": "not-run",
+      "cohort": "qa-cache-edge",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0 specs/82-qa-cache-edge.spec.mjs",
+      "selection": {
+        "spec": "specs/82-qa-cache-edge.spec.mjs",
+        "title": "QA Cache settings match anonymous hits and credentialed bypass"
+      },
+      "requiredFlags": {
+        "SMOKE_CACHE_EDGE": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD"
+      ],
+      "prerequisite": "Explicit Explorer QA origin, authenticated Cache tab access, and active rules for the cacheable Bizanso public page.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "The single selected identity must pass on attempt zero with all scenario assertions and cleanup."
     },
     {
       "identity": "30-webmeet-room-chat.spec.mjs::standalone loader serves the authenticated dashboard and a guest invitation",

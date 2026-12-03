@@ -28,6 +28,12 @@ const baseEnv = {
     SMOKE_WEBTTY_CORE: '1',
 };
 const args = ['--project=chromium', '--workers=1', '--retries=0', 'specs/01-webtty-core.spec.mjs'];
+const regressionCohorts = [
+    'google-wizard', 'robot-card-conversations', 'dpu-research-launch',
+    'webmeet-four-user-recovery', 'csv-mail-launch', 'qa-cache-edge',
+];
+const isHistorical = entry => entry.cohort !== 'fresh-live-sessions' && !regressionCohorts.includes(entry.cohort);
+
 const record = entry => ({ identity: entry.identity, expectedStatus: 'passed', outcome: 'expected', results: [{ status: 'passed', retry: 0 }] });
 
 const liveArgs = ['--project=chromium', '--workers=1', '--retries=0', 'specs/07-live-sessions.spec.mjs'];
@@ -64,11 +70,19 @@ test('fresh Live Sessions profile selects exactly two additive identities with s
     assert.doesNotThrow(() => validateAcceptanceProfile([...liveArgs, '--list'], { SMOKE_LIVE_SESSIONS: '1', SMOKE_ROBOWORK_MODEL_SETUP: '1' }));
 });
 
-test('ledger retains all 44 historical identities, 24 required cases and two Live Sessions identities', () => {
-    assert.equal(acceptanceLedger.identities.filter(entry => entry.cohort !== 'fresh-live-sessions').length, 44);
-    assert.equal(acceptanceLedger.identities.length, 46);
+test('ledger retains the historical identities and inventories each added regression once', () => {
+    assert.equal(acceptanceLedger.identities.filter(isHistorical).length, 44);
+    assert.equal(acceptanceLedger.identities.filter(entry => entry.cohort === 'fresh-live-sessions').length, 2);
+    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
+    assert.equal(acceptanceLedger.identities.length, acceptanceLedger.additiveProfiles.currentIdentityCount);
+    for (const cohort of regressionCohorts) {
+        const matching = acceptanceLedger.identities.filter(entry => entry.cohort === cohort);
+        assert.equal(matching.length, 1, cohort);
+        assert.equal(matching[0].disposition, 'separate-profile');
+        assert.equal(matching[0].observedStatus, 'not-run');
+    }
     assert.equal(acceptanceLedger.identities.filter(entry => entry.disposition === 'required-local-acceptance').length, 24);
-    assert.equal(new Set(acceptanceLedger.identities.map(entry => entry.identity)).size, 46);
+    assert.equal(new Set(acceptanceLedger.identities.map(entry => entry.identity)).size, acceptanceLedger.identities.length);
     // The WebAssist guest case needs an explicitly installed legacy-agents repository, so it is a flag-gated separate profile.
     const webAssistGuest = acceptanceLedger.identities.find(entry => entry.file === '15-webassist-guest.spec.mjs');
     assert.equal(webAssistGuest.disposition, 'separate-profile');
@@ -77,6 +91,20 @@ test('ledger retains all 44 historical identities, 24 required cases and two Liv
         const escaped = entry.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const selection = selectAcceptanceCases([entry.selection.spec, '--grep', `^${escaped}$`]);
         assert.deepEqual(selection.cases.map(value => value.identity), [entry.identity]);
+    }
+});
+
+test('mutating browser regressions require an explicit Box and source evidence', () => {
+    for (const cohort of ['robot-card-conversations', 'webmeet-four-user-recovery']) {
+        const entry = acceptanceLedger.identities.find(candidate => candidate.cohort === cohort);
+        const runArgs = ['--project=chromium', '--workers=1', '--retries=0', entry.selection.spec];
+        const env = { ...baseEnv, ...entry.requiredFlags, SMOKE_WEBMEET_THIRD_USERNAME: 'third@example.test',
+            SMOKE_WEBMEET_FOURTH_USERNAME: 'fourth@example.test' };
+        assert.throws(() => validateAcceptanceProfile(runArgs, { ...env, SMOKE_ACCEPTANCE: '' }), /SMOKE_ACCEPTANCE=1/u);
+        assert.throws(() => validateAcceptanceProfile(runArgs, { ...env, SMOKE_RELEASE_MANIFEST: '' }), /SMOKE_RELEASE_MANIFEST/u);
+        const profile = validateAcceptanceProfile(runArgs, env);
+        assert.equal(profile.box, true);
+        assert.deepEqual(profile.cases.map(value => value.identity), [entry.identity]);
     }
 });
 
@@ -104,7 +132,7 @@ test('planned RA7 is an explicit separate profile with strict live evidence and 
         const missing = { ...env }; delete missing[key];
         assert.throws(() => validateAcceptanceProfile(args, missing));
     }
-    assert.equal(acceptanceLedger.identities.length, 46);
+    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
     assert.equal(validateAcceptanceProfile(liveArgs, liveEnv).cases.length, 2);
 });
 
@@ -115,7 +143,7 @@ test('unavailable feature profile fails closed even during discovery and with a 
     for (const selection of [args, [...args, '--list'], [...args, '--grep', '^E1']]) {
         assert.throws(() => validateAcceptanceProfile(selection, env, options), /spec 09 is unavailable/u);
     }
-    assert.equal(acceptanceLedger.identities.length, 46);
+    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
 });
 
 test('all selected Copilot cohorts refuse unset setup before private prerequisites or runtime collection', () => {
@@ -424,7 +452,7 @@ test('canonical discovery finds exactly the 24 required identities without start
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('source inventory discovers 44 historical and two additive identities while preserving historical dispositions', () => {
+test('source inventory discovers every ledger identity while preserving historical dispositions', () => {
     const cases = acceptanceLedger.identities;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-all-discovery-'));
     try {
@@ -440,7 +468,7 @@ test('source inventory discovers 44 historical and two additive identities while
         const report = JSON.parse(fs.readFileSync(path.join(root, 'ledger-discovery_codex.json')));
         assertLedgerResults(cases, report.records);
         assert.ok(report.records.every(entry => entry.results.length === 0));
-        assert.equal(cases.filter(entry => entry.disposition !== 'required-local-acceptance' && entry.cohort !== 'fresh-live-sessions').length, 20);
+        assert.equal(cases.filter(entry => entry.disposition !== 'required-local-acceptance' && isHistorical(entry)).length, 20);
         assert.ok(cases.every(entry => entry.executionAllowedByThisPlan === false));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -584,7 +612,7 @@ test('production gates select exactly one separate identity for either captured 
         assert.throws(() => validateAcceptanceProfile([...args, '--grep=missing'], { SMOKE_EXPECT_PROD: value }), /zero required/u);
     }
     assert.throws(() => validateAcceptanceProfile(args, {}), /zero required/u);
-    assert.equal(acceptanceLedger.identities.length, 46);
+    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
 });
 
 test('production gates validate for execution, not only for listing, through the supported runner preflight', () => {
