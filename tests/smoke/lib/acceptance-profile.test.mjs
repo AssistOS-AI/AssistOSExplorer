@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import {
-    acceptanceLedger, roboWorkRestartLedger, terminalAgentLedger, prodGatesLedger, selectAcceptanceCases, validateAcceptanceProfile, assertLedgerResults,
+    acceptanceLedger, roboWorkRestartLedger, robotAgentRestartLedger, terminalAgentLedger, prodGatesLedger, selectAcceptanceCases, validateAcceptanceProfile, assertLedgerResults,
     collectAcceptancePreflight, assertAcceptanceGeneration,
 } from './acceptance-profile.mjs';
 import { assertAccountRoles, assertMarketplaceLifecycleFixture } from './account-preflight.mjs';
@@ -148,9 +148,10 @@ test('unavailable feature profile fails closed even during discovery and with a 
 
 test('all selected Copilot cohorts refuse unset setup before private prerequisites or runtime collection', () => {
     for (const spec of ['05-copilot-folder-launch', '06-copilot-live-skills', '06-copilot-codex-delegation',
-        '07-copilot-codex-native', '07-live-sessions', '08-robowork-restart', '70-copilot-semantic-routing']) {
+        '07-copilot-codex-native', '07-live-sessions', '08-robowork-restart', '09-robot-agent-restart', '70-copilot-semantic-routing']) {
         const env = { SMOKE_COPILOT_LIVE_SKILLS: '1', SMOKE_CODEX_DELEGATION: '1', SMOKE_LIVE_SESSIONS: '1',
-            SMOKE_ROBOWORK_RESTART: spec.startsWith('08-') ? '1' : '0', SMOKE_OPEN_INTERPRETER: '1' };
+            SMOKE_ROBOWORK_RESTART: spec.startsWith('08-') ? '1' : '0', SMOKE_ROBOT_AGENT_RESTART: spec.startsWith('09-') ? '1' : '0',
+            SMOKE_OPEN_INTERPRETER: '1' };
         assert.throws(() => validateAcceptanceProfile([`specs/${spec}.spec.mjs`], env), /SMOKE_ROBOWORK_MODEL_SETUP=1/u);
     }
     const profile = validateAcceptanceProfile(['specs/05-copilot-folder-launch.spec.mjs', '--list'], { SMOKE_ROBOWORK_MODEL_SETUP: '1' });
@@ -394,7 +395,8 @@ test('canonical runner negative control rejects an omitted opt-in instead of rep
 test('canonical Copilot runners refuse missing model setup before any browser or source probe', () => {
     for (const [spec, flags] of [['specs/05-copilot-folder-launch.spec.mjs', {}],
         ['specs/07-live-sessions.spec.mjs', { SMOKE_LIVE_SESSIONS: '1' }],
-        ['specs/08-robowork-restart.spec.mjs', { SMOKE_ROBOWORK_RESTART: '1' }]]) {
+        ['specs/08-robowork-restart.spec.mjs', { SMOKE_ROBOWORK_RESTART: '1' }],
+        ['specs/09-robot-agent-restart.spec.mjs', { SMOKE_ROBOT_AGENT_RESTART: '1' }]]) {
         const result = spawnSync(process.execPath, [new URL('../scripts/run-playwright.mjs', import.meta.url).pathname, spec], {
             env: { PATH: process.env.PATH, ...flags }, encoding: 'utf8', timeout: 5000,
         });
@@ -419,6 +421,23 @@ test('required RA7 npm command discovers exactly its one ledger identity with no
         assertLedgerResults(roboWorkRestartLedger.identities, report.records);
         assert.equal(report.records.length, 1);
         assert.ok(report.records.every(entry => entry.results.length === 0), 'Discovery never establishes a live RA7 pass.');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('robot agent restart npm command discovers exactly its one ledger identity with no browser or model work', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rar-discovery-'));
+    try {
+        const result = spawnSync('npm', ['run', 'test:robot-agent-restart', '--', '--list'], {
+            cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 30000,
+            env: { PATH: process.env.PATH, SMOKE_ARTIFACT_DIR: root, SMOKE_DISCOVERY_ONLY: '1', SMOKE_ROBOWORK_MODEL_SETUP: '1' },
+        });
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+        const report = JSON.parse(fs.readFileSync(path.join(root, 'ledger-discovery_codex.json'), 'utf8'));
+        assert.equal(report.coverage, robotAgentRestartLedger.coverage);
+        assertLedgerResults(robotAgentRestartLedger.identities, report.records);
+        assert.equal(report.records.length, 1);
+        assert.ok(report.records.every(entry => entry.results.length === 0), 'Discovery never establishes a live pass.');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -630,7 +649,7 @@ test('production gates validate for execution, not only for listing, through the
 });
 
 test('every ledger identity declares its required flags and private inputs', () => {
-    const ledgers = { acceptanceLedger, roboWorkRestartLedger, terminalAgentLedger, prodGatesLedger };
+    const ledgers = { acceptanceLedger, roboWorkRestartLedger, robotAgentRestartLedger, terminalAgentLedger, prodGatesLedger };
     for (const [name, ledger] of Object.entries(ledgers)) {
         assert.ok(ledger.identities.length > 0, name);
         for (const entry of ledger.identities) {

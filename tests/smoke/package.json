@@ -30,6 +30,7 @@
     "test:live-sessions": "SMOKE_LIVE_SESSIONS=1 node ./scripts/run-playwright.mjs --project=chromium --workers=1 --retries=0 specs/07-live-sessions.spec.mjs",
     "test:robot-coding-agents": "node ./scripts/run-robot-coding-agents.mjs",
     "test:robowork-restart": "SMOKE_ROBOWORK_RESTART=1 node ./scripts/run-playwright.mjs --project=chromium --workers=1 --retries=0 specs/08-robowork-restart.spec.mjs",
+    "test:robot-agent-restart": "SMOKE_ROBOT_AGENT_RESTART=1 node ./scripts/run-playwright.mjs --project=chromium --workers=1 --retries=0 specs/09-robot-agent-restart.spec.mjs",
     "test:copilot-live-skills-alias-linux": "node ./lib/copilot-live-skills-alias-linux.mjs"
   },
   "devDependencies": {

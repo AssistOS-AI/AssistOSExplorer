@@ -317,6 +317,7 @@ test('canonical source gate selects the new production native suite and preserve
         ['specs/01-webtty-core.spec.mjs', 'specs/07-live-sessions.spec.mjs']]) assert.equal(requiresCopilotSourceVerification(specs), true);
     assert.equal(requiresCopilotSourceVerification(['specs/01-webtty-core.spec.mjs']), false);
     assert.equal(requiresCopilotSourceVerification(['specs/06-copilot-live-skills.spec.mjs']), false);
+    assert.equal(requiresCopilotSourceVerification(['specs/09-robot-agent-restart.spec.mjs']), true);
 });
 
 test('page quiescence waits for finite bodies and render settlement, excluding confirmed live SSE only', async () => {

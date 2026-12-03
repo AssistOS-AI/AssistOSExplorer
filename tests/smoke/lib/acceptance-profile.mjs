@@ -10,11 +10,14 @@ export const prodGatesLedger = JSON.parse(fs.readFileSync(new URL('../prod-gates
 export const acceptanceLedger = JSON.parse(fs.readFileSync(new URL('../acceptance-ledger.json', import.meta.url), 'utf8'));
 export const roboWorkRestartLedger = JSON.parse(fs.readFileSync(new URL('../robowork-restart-ledger.json', import.meta.url), 'utf8'));
 export const terminalAgentLedger = JSON.parse(fs.readFileSync(new URL('../terminal-agent-ledger.json', import.meta.url), 'utf8'));
+export const robotAgentRestartLedger = JSON.parse(fs.readFileSync(new URL('../robot-agent-restart-ledger.json', import.meta.url), 'utf8'));
 const enabled = value => /^(1|true|yes|on)$/i.test(String(value || '').trim());
 const plannedProfiles = [
     { flag: 'SMOKE_TERMINAL_LIVE_AGENT', spec: 'specs/12-terminal-live-agent.spec.mjs', coverage: 'terminal-live-agent', ledger: terminalAgentLedger },
     { flag: 'SMOKE_ROBOWORK_RESTART', spec: 'specs/08-robowork-restart.spec.mjs', coverage: 'planned-robowork-ra7', residentEvidence: true,
         ledger: roboWorkRestartLedger },
+    { flag: 'SMOKE_ROBOT_AGENT_RESTART', spec: 'specs/09-robot-agent-restart.spec.mjs', coverage: 'robot-agent-restart',
+        ledger: robotAgentRestartLedger },
 ];
 
 function optionValue(args, name) {

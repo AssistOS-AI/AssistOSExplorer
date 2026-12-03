@@ -31,7 +31,7 @@ const REFUSAL = /\[input error\]|\[error\]|unauthenticated|authentication (?:fai
 
 export function requiresCopilotSourceVerification(specs) {
     return specs.length === 0 || specs.some(spec => ['specs/05-copilot-folder-launch.spec.mjs', 'specs/07-live-sessions.spec.mjs',
-        'specs/08-robowork-restart.spec.mjs']
+        'specs/08-robowork-restart.spec.mjs', 'specs/09-robot-agent-restart.spec.mjs']
         .includes(String(spec).replaceAll('\\', '/')));
 }
 

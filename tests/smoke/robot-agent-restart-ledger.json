@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "coverage": "robot-agent-restart",
+  "runner": "npm run test:robot-agent-restart",
+  "requiredForFinal": false,
+  "identities": [
+    {
+      "identity": "09-robot-agent-restart.spec.mjs::A robot restarts the agent it changed in its own folder and nothing else",
+      "title": "A robot restarts the agent it changed in its own folder and nothing else",
+      "selection": { "spec": "specs/09-robot-agent-restart.spec.mjs" },
+      "cohort": "robot-agent-restart",
+      "requiredFlags": { "SMOKE_ROBOT_AGENT_RESTART": "1", "SMOKE_ROBOWORK_MODEL_SETUP": "1" },
+      "privateInputNamesOrCategories": []
+    }
+  ]
+}
