@@ -16,22 +16,26 @@ const normal = 'n'.repeat(32), supervisor = 's'.repeat(32), worker = 'w'.repeat(
 // Isolated browser/component contract test. No workspace deployment, robots or model calls.
 test('folder coding chooser drives both modes, opens Live Sessions handoffs and kills only the selected process', async t => {
     const calls = [];
+    const timerDefaults = { enabled: true, intervalMinutes: 30, prompt: 'Have you finished the current task?' };
+    const timers = new Map();
     const running = new Set([normal]);
     let pair = false;
     let stopped = false;
     let failHistory = false;
     let holdHistory = false;
+    let failTimerSave = false;
     const html = fs.readFileSync(path.join(root, component, 'coding-sessions-modal.html'), 'utf8');
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://fixture');
         if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
         if (url.pathname === '/fixture') {
             res.setHeader('content-type', 'text/html');
-            res.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/explorer/shared/ui/ui-common.css"><style>body {font-family:var(--default-font); background:var(--bg); padding:32px;} coding-sessions-modal {max-width:1040px; margin:auto; padding:24px; background:var(--surface); border:1px solid var(--border); border-radius:16px;}</style><link rel="stylesheet" href="${component}coding-sessions-modal.css">
-                <coding-sessions-modal>${html}</coding-sessions-modal><script type="module">
+            res.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/explorer/shared/ui/ui-common.css"><link rel="stylesheet" href="/explorer/plugins.css"><style>body {font-family:var(--default-font); background:var(--bg);}</style><link rel="stylesheet" href="${component}coding-sessions-modal.css">
+                <dialog class="modal coding-sessions-modal-dialog"><coding-sessions-modal>${html}</coding-sessions-modal></dialog><script type="module">
                 import { CodingSessionsModal } from '${component}coding-sessions-modal.js';
                 window.assistOS = { user: {roles:['admin']}, UI: {closeModal(){}} };
                 const element = document.querySelector('coding-sessions-modal');
+                document.querySelector('dialog').showModal();
                 const presenter = new CodingSessionsModal(element, () => {}, {dir:'folder with spaces'});
                 element.addEventListener('click', event => { const button=event.target.closest('[data-local-action]'); if(button) presenter[button.dataset.localAction](); });
                 window.presenter=presenter; presenter.afterRender();
@@ -44,25 +48,30 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
             let payload = { ok: true };
             if (url.pathname === '/webtty/coding-sessions') {
                 assert.equal(input.dir, 'folder with spaces');
+                if (input.action === 'get-timer') { payload.timer = { ...(timers.get(input.id) || timerDefaults), state: 'scheduled' }; payload.defaults = timerDefaults; }
+                if (input.action === 'set-timer') {
+                    if (failTimerSave) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
+                    timers.set(input.id, input.timer); payload.timer = input.timer;
+                }
                 if (input.action === 'robots') payload.robots = [{ id: 'default', name: 'Default robot' }, ...Array.from({ length: 45 }, (_, i) => ({ id: `robot-${i}`, name: `Robot ${i}` }))];
-                if (input.action === 'robots') payload.codingAgents = ['vibe', 'claude'];
+                if (input.action === 'robots') { payload.codingAgents = ['vibe', 'claude']; payload.timerDefaults = timerDefaults; }
                 if (input.action === 'agents') {
                     if (input.robot === 'robot-1') await new Promise(resolve => setTimeout(resolve, 200));
                     payload.codingAgents = input.robot === 'robot-1' ? ['codex'] : ['vibe', 'claude'];
                 }
                 if (input.action === 'overview') {
                     if (failHistory) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
-                    payload.running = running.has(normal) ? [{ id: normal, title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' }] : [];
+                    payload.running = running.has(normal) ? [{ id: normal, title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get(normal) || timerDefaults }] : [];
                     payload.refreshing = holdHistory;
-                    payload.sessions = holdHistory ? [] : [{ id: 'saved', title: 'Saved conversation' }, ...Array.from({ length: 35 }, (_, i) => ({ id: `saved-${i}`, title: `History ${i}` }))].map(entry => ({ ...entry, robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' }));
+                    payload.sessions = holdHistory ? [] : [{ id: 'saved', title: 'Saved conversation' }, ...Array.from({ length: 35 }, (_, i) => ({ id: `saved-${i}`, title: `History ${i}` }))].map(entry => ({ ...entry, robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get(entry.id) || timerDefaults }));
                 }
                 if (input.action === 'kill-pair') { running.delete(supervisor); running.delete(worker); payload.historySaved = true; }
                 if (input.action === 'delete-pair') pair = false;
                 if (input.action === 'kill') { running.delete(input.id); if (input.id === normal) stopped = true; payload.historySaved = true; }
-                if (input.action === 'overview' && stopped) payload.sessions.push({ id: 'stopped-native', title: 'Stopped conversation', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' });
+                if (input.action === 'overview' && stopped) payload.sessions.push({ id: 'stopped-native', title: 'Stopped conversation', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get('stopped-native') || timerDefaults });
                 if (input.action === 'launch' || input.action === 'open-role') payload.attach = attach;
-                if (input.action === 'create-pair') { pair = true; running.add(supervisor); running.add(worker); payload.attach = attach; payload.worker = { terminalId: worker, attach: workerAttach }; }
-                if (input.action === 'pairs') payload.pairs = pair ? [{ id: 'pair', createdAt: 1000, roles: [
+                if (input.action === 'create-pair') { pair = true; timers.set('pair', input.timer); running.add(supervisor); running.add(worker); payload.attach = attach; payload.worker = { terminalId: worker, attach: workerAttach }; }
+                if (input.action === 'pairs') payload.pairs = pair ? [{ id: 'pair', createdAt: 1000, timer: timers.get('pair') || timerDefaults, roles: [
                     { role: 'supervisor', robotId: 'default', codingAgent: 'vibe', terminalId: supervisor, running: running.has(supervisor) },
                     { role: 'worker', robotId: 'default', codingAgent: 'claude', terminalId: worker, running: running.has(worker) },
                 ] }] : [];
@@ -149,15 +158,100 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.equal(await search.count(), 0, 'robot search only appears in the creation form');
     if (process.env.CODING_MODAL_SCREENSHOT) await page.screenshot({ path: process.env.CODING_MODAL_SCREENSHOT });
     assert.equal(await page.locator('#codingList img').count(), 0);
-    assert.equal(await page.locator('.has-actions .coding-session-caption').textContent(), '<img src=x> Current');
+    assert.equal(await page.locator('.has-actions .coding-session-caption').first().textContent(), '<img src=x> Current');
+    const savedRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }) });
+    const normalRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: /Current · running$/ }) });
+    assert.equal(await savedRow.locator('.coding-session-timer').textContent(), '30m');
+    assert.equal(await savedRow.locator('summary').textContent(), '⋮');
+    assert.equal(await savedRow.locator('.coding-session-choice').evaluate(el => getComputedStyle(el, '::after').content), 'none');
+    await savedRow.locator('summary').click();
+    assert.equal(await savedRow.getByRole('button', { name: 'Kill', exact: true }).count(), 0);
+    await savedRow.getByRole('button', { name: 'Configure timer', exact: true }).click();
+    await page.getByLabel('Check interval', { exact: true }).fill('90');
+    await click('Save'); await page.getByText('Timer settings saved.', { exact: true }).waitFor();
+    assert.equal(timers.get('saved').intervalMinutes, 90);
+    assert.equal(await savedRow.locator('.coding-session-timer').textContent(), '90m');
+    assert.deepEqual(calls.filter(call => call.body.action === 'get-timer').at(-1).body,
+        { action: 'get-timer', dir: 'folder with spaces', id: 'saved', robot: 'default', codingAgent: 'vibe' });
+    assert.equal(calls.filter(call => call.body.action === 'launch').length, 0);
     await click('+ New coding session'); await chooseRobot('Coding session');
     await chooseAgent('Coding session', 'vibe');
     await opened(() => click('Start coding session'));
     assert.equal(calls.find(call => call.body.action === 'launch').body.resume, null);
     await opened(() => click('robot: Default robot · coding agent: vibe · Saved conversation'));
     assert.equal(calls.filter(call => call.body.action === 'launch').at(-1).body.resume, 'saved');
-    await page.locator('summary').click(); await click('Kill'); await click('Confirm kill');
-    await page.waitForFunction(() => !document.querySelector('summary'));
+    const sessionBounds = await page.locator('dialog').boundingBox();
+    await page.locator('summary').first().click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).waitFor();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.deepEqual(await page.locator('dialog').boundingBox(), sessionBounds, 'timer navigation preserves modal dimensions');
+    assert.equal(await page.getByText('Custom prompt', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#codingTimerResponse').count(), 0);
+    assert.equal(await page.getByText('Required answer (read-only)', { exact: true }).count(), 0);
+    await page.setViewportSize({ width: 600, height: 800 });
+    const mobileTimerBounds = await page.locator('dialog').boundingBox();
+    await click('Cancel');
+    assert.deepEqual(await page.locator('dialog').boundingBox(), mobileTimerBounds, 'mobile timer and list use the same dimensions');
+    await page.locator('summary').first().click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assert.equal(await page.getByLabel('Timer enabled', { exact: true }).isChecked(), true);
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '30');
+    await page.getByLabel('Check interval', { exact: true }).fill('2');
+    await page.getByLabel('Interval unit', { exact: true }).selectOption('60');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Is implementation and verification complete?');
+    if (process.env.CODING_TIMER_SCREENSHOT) await page.screenshot({ path: process.env.CODING_TIMER_SCREENSHOT });
+    await click('Save'); await page.getByText('Timer settings saved.', { exact: true }).waitFor();
+    assert.deepEqual(timers.get(normal), { enabled: true, intervalMinutes: 120, prompt: 'Is implementation and verification complete?' });
+    assert.equal(await normalRow.locator('.coding-session-timer').textContent(), '2h');
+    assert.equal(await normalRow.locator('.coding-session-timer').getAttribute('title'), 'Timer: 2 hours');
+    const alignment = await normalRow.evaluate(row => ({ badge: row.querySelector('.coding-session-timer').getBoundingClientRect().right,
+        menu: row.querySelector('summary').getBoundingClientRect().left }));
+    assert.ok(alignment.menu > alignment.badge && alignment.menu - alignment.badge < 50);
+    if (process.env.CODING_TIMER_BADGES_SCREENSHOT) await page.screenshot({ path: process.env.CODING_TIMER_BADGES_SCREENSHOT });
+    await page.locator('summary').first().click(); await click('Configure timer');
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '120');
+    await page.getByLabel('Timer enabled', { exact: true }).uncheck();
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).isDisabled(), true);
+    await click('Save'); await page.getByText('Timer settings saved.', { exact: true }).waitFor();
+    assert.equal(timers.get(normal).enabled, false);
+    assert.equal(await normalRow.locator('.coding-session-timer').count(), 0);
+    const back = () => page.getByRole('button', { name: 'Back', exact: true }).click();
+    const unsaved = page.getByRole('alertdialog', { name: 'You have unsaved changes' });
+    await normalRow.locator('summary').click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Is the task complete?');
+    await back(); await unsaved.waitFor();
+    assert.ok((await unsaved.boundingBox()).width <= 440, 'confirmation does not inherit the session dialog width');
+    if (process.env.CODING_UNSAVED_SCREENSHOT) await page.screenshot({ path: process.env.CODING_UNSAVED_SCREENSHOT });
+    await page.keyboard.press('Escape');
+    await unsaved.waitFor({ state: 'detached' });
+    assert.equal(await page.getByLabel('Custom prompt', { exact: true }).inputValue(), 'Is the task complete?');
+    await back(); await unsaved.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByText('Timer settings saved.', { exact: true }).waitFor();
+    assert.equal(timers.get(normal).prompt, 'Is the task complete?');
+    await normalRow.locator('summary').click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Discard this edit');
+    const savesBeforeDiscard = calls.filter(call => call.body.action === 'set-timer').length;
+    await back(); await unsaved.getByRole('button', { name: 'Discard', exact: true }).click();
+    await normalRow.waitFor();
+    assert.equal(calls.filter(call => call.body.action === 'set-timer').length, savesBeforeDiscard);
+    assert.equal(timers.get(normal).prompt, 'Is the task complete?');
+    await normalRow.locator('summary').click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).waitFor();
+    await back(); await normalRow.waitFor();
+    assert.equal(await unsaved.count(), 0, 'unchanged forms go back without a prompt');
+    await normalRow.locator('summary').click(); await click('Configure timer');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Keep this edit after a failed save');
+    failTimerSave = true;
+    await back(); await unsaved.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(await page.getByLabel('Custom prompt', { exact: true }).inputValue(), 'Keep this edit after a failed save');
+    assert.equal(timers.get(normal).prompt, 'Is the task complete?');
+    failTimerSave = false;
+    await back(); await unsaved.getByRole('button', { name: 'Discard', exact: true }).click();
+    await normalRow.waitFor();
+    await page.locator('summary').first().click(); await click('Kill'); await click('Confirm kill');
+    await page.waitForFunction(() => !document.querySelector('.coding-session-running'));
     assert.equal(running.has(normal), false);
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Stopped conversation', exact: true }).waitFor();
     await opened(() => click('robot: Default robot · coding agent: vibe · Stopped conversation'));
@@ -166,6 +260,15 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await chooseAgent('Supervisor', 'vibe'); await chooseRobot('Supervisor');
     assert.equal(await page.getByRole('button', { name: 'Start and open Supervisor', exact: true }).isDisabled(), true);
     await chooseAgent('Worker', 'claude'); await chooseRobot('Worker');
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '30');
+    assert.equal(await page.getByLabel('Custom prompt', { exact: true }).inputValue(), timerDefaults.prompt);
+    await page.getByLabel('Timer enabled', { exact: true }).uncheck();
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).isDisabled(), true);
+    await page.getByLabel('Timer enabled', { exact: true }).check();
+    await page.getByLabel('Check interval', { exact: true }).fill('2');
+    await page.getByLabel('Interval unit', { exact: true }).selectOption('60');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Is your assigned work complete?');
+    if (process.env.CODING_NEW_TIMER_SCREENSHOT) await page.screenshot({ path: process.env.CODING_NEW_TIMER_SCREENSHOT });
     if (process.env.CODING_MODAL_SCREENSHOT) await page.screenshot({ path: process.env.CODING_MODAL_SCREENSHOT });
     await page.setViewportSize({ width: 600, height: 800 });
     assert.equal(await page.locator('.coding-session-configs').evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length), 1);
@@ -190,6 +293,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const created = calls.find(call => call.body.action === 'create-pair').body;
     assert.deepEqual(created.supervisor, { robotId: 'default', codingAgent: 'vibe' });
     assert.deepEqual(created.worker, { robotId: 'default', codingAgent: 'claude' });
+    assert.deepEqual(created.timer, { enabled: true, intervalMinutes: 120, prompt: 'Is your assigned work complete?' });
     await page.getByRole('button', { name: /Supervisor: robot: default · coding agent: vibe → Worker: robot: default · coding agent: claude/ }).click();
     assert.equal(await page.locator('.coding-session-running').first().textContent(), 'running');
     assert.equal(await page.locator('.coding-session-running').first().evaluate(el => getComputedStyle(el).color), 'rgb(4, 120, 87)');
@@ -201,11 +305,28 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await workerRow.locator('summary').click(); await workerRow.getByRole('button', { name: 'Kill', exact: true }).click();
     await workerRow.getByRole('button', { name: 'Confirm kill', exact: true }).click();
     await page.getByRole('button', { name: 'Worker · robot: default · coding agent: claude', exact: true }).waitFor();
+    const stoppedWorker = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: 'Worker · robot: default · coding agent: claude', exact: true }) });
+    assert.equal(await stoppedWorker.locator('summary').textContent(), '⋮');
+    assert.equal(await stoppedWorker.locator('.coding-session-choice').evaluate(el => getComputedStyle(el, '::after').content), 'none');
+    await stoppedWorker.locator('summary').click();
+    assert.equal(await stoppedWorker.getByRole('button', { name: 'Kill', exact: true }).count(), 0);
+    await stoppedWorker.getByRole('button', { name: 'Configure timer', exact: true }).click();
+    await page.getByLabel('Check interval', { exact: true }).waitFor();
+    assert.equal(calls.filter(call => call.body.action === 'get-timer').at(-1).body.id, 'pair');
+    await click('Cancel');
     assert.equal(running.has(supervisor), true);
     assert.equal(running.has(worker), false);
     assert.deepEqual(calls.filter(call => call.body.action === 'kill').map(call => call.body.id), [normal, worker]);
     await click('Supervised sessions');
     const pairRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: /Supervisor: robot:/ }) });
+    await pairRow.locator('summary').click();
+    await pairRow.getByRole('button', { name: 'Configure timer', exact: true }).click();
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Is your assigned task complete?');
+    await page.getByLabel('Check interval', { exact: true }).fill('45');
+    await click('Save'); await page.getByText('Timer settings saved.', { exact: true }).waitFor();
+    assert.equal(timers.get('pair').intervalMinutes, 45);
+    assert.equal(await pairRow.locator('.coding-session-timer').textContent(), '45m');
+    assert.equal(timers.get('pair').prompt, 'Is your assigned task complete?');
     await pairRow.locator('summary').click();
     await pairRow.getByRole('button', { name: 'Kill', exact: true }).click();
     await pairRow.getByRole('button', { name: 'Confirm kill', exact: true }).click();

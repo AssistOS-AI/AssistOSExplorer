@@ -23,6 +23,15 @@ export class GitRobotCredentials {
         this.node('method').addEventListener('change', this.onMethodChange);
         this.onVerificationClick = () => { void this.copyGithubCode(); };
         this.node('verification-link').addEventListener('click', this.onVerificationClick);
+        this.onInput = () => this.updateSaveButtons();
+        this.element.addEventListener('input', this.onInput);
+        this.onFocus = () => {
+            if (this.visible && this.status?.pending && !this.busy) {
+                clearTimeout(this.timer);
+                void this.poll(this.robotId, this.version);
+            }
+        };
+        window.addEventListener('focus', this.onFocus);
         const context = this.element.closest('git-credentials-prompt')?.webSkelPresenter?.getRobotCredentialsContext?.();
         if (context) { this.visible = false; this.setContext(context); }
     }
@@ -32,6 +41,8 @@ export class GitRobotCredentials {
         this.select?.removeEventListener('change', this.onChange);
         this.node('method')?.removeEventListener('change', this.onMethodChange);
         this.node('verification-link')?.removeEventListener('click', this.onVerificationClick);
+        this.element.removeEventListener('input', this.onInput);
+        window.removeEventListener('focus', this.onFocus);
     }
     setContext({ visible = false } = {}) {
         const opening = visible && !this.visible;
@@ -68,6 +79,7 @@ export class GitRobotCredentials {
     }
     retryLoad() { return this.load(this.loadingRobotId); }
     project(status, updateIdentity = true) {
+        const previousIdentity = this.status?.robot?.credentials || {};
         this.status = status;
         this.robotId = status.robot.id;
         this.select.replaceChildren(...status.robots.map(robot => {
@@ -85,9 +97,10 @@ export class GitRobotCredentials {
         this.node('workspace').hidden = !status.robot.isDefault;
         const credentials = status.robot.credentials || {};
         const methods = credentials.methods || {};
-        if (updateIdentity) {
-            this.node('name').value = credentials.name || '';
-            this.node('email').value = credentials.email || '';
+        for (const field of ['name', 'email']) {
+            if (updateIdentity || this.node(field).value.trim() === (previousIdentity[field] || '')) {
+                this.node(field).value = credentials[field] || '';
+            }
         }
         this.node('github-status').textContent = methods.github ? `Connected as ${credentials.githubUser?.login || credentials.githubLogin || 'GitHub user'}` : 'Not connected';
         this.node('token-status').textContent = methods.token ? 'Stored securely on this robot' : 'Not configured';
@@ -96,10 +109,11 @@ export class GitRobotCredentials {
         this.button('disconnectGithub').hidden = !methods.github;
         this.button('connectGithub').hidden = Boolean(methods.github);
         this.node('method').value = credentials.activeMethod || 'token';
-        for (const option of this.node('method').options) option.disabled = !methods[option.value];
+        for (const option of this.node('method').options) option.disabled = false;
         this.node('pending').hidden = !status.pending;
         this.node('code').textContent = status.pending?.userCode || '';
         this.node('configuration').disabled = false;
+        this.updateSaveButtons();
         clearTimeout(this.timer);
         if (status.pending && this.visible) {
             const robotId = this.robotId, version = this.version;
@@ -107,12 +121,15 @@ export class GitRobotCredentials {
         }
     }
     async poll(robotId, version) {
+        if (this.pollingVersion === version) return;
+        this.pollingVersion = version;
         try {
             const { github } = await this.service.pollGithubDeviceFlow({ robotId });
             if (version !== this.version || !this.visible) return;
             this.project(github, false);
             if (!github.pending) { this.message(github.robot.credentials?.methods?.github ? 'GitHub connection updated.' : 'GitHub authorization ended. Connect again.'); await this.refreshActive(); }
         } catch (error) { if (version === this.version) this.message(error.message); }
+        finally { if (this.pollingVersion === version) this.pollingVersion = null; }
     }
     async refreshActive() {
         await this.panel.refreshGithubAuthStatus({ silent: true });
@@ -147,7 +164,15 @@ export class GitRobotCredentials {
             this.select.disabled = false;
             this.node('configuration').disabled = !this.status;
             this.button('useRobot').disabled = !this.status || this.robotId === this.status.activeRobotId;
+            this.updateSaveButtons();
         }
+    }
+    updateSaveButtons() {
+        const credentials = this.status?.robot?.credentials || {};
+        const name = this.node('name').value.trim(), email = this.node('email').value.trim();
+        const changed = name !== (credentials.name || '') || email !== (credentials.email || '');
+        this.button('saveIdentity').disabled = Boolean(this.busy || !changed || !name || !email || !this.node('email').checkValidity());
+        this.button('saveToken').disabled = Boolean(this.busy || !this.node('token').value.trim());
     }
     useRobot() { return this.run(robotId => this.service.selectGitRobot(robotId), 'This is now your Git robot.'); }
     saveIdentity() {
@@ -158,7 +183,12 @@ export class GitRobotCredentials {
     async saveMethod() {
         const credentials = this.status?.robot?.credentials;
         const activeMethod = this.node('method').value;
-        if (this.busy || !credentials?.methods?.[activeMethod] || activeMethod === credentials.activeMethod) return;
+        if (this.busy) return;
+        if (!credentials?.methods?.[activeMethod]) {
+            this.message(activeMethod === 'github' ? 'Connect GitHub to use it for Git operations.' : 'Save a token to use it for Git operations.');
+            return;
+        }
+        if (activeMethod === credentials.activeMethod) return;
         const robotId = this.robotId;
         await this.run(id => this.service.saveRobotCredentials({ robotId: id, activeMethod }), 'Authentication method saved.');
         if (this.robotId === robotId) this.node('method').value = this.status?.robot?.credentials?.activeMethod || 'token';
@@ -191,6 +221,12 @@ export class GitRobotCredentials {
         }
         this.message(copied ? 'GitHub code copied.' : 'Could not copy automatically. Select and copy the code above.');
         return copied;
+    }
+    copyAndOpenGithub() {
+        if (!this.status?.pending?.userCode) return;
+        const copying = this.copyGithubCode();
+        window.open(this.node('verification-link').href, '_blank', 'noopener,noreferrer');
+        return copying;
     }
     connectGithub() { return this.run(robotId => this.service.startGithubDeviceFlow({ robotId }), 'Enter the code on GitHub to connect this robot.'); }
     disconnectGithub() { return this.run(robotId => this.service.disconnectGithubAuth({ robotId, method: 'github' }), 'GitHub disconnected from this robot.'); }

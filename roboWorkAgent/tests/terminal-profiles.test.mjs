@@ -54,7 +54,8 @@ async function fixture(t) {
     const api = createTerminalProfiles({ paths, toolCache, runtimeBundle, environment, sessionCatalogs,
         robots: { require: async id => { if (id !== robot.id) throw new Error('Unknown robot'); return robot; },
             status: async ({ robotIds }) => ({ robots: robotIds.map(id => ({ id, activeAgent: robot.activeAgent })) }) },
-        homeOperation: async (...args) => args[1] === 'coding_sessions' ? (calls.home.push(args), { sessions: homeSessions })
+        homeOperation: async (...args) => args[1] === 'coding_sessions' ? (calls.home.push(args), calls.historyError ? Promise.reject(calls.historyError) : { sessions: homeSessions })
+            : args[1] === 'coding_observation' ? (calls.home.push(args), { cursor: 0 })
             : args[1] === 'coding_agent_skill' ? (calls.home.push(args), { installed: args[2].codingAgent === 'claude' })
                 : calls.home.push(args) });
     return { root, paths, stub, calls, api, environment, runtimeBundle, robot, homeSessions };
@@ -534,13 +535,23 @@ test('a coding agent profile names an agent of the robot, optionally a conversat
     assert.equal(f.calls.tools, 0);
 });
 
+test('a launch remains available when the optional history baseline is unavailable or too large', async t => {
+    const f = await fixture(t);
+    f.calls.historyError = new Error('History unavailable');
+    const input = { robot: 'robot-a', codingAgent: 'opencode', directory: '', resume: null };
+    assert.equal((await f.api.launch(input)).historyBefore, null);
+    delete f.calls.historyError;
+    f.homeSessions.push(...Array.from({ length: 1001 }, (_, index) => ({ id: `session-${index}` })));
+    assert.equal((await f.api.launch(input)).historyBefore, null);
+});
+
 test('a coding session launch prepares a new or resumed conversation of an enabled agent of the robot', async t => {
     const f = await fixture(t);
     await fs.mkdir(path.join(f.paths.workspaceRoot, 'project'));
     f.robot.codingAgents = ['codex', 'claude'];
     const state = name => path.join(f.paths.dataDir, 'server-state/terminal', `${name}.json`);
     const fresh = await f.api.launch({ robot: 'robot a', codingAgent: 'codex', directory: 'project', resume: null });
-    assert.deepEqual(fresh, { ok: true, profile: 'robot-a.default.codex', robot: { id: 'robot-a', name: 'Robot A' }, codingAgent: 'codex', nativeSessionId: null, skill: false });
+    assert.deepEqual(fresh, { ok: true, profile: fresh.profile, robot: { id: 'robot-a', name: 'Robot A' }, codingAgent: 'codex', nativeSessionId: null, skill: false, historyBefore: [] });
     // A launch that names a role and ships its skill asks the home helper to install it.
     const skilled = await f.api.launch({ robot: 'robot-a', codingAgent: 'claude', directory: 'project', resume: null,
         skill: { name: 'supervised-session', text: '# Supervisor\n' } });
@@ -551,22 +562,22 @@ test('a coding session launch prepares a new or resumed conversation of an enabl
     const unskilled = await f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory: 'project', resume: null,
         skill: { name: 'supervised-session', text: '# Worker\n' } });
     assert.equal(unskilled.skill, false);
-    const descriptor = JSON.parse(await fs.readFile(state('robot-a.default.codex'), 'utf8'));
+    const descriptor = JSON.parse(await fs.readFile(state(fresh.profile), 'utf8'));
     assert.equal(descriptor.codingAgent, 'codex'); assert.deepEqual(descriptor.codingAgentArgs, []);
     assert.equal(f.calls.catalog, '/opt/ala');
     const resumed = await f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory: 'project', resume: 'thread-1' });
-    assert.equal(resumed.profile, 'robot-a.default.codex.r-thread-1'); assert.equal(resumed.nativeSessionId, 'thread-1');
+    assert.match(resumed.profile, /^robot-a\.default\.codex\.p-[a-f0-9-]{36}$/u); assert.equal(resumed.nativeSessionId, 'thread-1');
     assert.deepEqual(JSON.parse(await fs.readFile(state(resumed.profile), 'utf8')).codingAgentArgs, ['resume-codex', 'thread-1']);
     // An agent that accepts an identifier chosen in advance gets one, so the caller knows its native session.
     const preset = await f.api.launch({ robot: 'robot-a', codingAgent: 'claude', directory: 'project', resume: null });
     assert.match(preset.nativeSessionId, /^[0-9a-f-]{36}$/u);
-    assert.equal(preset.profile, `robot-a.default.claude.n-${preset.nativeSessionId}`);
+    assert.match(preset.profile, /^robot-a\.default\.claude\.p-[a-f0-9-]{36}$/u);
     assert.deepEqual(JSON.parse(await fs.readFile(state(preset.profile), 'utf8')).codingAgentArgs, ['--session-id', preset.nativeSessionId]);
-    assert.equal((await f.api.launch({ robot: 'robot-a', codingAgent: 'opencode', directory: 'project', resume: null })).profile, 'robot-a.default.opencode');
+    assert.match((await f.api.launch({ robot: 'robot-a', codingAgent: 'opencode', directory: 'project', resume: null })).profile, /^robot-a\.default\.opencode\.p-/u);
     await assert.rejects(f.api.launch({ robot: 'robot-a', codingAgent: 'vim', directory: 'project', resume: null }), { code: 'UNKNOWN_CODING_AGENT', statusCode: 404 });
     await assert.rejects(f.api.launch({ robot: 'nobody', codingAgent: 'codex', directory: 'project', resume: null }), { code: 'UNKNOWN_ROBOT', statusCode: 404 });
     // The root is admitted, while private state and missing folders remain refused.
-    assert.equal((await f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory: '', resume: null })).profile, 'robot-a.default.codex');
+    assert.match((await f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory: '', resume: null })).profile, /^robot-a\.default\.codex\.p-/u);
     await f.api.sessionHistory({ robot: 'robot-a', codingAgent: 'codex', directory: '' });
     for (const directory of [ '.data', 'missing']) {
         await assert.rejects(f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory, resume: null }), { code: 'CWD_REFUSED', statusCode: 409 });
@@ -574,14 +585,14 @@ test('a coding session launch prepares a new or resumed conversation of an enabl
     // Without a robot name the robot named default is used.
     await assert.rejects(f.api.launch({ robot: null, codingAgent: 'codex', directory: 'project', resume: null }), error => error.code === 'UNKNOWN_ROBOT' && /default robot/u.test(error.message));
     f.robot.name = 'default';
-    assert.equal((await f.api.launch({ robot: null, codingAgent: 'codex', directory: 'project', resume: null })).profile, 'robot-a.default.codex');
+    assert.match((await f.api.launch({ robot: null, codingAgent: 'codex', directory: 'project', resume: null })).profile, /^robot-a\.default\.codex\.p-/u);
     // Conversation descriptors older than a day are pruned on the next preparation; agent profiles stay.
     const old = Date.now() / 1000 - 2 * 24 * 3600;
     await fs.utimes(state(resumed.profile), old, old);
-    await fs.utimes(state('robot-a.default.codex'), old, old);
+    await fs.utimes(state(fresh.profile), old, old);
     await f.api.launch({ robot: null, codingAgent: 'codex', directory: 'project', resume: null });
     await assert.rejects(fs.access(state(resumed.profile)), { code: 'ENOENT' });
-    await fs.access(state('robot-a.default.codex'));
+    await assert.rejects(fs.access(state(fresh.profile)), { code: 'ENOENT' });
 });
 
 test('the coding session routes admit administrators with exact bodies and list robots, agents and history', async t => {
@@ -607,7 +618,7 @@ test('the coding session routes admit administrators with exact bodies and list 
     assert.equal((await request('history', { robot: 'robot-a', codingAgent: 'claude', directory: 'project' })).status, 200);
     assert.equal((await request('history', { robot: 'robot-a', codingAgent: 'vim', directory: 'project' })).status, 404);
     const launched = await request('launch', { robot: 'robot-a', codingAgent: 'opencode', directory: 'project', resume: 'ses_1' });
-    assert.equal(launched.status, 200); assert.equal(launched.body.profile, 'robot-a.default.opencode.r-ses_1');
+    assert.equal(launched.status, 200); assert.match(launched.body.profile, /^robot-a\.default\.opencode\.p-/u);
     for (const [route, body] of [['robots', { extra: 1 }], ['agents', {}], ['agents', { robot: 7 }],
         ['history', { robot: null, codingAgent: 'Codex!', directory: 'project' }], ['history', { robot: null, codingAgent: 'codex', directory: '../x' }],
         ['launch', { robot: null, codingAgent: 'codex', directory: 'project' }], ['launch', { robot: null, codingAgent: 'codex', directory: 'project', resume: '../x' }],
@@ -741,7 +752,8 @@ test('same-robot instruction launches have separate immutable descriptors, inclu
         assert.equal('systemPrompt' in record, false, 'launch response does not expose instructions');
     }
     const normal = await f.api.launch({ robot: 'robot-a', codingAgent: 'codex', directory: '', resume: null });
-    assert.equal((await read(normal.profile)).systemPrompt, undefined);
+    assert.equal((await read(normal.profile)).systemPrompt, '');
+    assert.match((await read(normal.profile)).observationId, /^[a-f0-9-]{36}$/u);
 });
 
 test('persistent index routes are administrator-only and reuse history associations', async t => {
@@ -772,4 +784,28 @@ test('persistent index routes are administrator-only and reuse history associati
     assert.equal((await request('index', { directory: 'project' }, { ok: true, canAdmin: false })).status, 403);
     assert.equal((await request('index-rebuild', { directory: 'project' })).status, 404);
     await f.api.sessionIndex.idle();
+});
+
+
+test('native observation route requires administrator access and delegates only to the selected home', async t => {
+    const f = await fixture(t);
+    const request = async (body, access = ADMIN) => {
+        const res = { writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
+        await f.api.handle({ method: 'POST' }, res,
+            new URL('/api/coding-sessions/observe', 'http://fixture'),
+            { ...access, body: Buffer.from(JSON.stringify(body)) });
+        return res;
+    };
+    const body = { robot: 'robot-a', codingAgent: 'codex', directory: '',
+        observationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', cursor: 0, prompt: 'Question' };
+    assert.equal((await request(body, { ...ADMIN, canAdmin: false })).status, 403);
+    assert.equal((await request({ ...body, home: '/another/home' })).status, 400);
+    assert.equal((await request({ ...body, observationId: '../other' })).status, 400);
+    assert.equal((await request({ ...body, cursor: -1 })).status, 400);
+    const response = await request(body);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, { ok: true, cursor: 0 }, 'Ploinky control responses require ok: true');
+    assert.deepEqual(f.calls.home.at(-1), ['robot-a', 'coding_observation', {
+        id: body.observationId, cursor: 0, prompt: 'Question', agent: 'codex',
+    }]);
 });

@@ -99,4 +99,84 @@ test('Changing authentication method only submits a configured method different 
     presenter.status.robot.credentials.methods.token = false;
     await presenter.saveMethod();
     assert.equal(saves, 1);
+    assert.equal(node('method').value, 'token');
+    assert.equal(node('message').textContent, 'Save a token to use it for Git operations.');
+});
+
+test('completed GitHub login fills untouched identity fields while preserving a typed name', async () => {
+    const connected = status('robot-one');
+    connected.robot.credentials.name = 'GitHub Name';
+    connected.robot.credentials.email = 'github@example.com';
+    const { presenter, node } = fixture({ pollGithubDeviceFlow: async () => ({ github: connected }) });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    presenter.status = status('robot-one');
+    node('name').value = 'My draft name';
+    await presenter.poll('robot-one', presenter.version);
+    assert.equal(node('name').value, 'My draft name');
+    assert.equal(node('email').value, 'github@example.com');
+    assert.equal(node('saveIdentity').disabled, false);
+    assert.equal(node('saveToken').disabled, true);
+});
+
+test('completed GitHub login updates both untouched identity fields and leaves nothing to save', async () => {
+    const connected = status('robot-one');
+    connected.robot.credentials.name = 'GitHub Name';
+    connected.robot.credentials.email = 'github@example.com';
+    const { presenter, node } = fixture({ pollGithubDeviceFlow: async () => ({ github: connected }) });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    presenter.status = status('robot-one');
+    node('method').options = [{ value: 'github', disabled: true }, { value: 'token', disabled: true }];
+    await presenter.poll('robot-one', presenter.version);
+    assert.equal(node('name').value, 'GitHub Name');
+    assert.equal(node('email').value, 'github@example.com');
+    assert.equal(node('saveIdentity').disabled, true);
+    assert.ok(node('method').options.every(option => !option.disabled));
+});
+
+test('save buttons follow valid changes, reverted drafts, and busy state', () => {
+    const { presenter, node } = fixture();
+    presenter.status = { robot: { credentials: { name: 'Saved', email: 'saved@example.com' } } };
+    node('name').value = 'Saved';
+    node('email').value = 'saved@example.com';
+    presenter.updateSaveButtons();
+    assert.equal(node('saveIdentity').disabled, true);
+    assert.equal(node('saveToken').disabled, true);
+    node('name').value = 'Changed';
+    node('token').value = 'new-token';
+    presenter.updateSaveButtons();
+    assert.equal(node('saveIdentity').disabled, false);
+    assert.equal(node('saveToken').disabled, false);
+    node('email').checkValidity = () => false;
+    presenter.updateSaveButtons();
+    assert.equal(node('saveIdentity').disabled, true);
+    node('email').checkValidity = () => true;
+    node('name').value = ' Saved ';
+    node('token').value = '  ';
+    presenter.updateSaveButtons();
+    assert.equal(node('saveIdentity').disabled, true);
+    assert.equal(node('saveToken').disabled, true);
+    node('name').value = 'Changed';
+    node('token').value = 'new-token';
+    presenter.busy = true;
+    presenter.updateSaveButtons();
+    assert.equal(node('saveIdentity').disabled, true);
+    assert.equal(node('saveToken').disabled, true);
+});
+
+test('Copy and Open link opens verification before the clipboard promise settles', async t => {
+    const { presenter, node } = fixture();
+    const clipboard = deferred();
+    presenter.status.pending = { userCode: 'TEST-CODE' };
+    node('verification-link').href = 'https://github.com/login/device';
+    const calls = [];
+    presenter.copyGithubCode = () => { calls.push('copy'); return clipboard.promise; };
+    const previousWindow = globalThis.window;
+    globalThis.window = { open: (...args) => calls.push(args) };
+    t.after(() => { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; });
+    const copying = presenter.copyAndOpenGithub();
+    assert.deepEqual(calls, ['copy', ['https://github.com/login/device', '_blank', 'noopener,noreferrer']]);
+    clipboard.resolve(true);
+    assert.equal(await copying, true);
 });

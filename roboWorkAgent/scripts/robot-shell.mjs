@@ -72,7 +72,8 @@ export function shellArguments(shell, descriptor, buildInteractiveCommand) {
 export async function buildShellSandbox(descriptor, { loadSandbox = async entry => {
     const root = path.join(path.dirname(path.dirname(entry)), 'src/coding-agents');
     return { ...await import(pathToFileURL(path.join(root, 'sandbox.mjs')).href),
-        ...await import(pathToFileURL(path.join(root, 'native-session.mjs')).href) };
+        ...await import(pathToFileURL(path.join(root, 'native-session.mjs')).href),
+        ...await import(pathToFileURL(path.join(root, 'native-observation.mjs')).href) };
 } } = {}) {
     const target = homeTarget(descriptor.id);
     // ALA captures its home in static module tables, so this precedes its first import.
@@ -101,14 +102,19 @@ export async function buildShellSandbox(descriptor, { loadSandbox = async entry 
         if (!CODING_AGENT_NAMES.includes(descriptor.codingAgent) || typeof api.buildNativeSessionLaunch !== 'function') {
             throw fail('PROFILE_REFUSED', 'ALA native terminal launcher is unavailable');
         }
-        const launch = api.buildNativeSessionLaunch({
+        const nativeObservation = descriptor.observationId ? await api.prepareNativeObservation({
+            agent: descriptor.codingAgent, home, targetHome: target, id: descriptor.observationId, env,
+        }) : null;
+        let launch;
+        try { launch = api.buildNativeSessionLaunch({
+            nativeObservation,
             agent: descriptor.codingAgent, binary: path.join(descriptor.binPath, descriptor.codingAgent),
             nativeArgs: descriptor.codingAgentArgs || [], systemPrompt: descriptor.systemPrompt,
             nativeMcp: descriptor.controlDirectory ? { name: 'robowork_worker', command: process.execPath,
                 args: ['/run/robowork-worker/mcp.mjs'], extension: '/run/robowork-worker/mcp.mjs' } : null, loginShell: shell, home,
             workspace: descriptor.cwd || home, workspaceTarget: cwd, workspaceFd: pin?.fd ?? null,
             ignoredPaths: shown.ignoredPaths, folders, env, bwrap, chdir: cwd,
-        });
+        }); } catch (error) { await nativeObservation?.cleanup(); throw error; }
         const boundary = launch.args.indexOf('--');
         launch.args.splice(boundary, 0, '--setenv', 'PATH', `${descriptor.binPath}:/usr/local/bin:/usr/bin:/bin`,
             '--setenv', 'ROBOTEAM_WORKING_DIRECTORY', cwd, '--setenv', 'PS1', '\\w $ ');

@@ -1,4 +1,5 @@
-dialog.coding-sessions-modal-dialog { --modal-width: 1040px; --modal-max-width: 1040px; }
+dialog.modal.coding-sessions-modal-dialog { --modal-width: 1040px; --modal-max-width: 1040px; min-width: 0; }
+dialog.modal.coding-timer-unsaved-dialog { --modal-width: 440px; --modal-max-width: 440px; min-width: 0; }
 coding-sessions-modal { display: block; min-width: 0; color: var(--text); }
 coding-sessions-modal .coding-sessions-shell { display: flex; flex-direction: column; height: min(640px, calc(90dvh - 2 * var(--space-xl, 24px))); min-height: 0; overflow: hidden; }
 coding-sessions-modal .coding-session-heading { min-width: 0; }
@@ -23,12 +24,11 @@ coding-sessions-modal .coding-session-section { display: flex; align-items: cent
 coding-sessions-modal #codingStep { margin: 0; font-size: 15px; font-weight: 650; color: var(--text); }
 coding-sessions-modal #codingStatus { margin: 0 0 12px; padding: 10px 12px; border-radius: var(--radius-md, 8px); background: var(--surface-soft); color: var(--text-soft); font-size: 13px; }
 coding-sessions-modal #codingStatus:empty { display: none; }
-coding-sessions-modal .coding-session-list { display: grid; grid-auto-rows: max-content; align-content: start; gap: 10px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 2px 6px 16px 2px; }
+coding-sessions-modal .coding-session-list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; gap: 10px; flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 2px 6px 16px 2px; }
 coding-sessions-modal .coding-session-list[aria-busy="true"] { opacity: .65; }
 coding-sessions-modal .coding-session-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg, 12px); background: var(--surface); transition: border-color 120ms, background-color 120ms; }
 coding-sessions-modal .coding-session-row:hover { border-color: var(--accent); background: var(--surface-soft); }
 coding-sessions-modal .coding-session-choice { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex: 1; min-width: 0; padding: 17px 18px; border: 0; border-radius: inherit; background: transparent; color: var(--text); font: inherit; font-size: 14px; line-height: 1.5; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-coding-sessions-modal .coding-session-choice::after { content: '›'; flex-shrink: 0; color: var(--text-soft); font-size: 22px; line-height: 1; }
 coding-sessions-modal .coding-session-row.is-new { border-style: dashed; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
 coding-sessions-modal .is-new .coding-session-choice { color: var(--accent); font-weight: 600; }
 coding-sessions-modal details { position: relative; margin-right: 8px; }
@@ -83,8 +83,7 @@ coding-sessions-modal .coding-session-config .coding-robot-picker input.form-inp
 
 .coding-session-running { color: var(--success); }
 
-coding-sessions-modal .has-actions .coding-session-choice::after { content: none; }
-coding-sessions-modal .coding-session-content { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; min-width: 0; }
+coding-sessions-modal .coding-session-content { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 10px 14px; min-width: 0; }
 coding-sessions-modal .coding-session-metadata { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 coding-sessions-modal .coding-session-role { font-weight: 600; margin-right: 4px; }
 coding-sessions-modal .coding-session-pill { display: inline-block; max-width: 100%; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -96,3 +95,17 @@ coding-sessions-modal .coding-session-age { color: var(--text-soft); font-size: 
 coding-sessions-modal .coding-session-actions { display: flex; flex-direction: column; gap: 6px; }
 coding-sessions-modal details:not([open]) .coding-session-actions { display: none; }
 coding-sessions-modal .coding-session-actions button { color: var(--danger, #b42318); text-align: left; white-space: nowrap; }
+
+coding-sessions-modal .coding-timer-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border: 0; padding: 4px 2px; }
+coding-sessions-modal .coding-timer-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+coding-sessions-modal .coding-timer-fields label { margin: 0; }
+coding-sessions-modal .coding-session-new-timer { margin-top: 20px; }
+coding-sessions-modal .coding-timer-form label { margin: 0; }
+coding-sessions-modal .coding-timer-form p { margin: 0; line-height: 1.5; }
+coding-sessions-modal .coding-timer-interval { display: flex; gap: 12px; }
+coding-sessions-modal .coding-timer-interval > * { flex: 1; min-width: 0; }
+coding-sessions-modal .coding-timer-form .coding-session-form-footer { gap: 12px; flex-wrap: wrap; margin-top: 0; }
+coding-sessions-modal .coding-session-actions .coding-timer-action { color: var(--text); }
+coding-sessions-modal .coding-timer-fields textarea { min-width: 0; max-width: 100%; resize: none; }
+coding-sessions-modal .coding-session-timer { display: inline-flex; align-items: center; justify-content: flex-start; flex-shrink: 0; width: 5.5em; gap: 5px; margin-left: auto; color: var(--text-soft); font-size: 13px; white-space: nowrap; }
+coding-sessions-modal .coding-session-timer svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }

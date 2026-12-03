@@ -34,3 +34,23 @@ test('the home helper lists the folder conversations through the ALA catalog of 
     assert.deepEqual(await listCodingSessions(home, { codingAgent: 'vibe', cwd: '/work/project' }, { alaRoot }),
         { sessions: [], sessionBindingSupported: true });
 });
+
+
+test('native observation helper reads answers using the linked ALA implementation', { skip: !alaPresent }, async t => {
+    const { homeOperation } = await import('../server/home-op.mjs');
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'rw-observation-'));
+    const old = process.env.ROBOWORK_ALA_ENTRY;
+    process.env.ROBOWORK_ALA_ENTRY = path.join(alaRoot, 'bin/ala.mjs');
+    t.after(async () => {
+        if (old === undefined) delete process.env.ROBOWORK_ALA_ENTRY; else process.env.ROBOWORK_ALA_ENTRY = old;
+        await fs.rm(home, { recursive: true, force: true });
+    });
+    const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    await fs.mkdir(path.join(home, '.ala-observations'));
+    await fs.writeFile(path.join(home, '.ala-observations', id + '.jsonl'), [
+        { type: 'prompt', sessionId: 'native', turnId: 'turn', text: 'Question' },
+        { type: 'answer', sessionId: 'native', turnId: 'turn', text: 'YES' },
+    ].map(row => JSON.stringify(row) + '\n').join(''));
+    assert.deepEqual(await homeOperation('coding_observation', { id, agent: 'codex', cursor: 0, prompt: 'Question' }, home),
+        { answer: 'YES', nativeSessionId: 'native' });
+});

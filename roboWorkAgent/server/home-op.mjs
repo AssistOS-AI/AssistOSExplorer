@@ -120,6 +120,11 @@ export async function homeOperation(operation, input, home = process.env.HOME) {
         const { installCodingAgentSkill } = await import('./coding-agent-skill.mjs');
         return installCodingAgentSkill(home, input);
     }
+    if (operation === 'coding_observation') {
+        const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
+        const { readNativeAnswer } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-observation.mjs')).href);
+        return readNativeAnswer({ home, ...input });
+    }
     if (operation === 'coding_sessions') {
         const { listCodingSessions } = await import('./coding-sessions.mjs');
         return listCodingSessions(home, input, { alaRoot: path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY)) });

@@ -1,8 +1,11 @@
+import { createTimerFields } from './coding-timer-form.js';
+
 // One-page creation form. Robot selection is an editable combobox; coding agents
 // use a native select. Every robot offers the same provider catalog.
-export function createSessionForm({ host, mode, robots, codingAgents, draft, submit, isBusy }) {
+export function createSessionForm({ host, mode, robots, codingAgents, timerDefaults, draft, submit, isBusy }) {
     const roles = mode === 'supervised' ? ['supervisor', 'worker'] : ['session'];
     const sections = [];
+    let timerFields = null;
     const form = document.createElement('form'); form.className = 'coding-session-form';
     const grid = document.createElement('div'); grid.className = `coding-session-configs ${mode}`;
     const footer = document.createElement('div'); footer.className = 'coding-session-form-footer';
@@ -10,6 +13,7 @@ export function createSessionForm({ host, mode, robots, codingAgents, draft, sub
     start.textContent = mode === 'supervised' ? 'Start and open Supervisor' : 'Start coding session';
     footer.append(start); form.append(grid, footer); host.append(form);
     const update = () => {
+        timerFields?.update();
         for (const section of sections) section.fieldset.disabled = isBusy();
         start.disabled = isBusy() || sections.length !== roles.length || sections.some(section =>
             !draft[section.role]?.robotId || !draft[section.role]?.codingAgent);
@@ -89,9 +93,20 @@ export function createSessionForm({ host, mode, robots, codingAgents, draft, sub
         if (savedRobot) input.value = savedRobot.name || savedRobot.id;
         else draft[role].robotId = '';
     }
+    const timerError = document.createElement('p'); timerError.className = 'coding-session-field-error'; timerError.setAttribute('role', 'alert');
+    if (mode === 'supervised') {
+        draft.timer ||= { ...timerDefaults };
+        const timerSection = document.createElement('fieldset'); timerSection.className = 'coding-session-config coding-session-new-timer';
+        const legend = document.createElement('legend'); legend.textContent = 'Session timer';
+        timerFields = createTimerFields({ timer: draft.timer, defaults: timerDefaults, isBusy,
+            onChange: timer => { draft.timer = timer; timerError.textContent = ''; } });
+        timerSection.append(legend, timerFields.element, timerError); form.insertBefore(timerSection, footer);
+    }
     form.addEventListener('submit', event => {
         event.preventDefault(); update(); if (start.disabled) return;
-        submit(Object.fromEntries(roles.map(role => [role, { ...draft[role] }])));
+        timerError.textContent = timerFields?.validationError() || '';
+        if (timerError.textContent) return;
+        submit({ ...Object.fromEntries(roles.map(role => [role, { ...draft[role] }])), ...(timerFields ? { timer: timerFields.read() } : {}) });
     });
     update();
     return { update };

@@ -53,6 +53,13 @@ export function codingSessionInput(route, body) {
         return plainBody(body, ['robot', 'codingAgent', 'directory']) && validRobot(body.robot) && validAgent(body.codingAgent)
             && validDirectory(body.directory) ? { robot: body.robot, codingAgent: body.codingAgent, directory: body.directory } : null;
     }
+    if (route === 'observe') {
+        return plainBody(body, ['robot', 'codingAgent', 'directory', 'observationId', 'cursor', 'prompt'])
+            && validRobot(body.robot) && validAgent(body.codingAgent) && validDirectory(body.directory)
+            && /^[a-f0-9-]{36}$/u.test(body.observationId || '')
+            && (body.cursor === null || Number.isSafeInteger(body.cursor) && body.cursor >= 0)
+            && (body.prompt === null || typeof body.prompt === 'string' && body.prompt.length <= 16384) ? body : null;
+    }
     if (route === 'launch') {
         // Instructions configure the native session without submitting a user turn.
         if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -220,6 +227,16 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
             ...(sessionBindingSupported ? { sessionBindingSupported: true } : {}) };
     }
 
+    async function observe(input) {
+        await requireWorkingFolder(input.directory);
+        const robot = await findRobot(input.robot);
+        const codingAgent = supportedCodingAgent(input.codingAgent);
+        const result = await homeOperation(robot.id, 'coding_observation', {
+            id: input.observationId, cursor: input.cursor, prompt: input.prompt, agent: codingAgent,
+        });
+        return { ...result, ok: true };
+    }
+
     async function syncHistory(input) {
         await requireWorkingFolder(input.directory);
         const robot = await findRobot(input.robot);
@@ -240,19 +257,27 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
         const ala = await runtimeBundle.prepareAla();
         const alaPath = ala.path || path.dirname(path.dirname(ala.entry));
         const nativeSessionId = input.resume || (await sessionCatalogs.presetsSessionId(alaPath, codingAgent) ? randomUUID() : null);
-        const conversation = input.resume ? `.r-${input.resume}` : nativeSessionId ? `.n-${nativeSessionId}` : '';
+        let historyBefore = null;
+        if (!nativeSessionId) {
+            // History helps retain timer preferences, but an unavailable catalog must not prevent launch.
+            try {
+                const { sessions } = await homeOperation(robot.id, 'coding_sessions', { codingAgent, cwd: absoluteFolder(input.directory), all: true });
+                if (Array.isArray(sessions) && sessions.length <= 1000) historyBefore = sessions.map(entry => entry.id);
+            } catch { /* Leave the native conversation unbound when its baseline is unknown. */ }
+        }
         // The role skill is installed before the terminal starts, so the agent
         // discovers it as its own instructions.
         const skill = input.skill
             ? (await homeOperation(robot.id, 'coding_agent_skill', { codingAgent, ...input.skill })).installed === true
             : false;
-        const profile = `${robot.id}.default.${codingAgent}${input.systemPrompt || input.controlId ? `.p-${randomUUID()}` : conversation}`;
+        const observationId = randomUUID();
+        const profile = `${robot.id}.default.${codingAgent}.p-${observationId}`;
         const controlDirectory = input.controlId ? workerControl?.claim(input.controlId, principal, profile) : null;
         if (input.controlId && !controlDirectory) throw fail('CONTROL_UNAVAILABLE', 'Worker control unavailable', 409);
-        await prepareNow(profile, input.systemPrompt || controlDirectory ? { systemPrompt: input.systemPrompt || '', controlDirectory,
-            resume: input.resume, sessionId: input.resume ? null : nativeSessionId } : null);
+        await prepareNow(profile, { systemPrompt: input.systemPrompt || '', controlDirectory, observationId,
+            resume: input.resume, sessionId: input.resume ? null : nativeSessionId });
         await sessionIndex.launched(input.directory, robot, codingAgent);
-        return { ok: true, profile, robot: { id: robot.id, name: robot.name }, codingAgent, nativeSessionId, skill,
+        return { ok: true, profile, robot: { id: robot.id, name: robot.name }, codingAgent, nativeSessionId, skill, historyBefore,
             ...(sessionCatalogs.interruptFor ? { interruptInput: await sessionCatalogs.interruptFor(alaPath, codingAgent) } : {}) };
     }
 
@@ -331,7 +356,7 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
                 cacheRoot: toolCache.root, alaEntry: bundle.ala.entry || path.join(bundle.ala.path, 'bin', 'ala.mjs'), bwrap: bundle.bwrap.bin,
                 stub: { path: stub(selected.id), dev: stat.dev, ino: stat.ino },
                 ...(selected.codingAgent ? { codingAgent: selected.codingAgent, codingAgentArgs } : {}),
-                ...(instructions ? { systemPrompt: instructions.systemPrompt, ...(instructions.controlDirectory ? { controlDirectory: instructions.controlDirectory } : {}) } : {}) };
+                ...(instructions ? { systemPrompt: instructions.systemPrompt, observationId: instructions.observationId, ...(instructions.controlDirectory ? { controlDirectory: instructions.controlDirectory } : {}) } : {}) };
             const temporary = path.join(stateRoot, '.' + randomUUID());
             await fs.writeFile(temporary, JSON.stringify(descriptor), { mode: 0o600, flag: 'wx' });
             await fs.rename(temporary, recordPath(profile));
@@ -377,11 +402,11 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
             if (operation === 'close' && plainBody(body, ['id'])) return reply(200, await workerControl.remove(body.id, access.principal));
             return reply(400, { ok: false, error: 'Invalid control request' });
         }
-        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(robots|agents|history|sync-history|launch|index)$/u);
+        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(robots|agents|history|sync-history|launch|index|observe)$/u);
         if (sessionRoute && req.method === 'POST') {
             const input = codingSessionInput(sessionRoute[1], body);
             if (!input) return reply(400, { ok: false, error: 'Invalid coding session request' });
-            const operation = { robots: sessionRobots, agents: sessionAgents, history: sessionHistory, 'sync-history': syncHistory, launch,
+            const operation = { robots: sessionRobots, agents: sessionAgents, history: sessionHistory, observe, 'sync-history': syncHistory, launch,
                 index: input => indexedSessions(input) }[sessionRoute[1]];
             try { return reply(200, await operation(input, access.principal)); }
             catch (error) {
