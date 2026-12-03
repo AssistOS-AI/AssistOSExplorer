@@ -179,7 +179,8 @@ export class RunManager {
             const environmentFolders = folders.map(folder => ({ source: folder.source, identity: folder.identity,
                 target: folder.at || (folder.alias ? '/workspace/' + folder.alias : folder.source), readOnly: true }));
             const robot = await this.robots.require(input.robotId);
-            const tools = await wait(this.toolCache.prepareCodingAgents(robot.codingAgents));
+            const codingAgents = ala.ca && ala.ca !== 'auto' ? [ala.ca] : robot.codingAgents;
+            const tools = await wait(this.toolCache.prepareCodingAgents(codingAgents));
             check();
             const runtimeEnv = codingAgentEnvironment(tools, { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
                 ALA_SESSIONS: path.join(cwd, '.roboteam', '.ala') }, this.toolCache.root);

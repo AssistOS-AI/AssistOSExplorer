@@ -368,7 +368,7 @@ test('a conversation whose agent the robot no longer enables asks for a new sess
     const h = await harness(t);
     await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Now' });
     h.installation.discoverCodingAgents = async () => [{ name: 'claude', binary: process.execPath, available: true }];
-    const expected = { message: 'This conversation used Codex, which is not enabled for this robot. Create a new session.' };
+    const expected = { message: 'This conversation used Codex, which is unavailable on this robot. Create a new session.' };
     await assert.rejects(h.engine.getModel({ sessionId: h.sessionId }), expected);
     await assert.rejects(h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Again' }), expected);
 });

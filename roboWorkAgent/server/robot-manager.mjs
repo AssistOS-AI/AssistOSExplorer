@@ -90,8 +90,9 @@ export class RobotManager {
     }
 
     async config({ robotId: id }) {
-        const record = await this.require(id);
-        const tools = await this.toolCache.prepareCodingAgents(record.codingAgents);
+        await this.require(id);
+        // The saved selection supplies defaults; every supported agent is available for an explicit task.
+        const tools = await this.toolCache.prepareCodingAgents(CODING_AGENT_NAMES);
         return this.homeOperation(id, 'config', { runtimeEnv: codingAgentEnvironment(tools, { PATH: '/usr/local/bin:/usr/bin:/bin' }, this.toolCache.root) });
     }
 

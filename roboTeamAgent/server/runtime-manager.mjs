@@ -13,7 +13,7 @@ import { DATA_DIR } from './constants.mjs';
 import { DESKTOP_TASK_INSTRUCTIONS } from '../copilot/src/lib/prompts.mjs';
 import { emailInstructions, robotEmailAddress } from './robot-email.mjs';
 import { RESUME_REOBSERVE_INSTRUCTION } from './workstation-control-adapter.mjs';
-import { robotCodingAgents } from './coding-agents.mjs';
+import { CODING_AGENT_NAMES, robotCodingAgents } from './coding-agents.mjs';
 import { RoboWorkClient } from './run-client.mjs';
 import { readRegularFile } from './skill-files.mjs';
 import { completionInstruction } from './roboflow/phase-completion.mjs';
@@ -464,8 +464,8 @@ export class RuntimeManager {
             }
             const requestedAgent = task.request.ca || 'auto';
             const selectedAgents = robotCodingAgents(robot);
-            if (requestedAgent !== 'auto' && !selectedAgents.includes(requestedAgent)) {
-                throw new Error(`Coding agent ${requestedAgent} is not enabled for this robot`);
+            if (requestedAgent !== 'auto' && !CODING_AGENT_NAMES.includes(requestedAgent)) {
+                throw new Error(`Unknown coding agent: ${requestedAgent}`);
             }
             const codingAgent = requestedAgent;
             if (GUI_MODES.has(task.type)) {

@@ -13,7 +13,7 @@ import { RobotPaths } from '../../../../roboWorkAgent/server/robot-paths.mjs';
 export async function createRunManagerRoboWork({ workspaceRoot, home, childEntry, robot, modelOperation = null }) {
     // Short, because the channel sockets below it must fit a Unix socket path.
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rw-'));
-    const paths = new RobotPaths({ dataDir, workspaceRoot });
+    const paths = new RobotPaths({ dataDir, workspaceRoot, robotsDir: path.join(dataDir, 'robots') });
     paths.home = () => home;
     const manager = new RunManager({ paths, alaEntry: childEntry,
         robots: { require: async id => ({ id, name: id, codingAgents: ['codex'] }) },

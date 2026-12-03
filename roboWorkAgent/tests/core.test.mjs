@@ -218,7 +218,11 @@ test('concurrent run_start is idempotent; stdin/output, durable replay and unkno
 
 test('ALA receives an explicit coding agent, the GUI endpoint of the run and nothing for automatic selection', async t => {
     const { manager, input } = await fixture(t);
-    const launches = [], guiRequests = [];
+    const launches = [], guiRequests = [], prepared = [];
+    manager.toolCache.prepareCodingAgents = async agents => {
+        prepared.push(agents);
+        return Object.fromEntries(agents.map(name => [name, { binPath: `/tools/${name}/bin` }]));
+    };
     manager.buildLaunch = async launch => { launches.push(launch); return { command: process.execPath, args: ['-e', ''], options: { detached: true, stdio: ['pipe', 'pipe', 'pipe'] } }; };
     manager.gui = { ensureReady: async request => { guiRequests.push(request); return { mcpPort: 8100 }; } };
     const value = (args, flag) => args[args.indexOf(flag) + 1];
@@ -231,15 +235,23 @@ test('ALA receives an explicit coding agent, the GUI endpoint of the run and not
     assert.equal(value(explicit.args, '--ca'), 'codex');
     assert.equal(value(explicit.args, '--MCPServers'), 'desktop=http://127.0.0.1:8100/mcp');
     assert.equal(explicit.guiPort, 8100);
+    assert.deepEqual(prepared.at(-1), ['codex']);
+    assert.equal(explicit.env.CODEX_BIN, '/tools/codex/bin/codex');
     assert.deepEqual(guiRequests.map(request => [request.robotId, request.mode, request.codingAgents]), [['aaa', 'desktop', ['opencode']]]);
     const automatic = await launch('run-automatic', { ala: { sessionId: 'session-2' } });
     assert.equal(automatic.args.includes('--ca'), false);
     assert.equal(automatic.args.includes('--MCPServers'), false);
     assert.equal(automatic.guiPort, undefined);
+    assert.deepEqual(prepared.at(-1), ['opencode']);
     assert.equal(guiRequests.length, 1, 'a run without a GUI never asks for one');
     const both = await launch('run-both', { ala: { sessionId: 'session-3', mcpServers: ['docs=http://127.0.0.1:1/mcp'] }, gui: { mode: 'browser' } });
     assert.equal(value(both.args, '--MCPServers'), 'docs=http://127.0.0.1:1/mcp,browser=http://127.0.0.1:8100/mcp');
     assert.equal(both.args.includes('--ca'), false);
+    const vibe = await launch('run-vibe', { ala: { sessionId: 'session-4', ca: 'vibe' } });
+    assert.deepEqual(prepared.at(-1), ['vibe']);
+    assert.equal(value(vibe.args, '--ca'), 'vibe');
+    assert.equal(vibe.env.VIBE_BIN, '/tools/vibe/bin/vibe');
+    assert.deepEqual((await manager.robots.require(input.robotId)).codingAgents, ['opencode']);
 });
 
 test('read accepts interface wait values but never holds more than 100 ms plus scheduler tolerance', async t => {

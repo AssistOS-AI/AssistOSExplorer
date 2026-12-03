@@ -68,16 +68,18 @@ test('continuing a workflow sends only the current phase attempt ID to the model
     assert.deepEqual(prompt.match(/completionId=[a-f0-9-]+/g), ['completionId=' + runtimeTaskId]);
 });
 
-test('a coding agent the robot has disabled is refused before anything is prepared or started', async t => {
+test('an explicit task agent overrides the robot default without changing its saved selection', async t => {
     const f = await fixture(t);
     const robot = { id: 'selected-a1b2c3', name: 'Selected', codingAgents: ['opencode'] };
-    const { status } = await f.run(robot, 'simple', { ca: 'codex' });
-    assert.equal(status.state, 'failed');
-    assert.match(status.error, /Coding agent codex is not enabled for this robot/u);
-    assert.equal(f.spawns.length, 0);
-    assert.deepEqual(f.calls.filter(call => ['robot_ensure', 'gui_ensure'].includes(call.tool)), []);
-    const enabled = await f.run(robot, 'simple', { ca: 'opencode' });
-    assert.equal(enabled.status.state, 'completed', enabled.status.error);
+    const { status } = await f.run(robot, 'simple', { ca: 'vibe' });
+    assert.equal(status.state, 'completed', status.error);
+    assert.equal(f.spawns.length, 1);
+    assert.equal(value(f.spawns[0].args, '--ca'), 'vibe');
+    assert.deepEqual(f.calls.find(call => call.tool === 'robot_ensure').input.codingAgents, ['opencode']);
+    assert.deepEqual(robot.codingAgents, ['opencode']);
+    const unknown = await f.run(robot, 'simple', { ca: 'unknown' });
+    assert.equal(unknown.status.state, 'failed');
+    assert.match(unknown.status.error, /Unknown coding agent/u);
     assert.equal(f.spawns.length, 1);
 });
 

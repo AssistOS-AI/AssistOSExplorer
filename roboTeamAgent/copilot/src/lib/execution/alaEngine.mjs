@@ -109,9 +109,9 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
         const envSnapshot = nativeEnvironment(env, home);
         const agents = native.agents || [];
         const isInstalled = (name) => agents.some((entry) => entry.name === name && entry.available);
-        // A native session resumes only on its own agent; the robot may no longer enable it.
+        // A native session resumes only on its own installed agent.
         if (resumeBackend && !isInstalled(resumeBackend)) {
-            throw new Error(`This conversation used ${codingAgentLabel(resumeBackend)}, which is not enabled for this robot. Create a new session.`);
+            throw new Error(`This conversation used ${codingAgentLabel(resumeBackend)}, which is unavailable on this robot. Create a new session.`);
         }
         // ALA resumes a conversation on its own agent; otherwise it uses the
         // configured agent, then the first available. An explicit task agent or a
