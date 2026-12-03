@@ -8,11 +8,23 @@ export function millisecondsUntilNextUtcDay(now = new Date()) {
     return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime();
 }
 
-function wait(delayMs, signal) {
+// The timer stays referenced on purpose: between runs it is the only thing keeping this process alive, and an
+// unreferenced one lets Node exit with an unsettled top-level await. A stop signal ends the wait at once, also
+// when it fired before the wait began, and the listener is removed when the wait ends.
+export function wait(delayMs, signal) {
     return new Promise((resolve) => {
-        const timer = setTimeout(resolve, delayMs);
-        timer.unref?.();
-        signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        if (signal?.aborted) {
+            resolve();
+            return;
+        }
+        let timer = null;
+        const finish = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', finish);
+            resolve();
+        };
+        timer = setTimeout(finish, delayMs);
+        signal?.addEventListener('abort', finish, { once: true });
     });
 }
 

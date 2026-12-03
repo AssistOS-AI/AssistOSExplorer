@@ -1333,6 +1333,13 @@ On headed Linux without `DISPLAY`, the npm runner starts a deterministic 1920×1
   and fail, never skip, when a prerequisite is missing. Specs 91 and 92 also
   read the deployed Ploinky clone's `tests/hardware-limits/liveLlmCommands.mjs`
   (spec 91) and `SMOKE_PLOINKY_BIN` plus `SMOKE_WORKSPACE_ROOT` (spec 92).
+- `SMOKE_AGENT_LOGS=1` enables spec 98, the Workspace Monitor Agent Logs tab (2 tests), run with
+  `npm run test:agent-logs`. It needs a local or QA Explorer deployment with the workspace monitor agent
+  enabled, `SMOKE_BASE_URL`, an administrator account, `SMOKE_SECONDARY_LOGIN_EMAIL` with its sign-in method
+  for an ordinary non-administrator account, and `SMOKE_WORKSPACE_ROOT` (the deployed workspace, whose
+  `.ploinky/agents.json` it reads to count the picker options). It fails, never skips, when
+  `SMOKE_WORKSPACE_ROOT` is unset. Its two identities are in `acceptance-ledger.json` as the separate
+  `dedicated-agent-logs-98` cohort and are not part of the standard Box selection.
 
 Run the Umami publication gate against a fresh Box Explorer stack:
 

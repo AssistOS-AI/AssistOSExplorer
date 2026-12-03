@@ -735,6 +735,144 @@ workspace-monitor-dashboard .workspace-monitor-panel > .status {
   margin: 0 var(--space-lg) var(--space-lg);
 }
 
+workspace-monitor-dashboard .monitor-panel[data-panel="agents"]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+workspace-monitor-dashboard .log-toolbar.agent-log-toolbar {
+  flex: 0 0 auto;
+  grid-template-columns: minmax(150px, auto) minmax(180px, 1fr) auto auto auto auto;
+  margin-bottom: var(--space-sm);
+}
+
+workspace-monitor-dashboard .log-toolbar.agent-log-options {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+workspace-monitor-dashboard .agent-log-toolbar [hidden],
+workspace-monitor-dashboard .agent-log-jump[hidden] {
+  display: none;
+}
+
+workspace-monitor-dashboard .agent-log-lines {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+}
+
+workspace-monitor-dashboard .agent-log-streams {
+  display: inline-flex;
+  gap: var(--space-xs);
+}
+
+workspace-monitor-dashboard .agent-log-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--text);
+}
+
+workspace-monitor-dashboard .agent-log-counter {
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+}
+
+workspace-monitor-dashboard .agent-log-meta,
+workspace-monitor-dashboard .agent-log-note {
+  flex: 0 0 auto;
+  margin: 0 0 var(--space-xs);
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+}
+
+workspace-monitor-dashboard .agent-log-view {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 160px;
+  margin-top: var(--space-sm);
+}
+
+workspace-monitor-dashboard .agent-log-viewport {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-sm);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+}
+
+workspace-monitor-dashboard .agent-log-notice,
+workspace-monitor-dashboard .agent-log-instance {
+  margin: 0 0 var(--space-sm);
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+}
+
+workspace-monitor-dashboard .agent-log-viewport[data-wrap="false"] .agent-log-rows {
+  width: max-content;
+  min-width: 100%;
+}
+
+workspace-monitor-dashboard .agent-log-row {
+  padding: 0 var(--space-sm);
+  border-left: 2px solid transparent;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+  font-family: var(--mono-font);
+  font-size: var(--font-sm);
+  line-height: var(--line-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+workspace-monitor-dashboard .agent-log-viewport[data-wrap="false"] .agent-log-row {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+workspace-monitor-dashboard .agent-log-row[data-stream="stderr"] {
+  border-left-color: var(--red);
+}
+
+workspace-monitor-dashboard .agent-log-time {
+  display: none;
+  margin-right: var(--space-sm);
+  color: var(--text-soft);
+}
+
+workspace-monitor-dashboard .agent-log-viewport[data-timestamps="true"] .agent-log-time {
+  display: inline;
+}
+
+workspace-monitor-dashboard .agent-log-row mark {
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: inherit;
+}
+
+workspace-monitor-dashboard .agent-log-row[data-current="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+workspace-monitor-dashboard .agent-log-row[data-current="true"] mark {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+workspace-monitor-dashboard .agent-log-jump {
+  position: absolute;
+  right: var(--space-lg);
+  bottom: var(--space-lg);
+}
+
 @media (max-width: 700px) {
   workspace-monitor-dashboard .monitor-panel {
     padding-left: var(--space-md);
@@ -799,5 +937,25 @@ workspace-monitor-dashboard .workspace-monitor-panel > .status {
 
   workspace-monitor-dashboard .log-toolbar input {
     grid-column: 1 / -1;
+  }
+
+  workspace-monitor-dashboard .log-toolbar.agent-log-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  workspace-monitor-dashboard .log-toolbar.agent-log-toolbar > select,
+  workspace-monitor-dashboard .log-toolbar.agent-log-toolbar > input {
+    flex: 1 1 100%;
+  }
+
+  workspace-monitor-dashboard .monitor-panel[data-panel="agents"]:not([hidden]) {
+    overflow: auto;
+  }
+
+  workspace-monitor-dashboard .agent-log-view {
+    flex: 0 0 auto;
+    height: 50vh;
+    min-height: 240px;
   }
 }

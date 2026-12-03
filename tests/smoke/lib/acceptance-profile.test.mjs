@@ -32,7 +32,9 @@ const regressionCohorts = [
     'google-wizard', 'robot-card-conversations', 'dpu-research-launch',
     'webmeet-four-user-recovery', 'csv-mail-launch', 'qa-cache-edge',
 ];
-const isHistorical = entry => entry.cohort !== 'fresh-live-sessions' && !regressionCohorts.includes(entry.cohort);
+const agentLogsCohort = 'dedicated-agent-logs-98';
+const expectedIdentityCount = 46 + regressionCohorts.length + 2;
+const isHistorical = entry => entry.cohort !== 'fresh-live-sessions' && entry.cohort !== agentLogsCohort && !regressionCohorts.includes(entry.cohort);
 
 const record = entry => ({ identity: entry.identity, expectedStatus: 'passed', outcome: 'expected', results: [{ status: 'passed', retry: 0 }] });
 
@@ -73,13 +75,20 @@ test('fresh Live Sessions profile selects exactly two additive identities with s
 test('ledger retains the historical identities and inventories each added regression once', () => {
     assert.equal(acceptanceLedger.identities.filter(isHistorical).length, 44);
     assert.equal(acceptanceLedger.identities.filter(entry => entry.cohort === 'fresh-live-sessions').length, 2);
-    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
+    assert.equal(acceptanceLedger.identities.length, expectedIdentityCount);
     assert.equal(acceptanceLedger.identities.length, acceptanceLedger.additiveProfiles.currentIdentityCount);
     for (const cohort of regressionCohorts) {
         const matching = acceptanceLedger.identities.filter(entry => entry.cohort === cohort);
         assert.equal(matching.length, 1, cohort);
         assert.equal(matching[0].disposition, 'separate-profile');
         assert.equal(matching[0].observedStatus, 'not-run');
+    }
+    const agentLogs = acceptanceLedger.identities.filter(entry => entry.cohort === agentLogsCohort);
+    assert.equal(agentLogs.length, 2);
+    for (const entry of agentLogs) {
+        assert.equal(entry.disposition, 'separate-profile');
+        assert.equal(entry.observedStatus, 'not-run');
+        assert.deepEqual(entry.requiredFlags, { SMOKE_AGENT_LOGS: '1' });
     }
     assert.equal(acceptanceLedger.identities.filter(entry => entry.disposition === 'required-local-acceptance').length, 24);
     assert.equal(new Set(acceptanceLedger.identities.map(entry => entry.identity)).size, acceptanceLedger.identities.length);
@@ -132,7 +141,7 @@ test('planned RA7 is an explicit separate profile with strict live evidence and 
         const missing = { ...env }; delete missing[key];
         assert.throws(() => validateAcceptanceProfile(args, missing));
     }
-    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
+    assert.equal(acceptanceLedger.identities.length, expectedIdentityCount);
     assert.equal(validateAcceptanceProfile(liveArgs, liveEnv).cases.length, 2);
 });
 
@@ -143,7 +152,7 @@ test('unavailable feature profile fails closed even during discovery and with a 
     for (const selection of [args, [...args, '--list'], [...args, '--grep', '^E1']]) {
         assert.throws(() => validateAcceptanceProfile(selection, env, options), /spec 09 is unavailable/u);
     }
-    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
+    assert.equal(acceptanceLedger.identities.length, expectedIdentityCount);
 });
 
 test('all selected Copilot cohorts refuse unset setup before private prerequisites or runtime collection', () => {
@@ -612,7 +621,7 @@ test('production gates select exactly one separate identity for either captured 
         assert.throws(() => validateAcceptanceProfile([...args, '--grep=missing'], { SMOKE_EXPECT_PROD: value }), /zero required/u);
     }
     assert.throws(() => validateAcceptanceProfile(args, {}), /zero required/u);
-    assert.equal(acceptanceLedger.identities.length, 46 + regressionCohorts.length);
+    assert.equal(acceptanceLedger.identities.length, expectedIdentityCount);
 });
 
 test('production gates validate for execution, not only for listing, through the supported runner preflight', () => {
