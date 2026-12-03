@@ -10,3 +10,14 @@ test('session ages follow CLI rounding and omit missing timestamps', () => {
     }
     for (const value of [undefined, null, NaN, 0, 'bad']) assert.equal(sessionAge(value, now), '');
 });
+
+test('temporary titles use session start time and yield to native titles', async () => {
+    const { sessionTitle } = await import('../../web-components/modals/coding-sessions-modal/session-age.js');
+    const createdAt = new Date(2026, 11, 2, 15, 2).getTime();
+    const entry = { id: 'native-id', createdAt, updatedAt: createdAt + 86400000 };
+    for (const title of ['', 'native-id', 'Untitled conversation']) {
+        assert.equal(sessionTitle({ ...entry, title }), '2 decembrie 15:02');
+    }
+    assert.equal(sessionTitle({ ...entry, title: 'Implement login' }), 'Implement login');
+    assert.equal(sessionTitle({ startedAt: createdAt }), '2 decembrie 15:02');
+});

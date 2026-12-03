@@ -88,3 +88,8 @@ roboflow_generate_workflow requires the administrator role, like workflow creati
 Git credential update MCP schemas explicitly declare the nested GitHub profile fields and, at the RoboWork boundary, the verified saver ID and username. Schema parsing must preserve these fields before validating and storing the credential.
 
 Legacy OAuth access tokens carrying the GitHub OAuth prefix are classified as GitHub credentials, never as personal access tokens. If an old token slot contains OAuth while a GitHub slot already exists, the current GitHub credential is preserved and the mislabeled slot is omitted. Real personal tokens remain separate. Missing method metadata does not imply a stored personal token.
+
+
+### Internal model discovery
+
+`robot_models_list` is tagged internal. Its control adapter requires an AgentServer-verified invocation whose subject equals the agent actor and that contains no delegated or forwarded user. Only then does it send the internal service token and agent listing-origin marker. The model GET route accepts that exact internal discovery context as well as a verified administrator; forwarded users and unsigned origin markers cannot claim the exception. Coding-agent settings routes retain their administrator requirement. RoboWork's controller-only caller check is unchanged. The discovery response contains model IDs, labels and supported efforts, or a structured login error, never credentials.

@@ -7,3 +7,12 @@ export function sessionAge(timestamp, now = Date.now()) {
             : [Math.round(seconds / 86400), 'day'];
     return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
 }
+
+export function sessionTitle(entry) {
+    const title = String(entry.title || '').trim();
+    if (title && title !== entry.id && title !== 'Untitled conversation' && title !== 'new session') return title;
+    const timestamp = entry.createdAt || entry.startedAt || entry.updatedAt;
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return 'New session';
+    const date = new Date(timestamp);
+    return `${new Intl.DateTimeFormat('ro-RO', { day: 'numeric', month: 'long' }).format(date)} ${new Intl.DateTimeFormat('ro-RO', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)}`;
+}

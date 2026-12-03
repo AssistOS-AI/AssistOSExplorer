@@ -21,7 +21,7 @@ test('MCP exposes only paired worker tools and refuses other owners, targets and
     const { service, id, call } = await fixture(t);
     const init = await call('initialize', { protocolVersion: '2025-03-26' });
     assert.equal(init.result.capabilities.tools !== undefined, true);
-    assert.deepEqual((await call('tools/list')).result.tools.map(t => t.name), ['worker_status', 'worker_interrupt', 'worker_send']);
+    assert.deepEqual((await call('tools/list')).result.tools.map(t => t.name), ['worker_status', 'worker_interrupt', 'worker_monitor', 'worker_send']);
     assert.throws(() => service.poll(id, 'user:other'), /unavailable/u);
     assert.throws(() => service.claim(id, 'user:owner', 'another-profile'), /already belongs/u);
     assert.equal((await call('tools/call', { name: 'worker_status', arguments: { terminalId: 'other' } })).error.code, -32602);
@@ -60,7 +60,7 @@ test('native stdio bridge completes initialization and tools discovery without n
     child.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n' + JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
     assert.equal(await exited, 0, errors);
     assert.equal(output.length, 2);
-    assert.equal(output.find(item => item.id === 2).result.tools.length, 3);
+    assert.equal(output.find(item => item.id === 2).result.tools.length, 4);
     assert.equal(errors, '');
 });
 
@@ -75,4 +75,10 @@ test('server relay poll must name the claimed supervisor and validation never de
     assert.equal(queued.length, 1);
     service.poll(id, 'user:owner', [{ requestId: queued[0].requestId, result: { running: true } }], 'supervisor-profile');
     assert.equal(JSON.parse((await response).result.content[0].text).running, true);
+});
+
+test('worker monitor accepts bounded intervals and rejects authority or malformed inputs', async () => {
+    const { validWorkerCall } = await import('../server/worker-control.mjs');
+    for (const args of [{}, { interval_minutes: 15 }, { interval_minutes: 120 }, { enabled: false }]) assert.equal(validWorkerCall('worker_monitor', args), true);
+    for (const args of [{ interval_minutes: 0 }, { interval_minutes: 121 }, { interval_minutes: 1.5 }, { enabled: 'false' }, { terminalId: 'other' }]) assert.equal(validWorkerCall('worker_monitor', args), false);
 });

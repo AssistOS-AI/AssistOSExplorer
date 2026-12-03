@@ -221,20 +221,20 @@ const ROBOTEAM_ID = 'agent:AchillesIDE/roboTeamAgent';
 const ROBOTEAM_SECRET = Buffer.alloc(32, 7);
 const grantMinter = new RouterRequestTokenService({ resolveAgentSecret: () => ROBOTEAM_SECRET });
 
-async function verifiedRobotListGrant(claims) {
-    const rch = computeRchTool({ method: 'POST', path: '/mcp', tool: 'robot_list', arguments: {} });
-    const { token } = await grantMinter.mintWithPayload({ targetAgentId: ROBOTEAM_ID, method: 'POST', path: '/mcp', tool: 'robot_list', rch, ...claims });
+async function verifiedRobotListGrant(claims, tool = 'robot_list', input = {}) {
+    const rch = computeRchTool({ method: 'POST', path: '/mcp', tool, arguments: input });
+    const { token } = await grantMinter.mintWithPayload({ targetAgentId: ROBOTEAM_ID, method: 'POST', path: '/mcp', tool, rch, ...claims });
     const verified = verifyRouterRequestFromHeaders({ authorization: `Bearer ${token}` }, {
         env: { PLOINKY_AGENT_ID: ROBOTEAM_ID, PLOINKY_AGENT_SECRET: ROBOTEAM_SECRET.toString('hex') },
-        method: 'POST', path: '/mcp', tool: 'robot_list', rch,
+        method: 'POST', path: '/mcp', tool, rch,
     });
     assert.equal(verified.ok, true, verified.reason);
     return verified.payload;
 }
 
-function runRobotList(port, metadata) {
+function runRobotList(port, metadata, { operation = 'robot-list', tool = 'robot_list', input = {} } = {}) {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['tools/control.mjs', 'robot-list'], {
+        const child = spawn(process.execPath, ['tools/control.mjs', operation], {
             cwd: AGENT_ROOT,
             env: { ...process.env, ROBOTEAM_SERVICE_PORT: String(port), ROBOTEAM_INTERNAL_TOKEN: 'test-token' },
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -245,7 +245,7 @@ function runRobotList(port, metadata) {
         child.stderr.on('data', (chunk) => { stderr += chunk; });
         child.once('error', reject);
         child.once('close', (code) => resolve({ code, stdout, stderr }));
-        child.stdin.end(JSON.stringify({ tool: 'robot_list', input: {}, metadata }));
+        child.stdin.end(JSON.stringify({ tool, input, metadata }));
     });
 }
 
@@ -299,4 +299,26 @@ test('robot_list sends the agent origin proof only for an agent acting on its ow
         assert.match(result.stderr, /Access denied: robot_list is available only to an agent acting on its own behalf/, name);
     }
     assert.equal(requests.length, 1, 'denied callers never reach the HTTP service');
+});
+
+
+test('robot model discovery carries its own agent grant and preserves native login failures', async t => {
+    const requests = [];
+    const server = http.createServer((request, response) => {
+        requests.push(request.headers);
+        response.writeHead(409, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: 'Codex is not logged in on this robot.', code: 'CODING_AGENT_NOT_LOGGED_IN' }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const options = { operation: 'robot-models', tool: 'robot_models_list', input: { robotId: 'research-robot', agent: 'codex' } };
+    const agent = 'agent:bizanso/bizanso';
+    const invocation = await verifiedRobotListGrant({ sub: agent, actor: { kind: 'agent', id: agent, roles: [] } }, options.tool, options.input);
+    const result = await runRobotList(server.address().port, { invocation }, options);
+    assert.equal(result.code, 0);
+    assert.equal(JSON.parse(result.stdout).error.code, 'CODING_AGENT_NOT_LOGGED_IN');
+    assert.equal(requests[0]['x-roboteam-listing-origin'], 'agent');
+    const denied = await runRobotList(server.address().port, { invocation, user: { id: 'member' } }, options);
+    assert.match(JSON.parse(denied.stdout).error.message, /Access denied/);
+    assert.equal(requests.length, 1);
 });

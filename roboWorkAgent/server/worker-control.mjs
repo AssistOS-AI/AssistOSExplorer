@@ -9,12 +9,17 @@ export const WORKER_TOOLS = [
         inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
     { name: 'worker_interrupt', description: 'Request cancellation of the paired worker current turn using its native interrupt key. This is not proof it stopped. Check worker_status before sending a correction.',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-    { name: 'worker_send', description: 'Send instructions to the paired interactive worker. Append the task to tasks.md for history, then send the instructions directly. Starts the output-silence monitor.',
+    { name: 'worker_monitor', description: 'Configure progress checks for the paired interactive worker. Default: 15 minutes. Set interval_minutes (1–120) before worker_send or while monitoring. Setting it before send does not start the timer; delivery starts it. Each new assignment defaults to 15 unless configured again. enabled:false stops monitoring when work finishes or awaits the user. User submissions to the supervisor reset the progress timer, not the independent 10-minute output-silence alarm.',
+        inputSchema: { type: 'object', properties: { interval_minutes: { type: 'integer', minimum: 1, maximum: 120, default: 15 }, enabled: { type: 'boolean', default: true } }, additionalProperties: false } },
+    { name: 'worker_send', description: 'Request a native interrupt, then send instructions to the paired interactive worker. No separate worker_interrupt call is needed. The interrupt is requested automatically before every message because terminal output cannot reliably prove the worker is idle; cancellation is not confirmed. Append the task to tasks.md for history, then send the instructions directly. Starts the output-silence monitor and the progress timer (15 minutes unless configured with worker_monitor).',
         inputSchema: { type: 'object', properties: { message: { type: 'string', minLength: 1, maxLength: 8000 } }, required: ['message'], additionalProperties: false } },
 ];
 
 export function validWorkerCall(name, args) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+    if (name === 'worker_monitor') return Object.keys(args).every(key => ['interval_minutes', 'enabled'].includes(key))
+        && (!Object.hasOwn(args, 'interval_minutes') || Number.isInteger(args.interval_minutes) && args.interval_minutes >= 1 && args.interval_minutes <= 120)
+        && (!Object.hasOwn(args, 'enabled') || typeof args.enabled === 'boolean');
     if (name === 'worker_status' || name === 'worker_interrupt') return Object.keys(args).length === 0;
     return name === 'worker_send' && Object.keys(args).sort().join(',') === 'message'
         && typeof args.message === 'string' && args.message.trim().length > 0 && Buffer.byteLength(args.message) <= 8000
@@ -22,7 +27,7 @@ export function validWorkerCall(name, args) {
 }
 
 // No user or service credential reaches a native agent. Possession of this private, session-only socket
-// authorizes exactly three operations on the worker selected by the authenticated CLI relay.
+// authorizes only the declared operations on the worker selected by the authenticated CLI relay.
 export function createWorkerControl({ root, now = Date.now, timeoutMs = 15000 }) {
     const channels = new Map();
     function owned(id, principal) {

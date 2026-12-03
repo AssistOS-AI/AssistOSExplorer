@@ -192,3 +192,10 @@ Each execution resolves the robot defaults, then the session override, then any 
 ### Session listing
 
 `/session`, the WebChat Sessions picker and session-resume completions exclude workflow phase sessions. The session store reads the existing `.roboteam/tasks/<sessionId>/task.json` definition, matches its `alaSessionId`, and excludes the session when `request.workflowRunId` is present, regardless of task state. This uses existing records without adding session fields or migrating history. Direct session loading and workflow continuation remain available. WebChat has no Tasks button in its desktop header or mobile menu; users browse workflow runs through Observability.
+
+
+### Per-task drafting configuration
+
+`startSimpleALATaskForRobot` accepts optional `effort` and `systemPrompt`, in addition to its coding agent and model. The selected effort passes through the runtime request to ALA's existing effort argument. Separate system instructions pass to the native session's system prompt, not to the user task text. System instructions are limited to 30,000 characters and effort to a 1–40 character identifier. An omitted simple-task cwd uses `<workspace>/achilles-cli`, created if missing with the existing path-safety checks. ALA keeps its session metadata there; the draft task returns JSON and does not create an opportunity file. The workspace root remains unavailable to robots; supplied cwd retains the existing workspace validation. These settings never rewrite robot defaults.
+
+The internal `robot_models_list` operation lets another agent discover a robot coding agent's native models and supported efforts. It uses the same RobotModels service and RoboWork login checks as the settings dialog. RoboWork continues to accept calls only from RoboTeam. A caller that is not an agent acting on its own behalf is refused before HTTP access; model discovery exposes no robot settings or credentials. Login failures return a structured error containing the native login code and a safe message.

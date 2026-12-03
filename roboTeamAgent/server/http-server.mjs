@@ -21,6 +21,7 @@ import { findProjectRecord, projectForSessionRecord } from './project-storage.mj
 import { matchConversationSkillsPath, readConversationSkills, setConversationSkill } from './conversation-skills-api.mjs';
 import { ConversationSessionStore } from '../copilot/src/lib/storage/conversationSessionStore.mjs';
 import { renderAlaTurnLog } from '../copilot/src/lib/webchat/webchatTurnLog.mjs';
+import { ensureAchillesWorkingDirectory } from '../copilot/src/lib/storage/privateDataRoot.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(MODULE_DIR, '..', 'public');
@@ -809,7 +810,9 @@ export function createRoboTeamServer(options) {
             }
             const modelsId = matchRobotPath(pathname, '/models');
             if (modelsId && req.method === 'GET') {
-                if (!isAdminActor(actor)) return sendError(res, 403, 'administrator role is required');
+                if (!isAdminActor(actor) && !(actor?.internal && actor.listingOrigin === 'agent')) {
+                    return sendError(res, 403, 'administrator role or internal agent discovery is required');
+                }
                 const robot = await robotStore.get(modelsId);
                 if (!robot) return sendError(res, 404, 'robot not found');
                 const controller = new AbortController();
@@ -891,9 +894,21 @@ export function createRoboTeamServer(options) {
                 }
                 const startTypes = { 'start-desktop-task': 'desktop', 'start-browser-task': 'browser', 'start-simple-task': 'simple' };
                 if (startTypes[operation]) {
+                    if (body.effort != null && (typeof body.effort !== 'string' || !/^[a-zA-Z0-9_-]{1,40}$/.test(body.effort))) {
+                        return sendError(res, 400, 'Invalid reasoning effort');
+                    }
+                    if (body.systemPrompt != null && (typeof body.systemPrompt !== 'string' || body.systemPrompt.length > 30000)) {
+                        return sendError(res, 400, 'Invalid system prompt');
+                    }
+                    const cwd = body.cwd || (operation === 'start-simple-task'
+                        ? ensureAchillesWorkingDirectory(path.join(runtimeManager.workspaceRoot, 'achilles-cli'),
+                            { ...process.env, PLOINKY_WORKSPACE_ROOT: runtimeManager.workspaceRoot }) : body.cwd);
                     const task = await skillsets.start(robot, body, (current, skillSelection) => runtimeManager.startTask(current, startTypes[operation], {
-                        cwd: body.cwd, task: String(body.task || ''), skillPolicyRef: skillSelection.policyId, alaSessionId: skillSelection.policyId,
+                        cwd,
+                        task: String(body.task || ''), skillPolicyRef: skillSelection.policyId, alaSessionId: skillSelection.policyId,
                         model: body.model || null, ca: body.ca || 'auto', ownerPrincipal: signedOwner(req),
+                        ...(body.effort ? { effort: body.effort } : {}),
+                        ...(body.systemPrompt ? { systemPrompt: body.systemPrompt } : {}),
                     }));
                     return sendJson(res, 202, {
                         ok: true,

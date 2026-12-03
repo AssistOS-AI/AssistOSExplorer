@@ -22,7 +22,7 @@ function invocationUser(payload) {
     };
 }
 
-// robot_list is the only internal listing exception: the AgentServer-verified
+// Robot and model catalogs allow internal discovery: the AgentServer-verified
 // grant must name an agent acting for itself, with no delegated or forwarded
 // user identity. Any other caller is rejected before an HTTP request is made.
 function agentOwnBehalf(payload) {
@@ -215,6 +215,7 @@ async function runTaskUntilTerminal({ operation, input, user }) {
 
 const operation = process.argv[2] || '';
 const expectedToolNames = {
+    'robot-models': 'robot_models_list',
     'robot-create': 'robot_create', 'robot-list': 'robot_list', 'robot-delete': 'robot_delete',
     'open-desktop': 'openDesktopForRobot',
     'start-desktop-task': 'startDesktopTaskForRobot', 'stop-desktop-task': 'stopDesktopTaskForRobot',
@@ -257,6 +258,12 @@ async function main() {
         result = await request(`/api/git-credentials/${GIT_CREDENTIALS_OPERATIONS[operation]}`, { method: 'POST', body, user: delegated, timeoutMs: 55000 });
     }
     else if (operation === 'robot-create') result = await request('/api/robots', { method: 'POST', body: { name: input.robotName, codingAgents: input.codingAgents }, user });
+    else if (operation === 'robot-models') {
+        if (!agentOwnBehalf(payload)) throw new Error('Access denied: model discovery requires an agent acting on its own behalf.');
+        if (!ROBOT_ID_PATTERN.test(String(input.robotId || ''))) throw new Error('Invalid robot id');
+        result = await request(`/api/robots/${encodeURIComponent(input.robotId)}/models?agent=${encodeURIComponent(input.agent)}`,
+            { listingOrigin: 'agent', timeoutMs: 95000 });
+    }
     else if (operation === 'robot-list') {
         if (!agentOwnBehalf(payload)) throw new Error('Access denied: robot_list is available only to an agent acting on its own behalf.');
         result = await request('/api/robots', { listingOrigin: 'agent' });
@@ -279,6 +286,11 @@ async function main() {
 }
 
 main().catch((error) => {
+    if (operation === 'robot-models') {
+        process.stdout.write(`${JSON.stringify({ error: { code: error.code || 'MODEL_DISCOVERY_FAILED',
+            message: error.message || 'Model discovery failed' } })}\n`);
+        return;
+    }
     // Robot git credential tools report a structured failure that gitAgent can show; it never contains the token.
     if (GIT_CREDENTIALS_OPERATIONS[operation]) {
         process.stderr.write(`${JSON.stringify({ ok: false, code: typeof error?.code === 'string' ? error.code : 'ROBOT_CREDENTIALS_FAILED',

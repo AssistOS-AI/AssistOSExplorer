@@ -7,7 +7,7 @@ coding-sessions-modal .coding-session-directory img { width: 16px; height: 16px;
 coding-sessions-modal #codingDirectory { overflow-wrap: anywhere; }
 coding-sessions-modal .coding-session-navigation { display: flex; align-items: center; gap: 20px; border-bottom: 1px solid var(--border); }
 coding-sessions-modal .coding-session-back,
-coding-sessions-modal .coding-session-refresh { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: var(--text-soft); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+coding-sessions-modal .coding-session-refresh { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: var(--text-soft); font: inherit; font-size: 13px; white-space: nowrap; }
 coding-sessions-modal .coding-session-back:hover:not(:disabled),
 coding-sessions-modal .coding-session-refresh:hover:not(:disabled) { color: var(--text); background: var(--surface-soft); }
 coding-sessions-modal .coding-session-back:disabled { opacity: .35; cursor: default; }
@@ -35,7 +35,7 @@ coding-sessions-modal details { position: relative; margin-right: 8px; }
 coding-sessions-modal summary { cursor: pointer; padding: 5px 10px; border-radius: var(--radius-md, 8px); color: var(--text-soft); font-size: 22px; line-height: 1; list-style: none; }
 coding-sessions-modal summary::-webkit-details-marker { display: none; }
 coding-sessions-modal summary:hover, coding-sessions-modal details[open] summary { color: var(--text); background: var(--surface-soft); }
-coding-sessions-modal details > button { position: absolute; top: calc(100% + 6px); right: 0; z-index: 2; min-width: 132px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--surface); color: var(--danger, #b42318); box-shadow: 0 8px 24px #0002; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+coding-sessions-modal .coding-session-actions { position: absolute; top: calc(100% + 6px); right: 0; z-index: 2; min-width: 132px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md, 8px); background: var(--surface); color: var(--danger, #b42318); box-shadow: 0 8px 24px #0002; font: inherit; font-size: 13px; white-space: nowrap; }
 @media (max-width: 520px) {
     coding-sessions-modal .coding-session-navigation { gap: 10px; flex-wrap: wrap; }
     coding-sessions-modal .coding-session-back { padding-left: 0; }
@@ -92,3 +92,7 @@ coding-sessions-modal .coding-session-pill.is-agent { color: var(--accent); bord
 coding-sessions-modal .coding-session-caption { color: var(--text-soft); overflow-wrap: anywhere; }
 
 coding-sessions-modal .coding-session-age { color: var(--text-soft); font-size: 12px; white-space: nowrap; }
+
+coding-sessions-modal .coding-session-actions { display: flex; flex-direction: column; gap: 6px; }
+coding-sessions-modal details:not([open]) .coding-session-actions { display: none; }
+coding-sessions-modal .coding-session-actions button { color: var(--danger, #b42318); text-align: left; white-space: nowrap; }

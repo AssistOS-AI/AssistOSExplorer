@@ -56,6 +56,8 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
                     payload.refreshing = holdHistory;
                     payload.sessions = holdHistory ? [] : [{ id: 'saved', title: 'Saved conversation' }, ...Array.from({ length: 35 }, (_, i) => ({ id: `saved-${i}`, title: `History ${i}` }))].map(entry => ({ ...entry, robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' }));
                 }
+                if (input.action === 'kill-pair') { running.delete(supervisor); running.delete(worker); payload.historySaved = true; }
+                if (input.action === 'delete-pair') pair = false;
                 if (input.action === 'kill') { running.delete(input.id); if (input.id === normal) stopped = true; payload.historySaved = true; }
                 if (input.action === 'overview' && stopped) payload.sessions.push({ id: 'stopped-native', title: 'Stopped conversation', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' });
                 if (input.action === 'launch' || input.action === 'open-role') payload.attach = attach;
@@ -202,6 +204,25 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.equal(running.has(supervisor), true);
     assert.equal(running.has(worker), false);
     assert.deepEqual(calls.filter(call => call.body.action === 'kill').map(call => call.body.id), [normal, worker]);
+    await click('Supervised sessions');
+    const pairRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: /Supervisor: robot:/ }) });
+    await pairRow.locator('summary').click();
+    await pairRow.getByRole('button', { name: 'Kill', exact: true }).click();
+    await pairRow.getByRole('button', { name: 'Confirm kill', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(running.has(supervisor), false);
+    assert.equal(running.has(worker), false);
+    assert.equal(pair, true);
+    running.add(supervisor); running.add(worker);
+    await click('Refresh');
+    await pairRow.locator('summary').click();
+    await pairRow.getByRole('button', { name: 'Delete configuration', exact: true }).click();
+    await pairRow.getByRole('button', { name: 'Confirm delete configuration', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(pair, false);
+    assert.equal(running.has(supervisor), true);
+    assert.equal(running.has(worker), true);
+    assert.equal(await pairRow.count(), 0);
     await click('Coding sessions'); await click('+ New coding session'); await chooseRobot('Coding session'); await chooseAgent('Coding session', 'vibe');
     const launches = calls.filter(call => call.body.action === 'launch').length;
     await page.evaluate(() => { window.originalOpen = window.open; window.open = () => null; });
