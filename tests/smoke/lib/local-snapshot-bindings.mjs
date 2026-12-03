@@ -249,6 +249,19 @@ export function collectLocalSnapshotSourceBindings({ liveBox, repositories, requ
     requireMount(outerMounts, '/opt/ploinky', ploinkySource, { readOnly: true, fsApi }),
     requireMount(outerMounts, '/opt/ploinky-agentlib', libSource, { readOnly: true, fsApi }),
   ];
+  // Every Box also carries two read-only binds of its own inside the workspace (ploinky-box/contract/container.mjs, "Every Box
+  // masks its host state directory and shadows the invoking checkout when that lies inside the workspace"): the empty skeleton
+  // over <workspace>/.ploinky-box (hostStateMaskMount) and the Ploinky checkout over itself (checkoutShadowMount). Agent
+  // containers bind the whole workspace onto itself, which makes the workspace protected below, so these two are admitted here,
+  // each only at its exact destination, from its exact source, read-only and spelled exactly. Any other mount inside the
+  // workspace, or either of these in another form, is still refused.
+  const standardReadOnly = [[`${workspace}/.ploinky-box`, `${workspace}/.ploinky-box/empty`]];
+  if (inside(workspace, ploinkySource) && ploinkySource !== workspace) standardReadOnly.push([ploinkySource, ploinkySource]);
+  for (const [destination, source] of standardReadOnly) {
+    if (outerMounts.some(mount => mount.Destination === destination)) {
+      allowedOuter.push(requireMount(outerMounts, destination, source, { readOnly: true, fsApi, lexical: true }));
+    }
+  }
   const libAlias = inspectedWorkspaceSource(workspace, libSource);
   if (outerMounts.some(mount => mount.Destination === libAlias)) {
     allowedOuter.push(requireMount(outerMounts, libAlias, libSource, { readOnly: true, fsApi }));
