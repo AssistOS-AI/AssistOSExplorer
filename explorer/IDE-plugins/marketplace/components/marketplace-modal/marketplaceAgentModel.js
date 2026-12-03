@@ -150,6 +150,72 @@ export function agentActionState(action, agent, instance, permissions = {}) {
     return {available: true, pending: false, code: '', reason: ''};
 }
 
+// Who last restarted or reinstalled an instance, and when. Ploinky sends `lastLifecycle` to administrators
+// only and an older Ploinky never does, so a record that is missing or does not fit gives no sentence.
+export const LIFECYCLE_LABEL_MAX = 64;
+const LIFECYCLE_RESULTS = Object.freeze(['succeeded', 'failed']);
+const LIFECYCLE_WORDS = Object.freeze({
+    restart_agent: Object.freeze({done: 'Restarted', noun: 'Restart'}),
+    reinstall_agent: Object.freeze({done: 'Reinstalled', noun: 'Reinstall'}),
+});
+const MONTHS = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+
+// Display text taken from a record: control and format characters become spaces, runs of spaces one
+// space, and what remains is cut to LIFECYCLE_LABEL_MAX characters (by code point). It is only ever set as text.
+function lifecycleLabel(value) {
+    if (typeof value !== 'string') return '';
+    const clean = value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+    return Array.from(clean).slice(0, LIFECYCLE_LABEL_MAX).join('').trim();
+}
+
+function lifecycleActor(actor) {
+    if (!actor || typeof actor !== 'object') return '';
+    if (actor.kind === 'agent') {
+        const robot = lifecycleLabel(actor.label);
+        if (robot) return `robot ${robot}`;
+        const via = lifecycleLabel(actor.via);
+        return via ? `agent ${via}` : 'an agent';
+    }
+    if (actor.kind === 'admin') return lifecycleLabel(actor.user) || lifecycleLabel(actor.label) || 'an administrator';
+    return '';
+}
+
+// "3 Dec 10:42" in the viewer's time zone; the year follows when it is not the current one.
+// `timeZone` and `now` are for tests.
+function lifecycleTime(at, {timeZone, now = new Date()} = {}) {
+    const date = new Date(at);
+    if (typeof at !== 'string' || !at || Number.isNaN(date.getTime())) return '';
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+        timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(date).map(part => [part.type, part.value]));
+    const year = new Intl.DateTimeFormat('en-GB', {timeZone, year: 'numeric'}).format(now);
+    const month = MONTHS[Number(parts.month) - 1];
+    return `${Number(parts.day)} ${month}${parts.year === year ? '' : ` ${parts.year}`} ${parts.hour}:${parts.minute}`;
+}
+
+// One sentence for one `lastLifecycle` record, or '' when there is none that can be shown.
+export function lifecycleSentence(record, options = {}) {
+    if (!record || typeof record !== 'object') return '';
+    const words = Object.hasOwn(LIFECYCLE_WORDS, record.action) ? LIFECYCLE_WORDS[record.action] : null;
+    const actor = lifecycleActor(record.actor);
+    if (!words || !actor || !LIFECYCLE_RESULTS.includes(record.result)) return '';
+    const time = lifecycleTime(record.at, options);
+    const head = record.result === 'succeeded' ? `${words.done} by ${actor}` : `${words.noun} by ${actor} failed`;
+    return time ? `${head}, ${time}` : head;
+}
+
+// The sentence of one instance line.
+export function instanceLastAction(instance, options = {}) {
+    return lifecycleSentence(instance?.lastLifecycle, options);
+}
+
+// The sentence of an agent row: only an agent with one instance carries it on the row, from that
+// instance's record. With several, each instance line carries its own.
+export function agentLastAction(agent, options = {}) {
+    const records = agentInstances(agent);
+    return records.length === 1 ? instanceLastAction(records[0], options) : '';
+}
+
 export function rowReason(states) {
     const reasons = states.filter(state => !state.available && !REASONS_STATED_ONCE.has(state.code)).map(state => state.reason);
     return [...new Set(reasons)].join(' ');

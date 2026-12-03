@@ -34,10 +34,12 @@ import {
     agentGroupKey,
     agentInstanceLabel,
     agentInstances,
+    agentLastAction,
     agentLifecycleStatus,
     agentMatchesQuery,
     agentOperational,
     agentStatusPresentation,
+    instanceLastAction,
     rowReason,
 } from './marketplaceAgentModel.js';
 
@@ -574,6 +576,9 @@ export class MarketplaceModal {
     this.updateRowNote(row.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, note => note.scope === AGENT_SCOPE
       || (single && note.scope === single.key) || (note.type === 'pending' && !listed.has(note.scope))), states);
 
+    // Who last restarted or reinstalled the agent: on the row for one instance, on each line for several.
+    this.updateLastAction(row.querySelector('.marketplace-agent-last-action'), agentLastAction(agent));
+
     list.hidden = !several;
     const existing = new Map(Array.from(list.children).map(line => [line.dataset.agentInstanceIdentity, line]));
     const lines = several ? instances.map(instance => {
@@ -614,7 +619,7 @@ export class MarketplaceModal {
     note.setAttribute('role', 'status');
     const reason = document.createElement('p');
     reason.className = 'marketplace-agent-reason';
-    line.append(name, status, actions, reason, note);
+    line.append(name, status, actions, reason, note, this.createLastAction());
     this.createActionButtons(actions, agent, instance);
     if (this.canManageMarketplace()) actions.append(this.createInstanceDisable(agent, instance));
     return line;
@@ -668,6 +673,22 @@ export class MarketplaceModal {
     reason.hidden = !reason.textContent;
     const agentRef = this.agentRefOf(agent);
     this.updateRowNote(line.querySelector('.marketplace-agent-note'), agentRef, this.latestNote(agentRef, note => note.scope === instance.key), states);
+    this.updateLastAction(line.querySelector('.marketplace-agent-last-action'), instanceLastAction(instance));
+  }
+
+  // The record of the last Restart or Reinstall is plain text below the row: not a live region, so a poll
+  // that repeats it announces nothing, and it holds no control, so it never takes the focus.
+  createLastAction() {
+    const element = document.createElement('p');
+    element.className = 'marketplace-agent-last-action';
+    element.hidden = true;
+    return element;
+  }
+
+  updateLastAction(element, text) {
+    if (!element) return;
+    if (element.textContent !== text) element.textContent = text;
+    element.hidden = !text;
   }
 
   createActionButtons(container, agent, instance = null) {
@@ -1880,7 +1901,7 @@ export class MarketplaceModal {
     instances.className = 'marketplace-agent-instances';
     instances.hidden = true;
 
-    row.append(identity, status, controls, reason, note, instances);
+    row.append(identity, status, controls, reason, note, this.createLastAction(), instances);
     return row;
   }
 }

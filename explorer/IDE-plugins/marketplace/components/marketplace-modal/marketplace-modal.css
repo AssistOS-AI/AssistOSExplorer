@@ -53,7 +53,7 @@ marketplace-modal .marketplace-modal {
   container-name: marketplace;
 }
 
-marketplace-modal :is(.marketplace-notice, .marketplace-details-title, .marketplace-group-heading, .marketplace-agent-reason, .marketplace-agent-note) {
+marketplace-modal :is(.marketplace-notice, .marketplace-details-title, .marketplace-group-heading, .marketplace-agent-reason, .marketplace-agent-note, .marketplace-agent-last-action) {
   margin: 0;
 }
 
@@ -414,9 +414,17 @@ marketplace-modal .marketplace-repository-row .marketplace-action {
 
 /* Feedback of one row: why an action is unavailable, and the progress and outcome of the last one. */
 marketplace-modal .marketplace-agent-reason,
-marketplace-modal .marketplace-agent-note {
+marketplace-modal .marketplace-agent-note,
+marketplace-modal .marketplace-agent-last-action {
   grid-column: 1 / -1;
   font-size: var(--font-sm);
+}
+
+/* Who last restarted or reinstalled the instance and when: one quiet line across the whole row, so the state
+   column and the controls column keep their widths. It sets no display, so [hidden] removes it. */
+marketplace-modal .marketplace-agent-last-action {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
 }
 
 marketplace-modal .marketplace-agent-reason {
