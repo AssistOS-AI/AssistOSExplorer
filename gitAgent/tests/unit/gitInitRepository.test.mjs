@@ -140,6 +140,96 @@ test('gitInitRepository rejects a remote that already exists in the workspace', 
     });
 });
 
+test('gitInitRepository rejects a remote already registered as a no-git workspace copy in .ploinky/repo_sources.json', async () => {
+    await withTempWorkspace(async (workspaceDir) => {
+        await fs.mkdir(path.join(workspaceDir, 'bizanso', 'bizanso'), { recursive: true });
+        await fs.mkdir(path.join(workspaceDir, '.ploinky'), { recursive: true });
+        await fs.writeFile(
+            path.join(workspaceDir, '.ploinky', 'repo_sources.json'),
+            JSON.stringify({
+                bizanso: { url: 'https://github.com/Axiologic/bizanso.git', kind: 'mixed' },
+                remoteOnly: { url: 'https://github.com/Axiologic/remote-only.git', kind: 'agents' },
+                '../escape': { url: 'https://github.com/Axiologic/escape.git', kind: 'agents' },
+            }),
+            'utf8'
+        );
+
+        const gitService = createGitService({
+            validatePath: async (value) => value,
+            workspaceRoots: [workspaceDir]
+        });
+
+        await assert.rejects(
+            () => gitService.gitInitRepository({
+                path: workspaceDir,
+                name: 'bizanso-clone',
+                remoteUrl: 'git@github.com:axiologic/bizanso.git'
+            }),
+            /Remote repository already exists in workspace at: bizanso/
+        );
+        await assert.rejects(() => fs.lstat(path.join(workspaceDir, 'bizanso-clone')), { code: 'ENOENT' });
+
+        // A registered entry with no directory on disk (remote-only) does not block cloning/init.
+        const remoteOnly = await gitService.gitInitRepository({
+            path: workspaceDir,
+            name: 'remote-only-clone',
+            remoteUrl: 'https://github.com/Axiologic/remote-only.git'
+        });
+        assert.equal(path.basename(remoteOnly.repoPath), 'remote-only-clone');
+
+        // Path-traversal repo names in repo_sources.json are ignored safely.
+        const escaped = await gitService.gitInitRepository({
+            path: workspaceDir,
+            name: 'escape-clone',
+            remoteUrl: 'https://github.com/Axiologic/escape.git'
+        });
+        assert.equal(path.basename(escaped.repoPath), 'escape-clone');
+    });
+});
+
+for (const [label, entry, requested] of [
+    ['string', 'https://github.com/Example/Copy.git', 'https://github.com/example/copy.git'],
+    ['SSH URL', { url: 'ssh://git@github.com/Example/Copy.git' }, 'https://github.com/example/copy.git'],
+]) {
+    test(`gitInitRepository recognizes a registered gitless copy with a ${label} source`, async () => {
+        await withTempWorkspace(async (root) => {
+            await fs.mkdir(path.join(root, '.ploinky'));
+            await fs.mkdir(path.join(root, 'copy'));
+            await fs.writeFile(path.join(root, '.ploinky/repo_sources.json'), JSON.stringify({ copy: entry }));
+            const git = createGitService({ validatePath: async value => value, workspaceRoots: [root] });
+            await assert.rejects(git.gitInitRepository({ path: root, name: 'another', remoteUrl: requested }),
+                /Remote repository already exists in workspace at: copy/);
+        });
+    });
+}
+
+for (const linked of [false, true]) {
+    test(`gitInitRepository uses the current remote of a ${linked ? 'linked worktree' : 'checkout'} with a stale registration`, async () => {
+        await withTempWorkspace(async (root) => {
+            const oldUrl = 'https://github.com/example/before.git';
+            const newUrl = 'https://github.com/example/after.git';
+            runGit(root, ['init', 'checkout']);
+            const checkout = path.join(root, 'checkout');
+            runGit(checkout, ['remote', 'add', 'origin', oldUrl]);
+            if (linked) {
+                runGit(checkout, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                    'commit', '--allow-empty', '-m', 'Initial commit']);
+                runGit(checkout, ['worktree', 'add', '--detach', path.join(root, 'linked')]);
+            }
+            await fs.mkdir(path.join(root, '.ploinky'));
+            await fs.writeFile(path.join(root, '.ploinky/repo_sources.json'), JSON.stringify({
+                [linked ? 'linked' : 'checkout']: { url: oldUrl },
+            }));
+            runGit(checkout, ['remote', 'set-url', 'origin', newUrl]);
+            const git = createGitService({ validatePath: async value => value, workspaceRoots: [root] });
+            await assert.rejects(git.gitInitRepository({ path: root, name: 'duplicate', remoteUrl: newUrl }),
+                /Remote repository already exists in workspace/);
+            const result = await git.gitInitRepository({ path: root, name: 'before', remoteUrl: oldUrl });
+            assert.equal(runGit(result.repoPath, ['remote', 'get-url', 'origin']), oldUrl);
+        });
+    });
+}
+
 test('gitDiff handles HEAD in a new repository without commits', async () => {
     await withTempWorkspace(async (workspaceDir) => {
         const gitService = createGitService({

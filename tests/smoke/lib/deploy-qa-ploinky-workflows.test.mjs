@@ -109,8 +109,8 @@ test('deploy: the order sets values, updates sources, saves the publication, the
         'update_kept_repos() {',
         'BOX_STATE=present',
         'reset_explorer_checkout needs a workspace with no Box. Nothing was changed.',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
         'ploinky_locked var "$CLOUDFLARE_API_SECRET_HANDLE" --stdin',
         'ploinky_locked var "$CLOUDFLARE_TUNNEL_SECRET_HANDLE" --stdin',
         'ploinky_locked var USERPERSISTO_OIDC_ISSUER --stdin',
@@ -136,10 +136,10 @@ test('deploy: the order sets values, updates sources, saves the publication, the
         'podman tag "$robot" docker.io/assistos/roboteam-agent:runtime',
         '\n          update_kept_repos\n',
         'test "$(g rev-parse HEAD)" = "$head"',
-        'ploinky_locked restart\n          wait_ready',
+        'qa_publication_locked restart\n          wait_ready',
         'Post-restart image verification failed',
         '| ploinky_locked edge set -',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n\n          wait_ready',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n\n          wait_ready',
     ];
     let cursor = 0;
     for (const marker of order) {
@@ -155,7 +155,7 @@ test('deploy: configures QA mode around the first start and pins all starts', ()
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
     assert.match(body, /if \[ "\$BOX_STATE" = present \]; then\n\s+ploinky_locked var PROD false\n\s+ploinky_locked profile qa\n\s+fi\n\s+if \[ "\$GRAPH_UP" = false \]; then/);
     assert.match(body, /wait_ready\n\s+fi\n\s+ploinky_locked var PROD false\n\s+ploinky_locked profile qa\n/);
-    const starts = body.split('\n').filter((line) => /ploinky_locked --port "\$ROUTER_PORT" start explorer/.test(line));
+    const starts = body.split('\n').filter((line) => /qa_publication_locked --port "\$ROUTER_PORT" start explorer/.test(line));
     assert.equal(starts.length, 3);
     for (const line of starts) assert.match(line, /start explorer --profile qa(?:\s|$)/);
 });
@@ -167,7 +167,7 @@ test('deploy: inventory sees refreshed sources and a populated registry before a
     const enabled = body.indexOf('ploinky_locked enable agent ScriptaHubAgent/scriptahubAgent');
     const refreshed = body.indexOf('\n          update_kept_repos\n');
     const checks = [...body.matchAll(/^\s*ploinky_locked profile check$/gm)].map((match) => match.index);
-    const restart = body.indexOf('\n          ploinky_locked restart\n');
+    const restart = body.indexOf('\n          qa_publication_locked restart\n');
     assert.equal(checks.length, 1);
     assert.ok(first < copies && copies < enabled && enabled < refreshed && refreshed < checks[0] && checks[0] < restart);
 
@@ -211,10 +211,10 @@ test('deploy: the added agents are enabled only when missing and are awaited onl
     assert.doesNotMatch(verify, /deepProofArticle|form\.js/);
     // promotionScout declares MCP readiness and no web surface, so its proof is the awaited runtime state alone.
     assert.doesNotMatch(verify, /promotionScout/);
-    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"\n[\s\S]*ploinky_locked restart\n\s+wait_ready/);
+    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
     // CSV Mail is awaited from its own line, so the line shared with the product workflows stays as it is.
     assert.equal(body.split('GRAPH_RUNTIMES="$GRAPH_RUNTIMES csvMailAgent"\n').length - 1, 1);
-    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES csvMailAgent"\n[\s\S]*ploinky_locked restart\n\s+wait_ready/);
+    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES csvMailAgent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
     for (const name of ['deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
         assert.doesNotMatch(read(name), /csvMailAgent|simpleCSVMailSend/, name);
     }
@@ -446,6 +446,7 @@ prune_images() { :; }
 require_free_disk() { :; }
 wait_ready() { :; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
+qa_publication_locked() { ploinky_locked "$@"; }
 ploinky_locked() { echo "locked $*" >> "$LOG"; case "$*" in destroy) rm -f "$BOX_FILE" ;; *start*) : > "$BOX_FILE" ;; esac; }
 ${graph}
 ${states}
@@ -481,7 +482,7 @@ test('deploy: the second registry check follows the first start and precedes sec
     const call = 'qa_registry_check "Bizanso was not copied; the Box may have been started." need_box || exit 1\n';
     assert.equal(body.split(call).length - 1, 1);
     const at = body.indexOf(call);
-    const start = body.indexOf('ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready\n          fi\n');
+    const start = body.indexOf('qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready\n          fi\n');
     assert.notEqual(start, -1);
     assert.ok(start < at);
     for (const marker of ['ploinky_locked var "$CLOUDFLARE_API_SECRET_HANDLE"', 'ploinky_locked uninstall repo', '| run_in_box "$COPY_PROGRAM"', 'ploinky_locked add repo']) {
@@ -910,7 +911,7 @@ test('deploy: the link-install checkouts AdvancedLanguageAgent and Documentation
     assert.match(fn, /if ! run_in_box "\$LINK_INSTALL_PROGRAM" < \/dev\/null; then[\s\S]*exit 1/);
     assert.ok(body.indexOf("LINK_INSTALL_PROGRAM='") < start);
     assert.ok(start < body.indexOf('\n          update_kept_repos\n'));
-    assert.ok(body.indexOf('\n          update_kept_repos\n') < body.indexOf('ploinky_locked restart\n'));
+    assert.ok(body.indexOf('\n          update_kept_repos\n') < body.indexOf('qa_publication_locked restart\n'));
     assert.equal(body.split('run_in_box "$LINK_INSTALL_PROGRAM"').length - 1, 1);
     const program = body.match(/LINK_INSTALL_PROGRAM='([^']*)'/)[1];
     assert.match(program, /for name in AdvancedLanguageAgent DocumentationSkills; do/);
@@ -1054,6 +1055,7 @@ function runSlice(t, { from, to, env }) {
     const log = path.join(dir, 'calls');
     const script = `set -euo pipefail
 LOG='${log}'; ROUTER_PORT=8097
+qa_publication_locked() { ploinky_locked "$@"; }
 ploinky_locked() { echo "locked $*" >> "$LOG"; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
 prune_images() { echo "prune $*" >> "$LOG"; }
@@ -1421,6 +1423,7 @@ test('deploy: the dedicated tunnel validator rejects malformed, shared, ambiguou
             ['--input-type=module', '-', ...files, selectedId, created],
             {
                 encoding: 'utf8',
+                cwd: ROOT,
                 env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId, PUBLIC_HOST: hostname },
                 input: script,
             },
@@ -1471,6 +1474,178 @@ test('deploy: the dedicated tunnel validator rejects malformed, shared, ambiguou
     } finally {
         fs.rmSync(temporary, { recursive: true, force: true });
     }
+});
+
+test('deploy: existing-only dispatch pins the tunnel, exact ingress and DNS record across both inventories', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-existing-publication-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const file = name => path.join(root, name);
+    const write = (name, value) => fs.writeFileSync(file(name), JSON.stringify({ success: true, result: value }));
+    const account = 'a'.repeat(32);
+    const detail = { ...dedicatedTunnel(), account_tag: account };
+    const record = { ...dedicatedRecord(), ttl: 1 };
+    const env = {
+        PATH: process.env.PATH, PUBLIC_HOST: record.name, CLOUDFLARE_ACCOUNT_ID: account,
+        CLOUDFLARE_TUNNEL_NAME: detail.name, CLOUDFLARE_PROTECTED_SHARED_TUNNEL_ID: PROTECTED_TUNNEL,
+        EXPECTED_EXISTING_TUNNEL_ID: TUNNEL_ID, GITHUB_ENV: file('exports'),
+    };
+    const validate = runBlocks(step(deploy, 'Validate GitHub configuration'))[0];
+    const bootstrap = runBlocks(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'))[0];
+    const before = NODE_HEREDOC(validate);
+    const second = [...bootstrap.matchAll(/<<'NODE'\n([\s\S]*?)\nNODE/g)].map(match => match[1])
+        .find(script => script.includes('const [listPath, detailPath, configPath, dnsPath, selectedId, created]'));
+    assert.ok(before && second);
+    const beforePost = bootstrap.slice(bootstrap.indexOf('CLOUDFLARE_TUNNEL_ID="$('),
+        bootstrap.indexOf('export CLOUDFLARE_TUNNEL_ID CLOUDFLARE_TUNNEL_CREATED'));
+    assert.ok(beforePost.includes('-X POST'));
+    assert.ok(bootstrap.indexOf(second) < bootstrap.indexOf('/token"'));
+    assert.ok(deploy.indexOf('- name: Validate GitHub configuration') < deploy.indexOf('- name: Disable QA page caching'));
+    assert.match(deploy, /expected_existing_tunnel_id:\n[^\n]*\n\s+required: false\n\s+default: ''\n\s+type: string/);
+    assert.match(step(deploy, 'Validate GitHub configuration'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ inputs.expected_existing_tunnel_id \}\}/);
+    assert.match(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ inputs.expected_existing_tunnel_id \}\}/);
+    write('shared', { id: PROTECTED_TUNNEL, name: 'proxies', account_tag: account });
+    const shared = [['antigravity', 8001], ['proxy', 8318], ['soul', 8042], ['search', 8043], ['kiro', 8000],
+        ['explorer-qa', 8097], ['office-qa', 8082]].map(([host, port]) => ({ hostname: host + '.axiologic.dev', service: 'http://localhost:' + port }));
+    write('shared-config', { config: { ingress: [...shared, { service: 'http_status:404' }] } });
+    const fakeFetch = `
+        globalThis.fetch = async url => {
+            const route = new URL(url).pathname;
+            if (route.endsWith('/dns_records')) return Response.json({ success: true, result: [] });
+            if (!route.endsWith('/' + process.env.EXPECTED_EXISTING_TUNNEL_ID) && !route.endsWith('/configurations')) {
+                throw new Error('Unexpected fixture request');
+            }
+            return Response.json(JSON.parse(fs.readFileSync(route.endsWith('/configurations') ? process.env.CONFIG : process.env.DETAIL)));
+        };
+    `;
+    const run = (phase, { named = [detail], tunnel = detail, ingress = OWN_INGRESS, dns = [record], expected = TUNNEL_ID,
+        saved = record.id, created = 'false' } = {}) => {
+        write('list', named);
+        write('detail', tunnel);
+        write('config', { config: { ingress } });
+        write('dns', dns);
+        const options = { cwd: ROOT, encoding: 'utf8', env: { ...env, EXPECTED_EXISTING_TUNNEL_ID: expected,
+            QA_EXPECTED_DNS_RECORD_ID: saved, CONFIG: file('config'), DETAIL: file('detail') } };
+        if (phase === 'selection') {
+            options.env.TUNNEL_LIST_RESPONSE = file('list');
+            options.env.TUNNEL_MUTATION_RESPONSE = file('mutation');
+            options.env.CLOUDFLARE_API_TOKEN = 'fixture';
+            const shell = 'set -eu\ncurl() { echo CREATE_ATTEMPT >&2; return 91; }\n' + beforePost;
+            return spawnSync('bash', ['-c', shell], options);
+        }
+        const isFirst = phase === 'preflight';
+        fs.rmSync(file('snapshot'), { force: true });
+        fs.writeFileSync(env.GITHUB_ENV, '');
+        const args = isFirst ? ['list', 'dns', 'shared', 'shared-config', 'snapshot'].map(file)
+            : [...['list', 'detail', 'config', 'dns'].map(file), TUNNEL_ID, created];
+        return spawnSync(process.execPath, ['--input-type=module', '-', ...args],
+            { ...options, input: isFirst ? fakeFetch + before : second });
+    };
+
+    const first = run('preflight');
+    assert.equal(first.status, 0, first.stderr);
+    const saved = fs.readFileSync(env.GITHUB_ENV, 'utf8').match(/^QA_EXPECTED_DNS_RECORD_ID=(.+)$/m)?.[1];
+    assert.equal(saved, record.id);
+    for (const phase of ['selection', 'provision']) {
+        const exact = run(phase, { saved });
+        assert.equal(exact.status, 0, exact.stderr);
+    }
+    for (const options of [{ named: [] }, { named: [detail, detail] }, { named: [{ ...detail, id: PROTECTED_TUNNEL }] },
+        { expected: PROTECTED_TUNNEL }, { expected: '1'.repeat(36) }, { named: [{ ...detail, deleted_at: 'yesterday' }] },
+        { named: [{ ...detail, account_tag: 'b'.repeat(32) }] }, { named: [{ ...detail, name: 'different' }] }]) {
+        for (const phase of ['preflight', 'selection', 'provision']) {
+            const refusal = run(phase, options);
+            assert.notEqual(refusal.status, 0, phase);
+            assert.doesNotMatch(refusal.stderr, /CREATE_ATTEMPT/);
+        }
+    }
+    for (const options of [{ dns: [] }, { dns: [record, record] }, { dns: [{ ...record, id: '' }] },
+        { dns: [{ ...record, proxied: false }] }, { dns: [{ ...record, content: 'different.cfargotunnel.com' }] },
+        { tunnel: { ...detail, account_tag: 'b'.repeat(32) } }, { ingress: [] }, { ingress: OWN_INGRESS.slice(1) },
+        { ingress: [{ ...OWN_INGRESS[0], path: '/only' }, OWN_INGRESS[1]] }]) {
+        for (const phase of ['preflight', 'provision']) assert.notEqual(run(phase, options).status, 0, phase);
+    }
+    assert.notEqual(run('provision', { saved: '' }).status, 0);
+    assert.notEqual(run('provision', { dns: [{ ...record, id: 'replacement' }], saved }).status, 0);
+    const bootstrapEmpty = run('selection', { expected: '', named: [] });
+    assert.match(bootstrapEmpty.stderr, /CREATE_ATTEMPT/);
+});
+
+test('deploy: recreated Boxes can consume only the admitted retained publication and journal', t => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qa-retained-edge-')));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const workspace = path.join(root, 'workspace');
+    const edge = path.join(workspace, '.ploinky', 'edge-desired.json');
+    const journal = path.join(workspace, '.ploinky', 'data', 'edge-publication', 'reconciliation.json');
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    const scripts = path.join(root, '.github/scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    const verifier = 'qa-retained-publication.mjs';
+    const program = fs.readFileSync(path.join(ROOT, '.github/scripts', verifier), 'utf8');
+    assert.ok(program.includes("requireRetainedPublication('/home/admin/explorerQaWorkspace'"));
+    fs.writeFileSync(path.join(scripts, verifier), program.replace("'/home/admin/explorerQaWorkspace'", JSON.stringify(workspace)));
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.symlinkSync(process.execPath, path.join(bin, 'node'));
+    fs.writeFileSync(path.join(bin, 'flock'), '#!/bin/sh\nshift 5\nexec "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'ploinky'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
+
+    const body = runBlocks(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'))[0];
+    const setup = body.slice(body.indexOf('qa_edge_document() {'), body.indexOf('QA_NODE_HOME="$QA_NODE_HOME" EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN'));
+    const locked = body.slice(body.indexOf('qa_publication_locked() {'), body.indexOf('ploinky_read() {'));
+    assert.ok(setup.includes('"$retained_program"') && body.indexOf(setup) < body.indexOf('/token"'));
+    assert.ok(body.indexOf(setup) < body.indexOf('prune_images pre'));
+    const hostname = 'explorer-qa.axiologic.dev';
+    const scope = { accountId: 'a'.repeat(32), zoneId: 'b'.repeat(32), tunnelId: TUNNEL_ID };
+    const dns = { hostname, zoneId: scope.zoneId, content: TUNNEL_ID + '.cfargotunnel.com', recordId: 'record1' };
+    const ownership = { mode: 'cloudflare', scope, managedDnsRecords: [dns], managedIngressHostnames: [hostname] };
+    const env = {
+        PATH: bin + ':' + process.env.PATH, GITHUB_WORKSPACE: root, QA_NODE_HOME: root, LOCK: path.join(root, 'lock'),
+        PLOINKY_BIN: path.join(bin, 'ploinky'), CALLS: path.join(root, 'calls'), EDGE: edge, JOURNAL: journal,
+        PUBLIC_HOST: hostname, MEDIA_PUBLIC_IPV4: '45.136.70.141', EXPECTED_EXISTING_TUNNEL_ID: TUNNEL_ID,
+        CLOUDFLARE_ACCOUNT_ID: scope.accountId, CLOUDFLARE_ZONE_ID: scope.zoneId, QA_EXPECTED_DNS_RECORD_ID: dns.recordId,
+        CLOUDFLARE_TUNNEL_SECRET_HANDLE: 'publication/explorer-qa-tunnel', CLOUDFLARE_API_SECRET_HANDLE: 'publication/explorer-qa-api',
+    };
+    const script = `set -euo pipefail\nssh_fixture() { bash -c "$1"; }\nSSH=(ssh_fixture)\nREMOTE_ENV=true\n${setup}\n${locked}`;
+    const run = (action, change = '') => spawnSync('bash', ['-c', script + '\n' + change + '\nqa_publication_locked ' + action],
+        { encoding: 'utf8', env });
+    const render = setup.slice(0, setup.indexOf("retained_check=''"));
+    const canonical = spawnSync('bash', ['-c', render + '\nqa_edge_document "$EXPECTED_EXISTING_TUNNEL_ID"'], { env, encoding: 'utf8' });
+    assert.equal(canonical.status, 0, canonical.stderr);
+    const write = (target, value) => fs.writeFileSync(target, JSON.stringify(value), { mode: 0o600 });
+    const expected = JSON.parse(canonical.stdout);
+    const fresh = () => { write(edge, expected); write(journal, ownership); fs.writeFileSync(env.CALLS, ''); };
+    const rejected = result => {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /Existing Explorer QA publication refused/);
+        assert.doesNotMatch(result.stderr, /PRIVATE_FIXTURE/);
+        assert.equal(fs.readFileSync(env.CALLS, 'utf8'), '');
+    };
+    fresh();
+    for (const action of ['destroy', '--port 8097 start explorer --profile qa', 'restart']) {
+        const valid = run(action);
+        assert.equal(valid.status, 0, valid.stderr);
+        assert.ok(fs.readFileSync(env.CALLS, 'utf8').includes(action + '\n'));
+    }
+    for (const change of [
+        () => fs.unlinkSync(edge),
+        () => write(edge, { ...expected, cloudflare: { ...expected.cloudflare, tunnelId: PROTECTED_TUNNEL } }),
+        () => write(edge, { ...expected, cloudflare: { ...expected.cloudflare, apiTokenSecret: 'PRIVATE_FIXTURE' } }),
+        () => write(edge, { ...expected, hosts: { ...expected.hosts, 'another.example': expected.hosts[hostname] } }),
+        () => write(edge, { ...expected, hosts: { [hostname]: { ...expected.hosts[hostname], dnsManagement: 'external' } } }),
+        () => fs.unlinkSync(journal),
+        () => write(journal, { ...ownership, scope: { ...scope, zoneId: 'c'.repeat(32) } }),
+        () => write(journal, { ...ownership, managedIngressHostnames: [hostname, 'another.example'] }),
+        () => write(journal, { ...ownership, managedDnsRecords: [dns, { ...dns, hostname: 'another.example' }] }),
+        () => write(journal, { ...ownership, managedDnsRecords: [{ ...dns, recordId: 'replacement' }] }),
+    ]) {
+        fresh(); change(); rejected(run('destroy'));
+    }
+    fresh();
+    rejected(run('--port 8097 start explorer --profile qa', 'printf PRIVATE_FIXTURE > "$JOURNAL"'));
+    fresh();
+    fs.renameSync(journal, journal + '.outside');
+    fs.symlinkSync(journal + '.outside', journal);
+    rejected(run('destroy'));
 });
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -1684,10 +1859,10 @@ test('deploy: a pre prune and the disk gate run before anything moves, a post pr
         'UNRELATED_BEFORE="$(unrelated_containers)"',
         'BOX_STATE=present',
         '          prune_images pre\n          require_free_disk\n',
-        'ploinky_locked destroy',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
+        'qa_publication_locked destroy',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
         '# BEGIN QA workspace repositories',
-        'ploinky_locked restart\n          wait_ready',
+        'qa_publication_locked restart\n          wait_ready',
         'An unrelated host container changed during the deployment.',
         "echo '[deploy-qa] Explorer QA Box is ready.'",
         '          prune_images post\n',
@@ -2010,7 +2185,7 @@ test('deploy: the pre-restart check compares the dependency fingerprint of the c
     // The gate is the resolve step, which runs before the step that pulls, moves and restarts.
     assert.ok(deploy.indexOf('- name: Resolve the ScriptaHub source and the published images\n') < deploy.indexOf('- name: Bootstrap the host and deploy through Ploinky commands\n'));
     const check = body.indexOf('"$SCRIPTA_DEPENDENCY_FINGERPRINT" | run_in_box');
-    assert.ok(body.indexOf('\n          update_kept_repos\n') < check && check < body.indexOf('\n          ploinky_locked restart\n'), 'update, then check, then restart');
+    assert.ok(body.indexOf('\n          update_kept_repos\n') < check && check < body.indexOf('\n          qa_publication_locked restart\n'), 'update, then check, then restart');
     const program = unindent10(found[1]);
     const files = { [INPUTS]: `${INPUTS}\n${LOCKFILE}\n`, [LOCKFILE]: '{}\n', 'skills/a/SKILL.md': 'a\n' };
     const F = oracleFingerprint(files);

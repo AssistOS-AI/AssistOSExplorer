@@ -7,6 +7,11 @@ name: Deploy Explorer QA Box (Ploinky commands)
 on:
   workflow_dispatch:
     inputs:
+      expected_existing_tunnel_id:
+        description: 'Reuse only this existing dedicated Explorer QA tunnel and its current DNS record. Leave empty to allow bootstrap.'
+        required: false
+        default: ''
+        type: string
       force_cache_probe_failure:
         description: 'T9 negative control. Fail the QA origin cache probe and leave the page rule off.'
         required: false
@@ -76,6 +81,7 @@ jobs:
 
       - name: Validate GitHub configuration
         env:
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
           SSH_KEY: ${{ secrets.EXPLORER_QA_SSH_KEY }}
           BIZANSO_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_BIZANSO_DEPLOY_KEY }}
           PROMOTIONSCOUT_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_PROMOTIONSCOUT_DEPLOY_KEY }}
@@ -202,6 +208,7 @@ jobs:
             "$RUNNER_TEMP/explorer_qa_protected_cloudflare_before.json" <<'NODE'
           import crypto from 'node:crypto';
           import fs from 'node:fs';
+          import { existingPublicationDnsId, requireSelectedTunnel } from './.github/scripts/qa-existing-tunnel.mjs';
 
           const [listPath, dnsPath, sharedTunnelPath, sharedConfigPath, snapshotPath] = process.argv.slice(2);
           const accountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || '');
@@ -233,6 +240,7 @@ jobs:
           };
 
           const named = requireSuccess(parse(listPath), 'named tunnel');
+          requireSelectedTunnel(named);
           if (!Array.isArray(named) || named.length > 1
             || named.some((entry) => entry?.id === sharedTunnelId)) {
             throw new Error('active explorer-qa tunnel inventory is ambiguous or aliases the protected shared tunnel');
@@ -277,6 +285,10 @@ jobs:
               || records[0]?.content !== expectedTarget
               || records[0]?.proxied !== true)) {
               throw new Error('Explorer QA DNS points outside the dedicated tunnel');
+            }
+            if (process.env.EXPECTED_EXISTING_TUNNEL_ID) {
+              const recordId = existingPublicationDnsId(detail, ingress, records);
+              fs.appendFileSync(process.env.GITHUB_ENV, `QA_EXPECTED_DNS_RECORD_ID=${recordId}\n`);
             }
             fs.appendFileSync(process.env.GITHUB_ENV, `CLOUDFLARE_TUNNEL_ID=${tunnelId}\n`);
           }
@@ -596,6 +608,7 @@ jobs:
 
       - name: Bootstrap the host and deploy through Ploinky commands
         env:
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
           EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN }}
           RECREATE_BOX: ${{ inputs.recreate_box }}
           RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
@@ -837,6 +850,41 @@ jobs:
             exit 1
           fi
           printf 'QA_NODE_HOME=%s\n' "$QA_NODE_HOME" >> "$GITHUB_ENV"
+          # Handles only: this document never holds a secret value.
+          qa_edge_document() {
+            CLOUDFLARE_TUNNEL_ID="$1" node --input-type=module <<'NODE'
+          const { PUBLIC_HOST, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID, CLOUDFLARE_TUNNEL_ID,
+            CLOUDFLARE_TUNNEL_SECRET_HANDLE, CLOUDFLARE_API_SECRET_HANDLE, MEDIA_PUBLIC_IPV4 } = process.env;
+          process.stdout.write(JSON.stringify({
+            hosts: {
+              [PUBLIC_HOST]: {
+                agent: 'AchillesIDE/explorer',
+                routerSurfaces: ['browser-auth', 'agent-mcp', 'user-admin', 'workspace-assets', 'blob-transfer',
+                  'marketplace-ui', 'webchat', 'webtty'],
+              },
+            },
+            cloudflare: {
+              accountId: CLOUDFLARE_ACCOUNT_ID,
+              zoneId: CLOUDFLARE_ZONE_ID,
+              tunnelId: CLOUDFLARE_TUNNEL_ID,
+              tunnelTokenSecret: CLOUDFLARE_TUNNEL_SECRET_HANDLE,
+              apiTokenSecret: CLOUDFLARE_API_SECRET_HANDLE,
+            },
+            media: { publicIPv4: MEDIA_PUBLIC_IPV4, addressMode: 'direct' },
+          }));
+          NODE
+          }
+          retained_check=''
+          retained_program="$GITHUB_WORKSPACE/.github/scripts/qa-retained-publication.mjs"
+          if [ -n "${EXPECTED_EXISTING_TUNNEL_ID:-}" ]; then
+            if [[ ! "${QA_EXPECTED_DNS_RECORD_ID:-}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo '::error::Missing admitted QA DNS record identity.'
+              exit 1
+            fi
+            expected_edge="$(qa_edge_document "$EXPECTED_EXISTING_TUNNEL_ID" | base64 | tr -d '\n')"
+            retained_check="$QA_NODE_HOME/bin/node --input-type=module - $expected_edge $QA_EXPECTED_DNS_RECORD_ID"
+            "${SSH[@]}" "exec flock -n -E 75 --close '$LOCK' $retained_check" < "$retained_program"
+          fi
           QA_NODE_HOME="$QA_NODE_HOME" EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN="${EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN:-}" bash "$GITHUB_WORKSPACE/.github/scripts/qa-cache-router.sh" pre
           unset EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN
 
@@ -877,9 +925,11 @@ jobs:
           CLOUDFLARE_TUNNEL_ID="$(
             node --input-type=module - "$TUNNEL_LIST_RESPONSE" <<'NODE'
           import fs from 'node:fs';
+          import { requireSelectedTunnel } from './.github/scripts/qa-existing-tunnel.mjs';
 
           const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
           const tunnels = payload?.success === true ? payload.result : null;
+          requireSelectedTunnel(tunnels);
           if (!Array.isArray(tunnels) || tunnels.length > 1) {
             throw new Error('dedicated Explorer QA tunnel inventory is ambiguous');
           }
@@ -958,6 +1008,7 @@ jobs:
             "$CLOUDFLARE_TUNNEL_ID" \
             "$CLOUDFLARE_TUNNEL_CREATED" <<'NODE'
           import fs from 'node:fs';
+          import { existingPublicationDnsId, requireSelectedTunnel } from './.github/scripts/qa-existing-tunnel.mjs';
 
           const [listPath, detailPath, configPath, dnsPath, selectedId, created] = process.argv.slice(2);
           const parseResult = (file, label) => {
@@ -969,6 +1020,7 @@ jobs:
           const detail = parseResult(detailPath, 'dedicated tunnel detail');
           const config = parseResult(configPath, 'dedicated tunnel configuration');
           const records = parseResult(dnsPath, 'dedicated tunnel DNS');
+          requireSelectedTunnel(named);
           if (!['true', 'false'].includes(created)
             || !Array.isArray(named) || named.length !== 1 || named[0]?.id !== selectedId
             || detail?.id !== selectedId || detail?.name !== 'explorer-qa'
@@ -1002,6 +1054,10 @@ jobs:
           }
           if (created === 'true' && (ingress.length > 1 || records.length !== 0)) {
             throw new Error('new dedicated tunnel was not empty at its create/reuse boundary');
+          }
+          if (process.env.EXPECTED_EXISTING_TUNNEL_ID && (created !== 'false'
+            || existingPublicationDnsId(detail, ingress, records) !== process.env.QA_EXPECTED_DNS_RECORD_ID)) {
+            throw new Error('Existing Explorer QA publication identity changed after preflight');
           }
           NODE
           curl -fsS \
@@ -1106,6 +1162,20 @@ jobs:
 
           REMOTE_ENV="cd '$WORK_DIR' && export PATH='$QA_NODE_HOME/bin':\"\$PATH\" PLOINKY_WORKSPACE_ROOT='$WORK_DIR'"
           # Every argument below is a fixed word. A secret only ever reaches a command through ssh stdin.
+          qa_publication_locked() {
+            if [ -z "$retained_check" ]; then
+              ploinky_locked "$@"
+              return
+            fi
+            # Hold the operation lock across validation and the command that consumes the publication.
+            local status=0
+            "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' bash -c '$retained_check && exec \"\$@\"' bash '$PLOINKY_BIN' $*" < "$retained_program" || status=$?
+            if [ "$status" -eq 75 ]; then
+              echo "::error::Another Explorer QA operation holds the host lock."
+            fi
+            return "$status"
+          }
+
           ploinky_locked() {
             local status=0
             "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' '$PLOINKY_BIN' $*" || status=$?
@@ -1390,7 +1460,7 @@ jobs:
           if [ "$BOX_STATE" = present ] && [ "$RECREATE_BOX" = true ]; then
             # Repair retained production mode while the Box still has its selected port.
             ploinky_locked var PROD false
-            ploinky_locked destroy
+            qa_publication_locked destroy
             BOX_STATE=absent
           fi
           # The update and restart below expect a running graph, so anything short of one starts first.
@@ -1414,9 +1484,9 @@ jobs:
             # update a kept checkout that the current Ploinky refuses. reset_explorer_checkout asks this start to
             # hard-reset only AchillesIDE to main before it reads any manifest.
             if [ "$RESET_EXPLORER_CHECKOUT" = true ]; then
-              ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos
+              qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos
             else
-              ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa
+              qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa
             fi
             wait_ready
           fi
@@ -1747,7 +1817,7 @@ jobs:
             echo "::error::ScriptaHub checkout did not match the selected source or its dependency fingerprint; repositories and image tags may have changed, no restart has occurred."
             exit 1
           fi
-          ploinky_locked restart
+          qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.
           if ! printf '%s\n%s\n' "$AGENT_ID" "$ROBOTEAM_ID" | run_in_box 'set -eu
@@ -1763,33 +1833,11 @@ jobs:
             exit 1
           fi
 
-          # Handles only: this document never holds a secret value.
-          EDGE_DOCUMENT="$(node --input-type=module <<'NODE'
-          const { PUBLIC_HOST, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID, CLOUDFLARE_TUNNEL_ID,
-            CLOUDFLARE_TUNNEL_SECRET_HANDLE, CLOUDFLARE_API_SECRET_HANDLE, MEDIA_PUBLIC_IPV4 } = process.env;
-          process.stdout.write(JSON.stringify({
-            hosts: {
-              [PUBLIC_HOST]: {
-                agent: 'AchillesIDE/explorer',
-                routerSurfaces: ['browser-auth', 'agent-mcp', 'user-admin', 'workspace-assets', 'blob-transfer',
-                  'marketplace-ui', 'webchat', 'webtty'],
-              },
-            },
-            cloudflare: {
-              accountId: CLOUDFLARE_ACCOUNT_ID,
-              zoneId: CLOUDFLARE_ZONE_ID,
-              tunnelId: CLOUDFLARE_TUNNEL_ID,
-              tunnelTokenSecret: CLOUDFLARE_TUNNEL_SECRET_HANDLE,
-              apiTokenSecret: CLOUDFLARE_API_SECRET_HANDLE,
-            },
-            media: { publicIPv4: MEDIA_PUBLIC_IPV4, addressMode: 'direct' },
-          }));
-          NODE
-          )"
+          EDGE_DOCUMENT="$(qa_edge_document "$CLOUDFLARE_TUNNEL_ID")"
           printf '%s\n' "$EDGE_DOCUMENT" | ploinky_locked edge set -
 
           echo '[deploy-qa] Starting Explorer with the publication...'
-          ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa
+          qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa
 
           wait_ready
 
@@ -1949,6 +1997,7 @@ jobs:
       - name: Verify dedicated connector and protected Cloudflare topology
         if: always()
         env:
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
@@ -2038,6 +2087,10 @@ jobs:
             }
             if (!Array.isArray(connections) || connections.length < 1) {
               throw new Error('dedicated Explorer QA connector has no active Cloudflare connection');
+            }
+            if (process.env.EXPECTED_EXISTING_TUNNEL_ID && (dedicatedTunnelId !== process.env.EXPECTED_EXISTING_TUNNEL_ID
+              || dns[0].id !== process.env.QA_EXPECTED_DNS_RECORD_ID)) {
+              throw new Error('Existing Explorer QA publication identity changed during deployment');
             }
             fs.appendFileSync(process.env.GITHUB_ENV, `EXPLORER_QA_DNS_RECORD_ID=${dns[0].id}\n`);
             console.log(`Dedicated Explorer QA tunnel id=${dedicatedTunnelId} DNS id=${dns[0].id} connections=${connections.length}.`);

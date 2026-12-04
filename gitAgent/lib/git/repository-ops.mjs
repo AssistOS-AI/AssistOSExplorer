@@ -78,6 +78,36 @@ export function createRepositoryOps(ctx) {
     return identities;
   }
 
+  async function findRegisteredNoGitWorkspaceRemote(searchRoots, requestedIdentity) {
+    for (const root of searchRoots) {
+      let sources;
+      const rootPrefix = path.join(root, path.sep);
+      try {
+        const file = await fs.realpath(path.join(root, '.ploinky', 'repo_sources.json'));
+        if (!file.startsWith(rootPrefix)) continue;
+        sources = JSON.parse(await fs.readFile(file, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) continue;
+      for (const [repoName, entry] of Object.entries(sources)) {
+        if (!/^[a-z0-9][a-z0-9._-]*$/i.test(repoName) || repoName === 'node_modules') continue;
+        const registeredUrl = typeof entry === 'string' ? entry : entry?.url;
+        if (typeof registeredUrl !== 'string') continue;
+        try {
+          if (normalizeRemoteIdentity(registeredUrl) !== requestedIdentity) continue;
+          const candidate = await fs.realpath(path.join(root, repoName));
+          if (candidate === root || !candidate.startsWith(rootPrefix)) continue;
+          if (!(await fs.stat(candidate)).isDirectory() || await hasGitMarker(candidate)) continue;
+          return repoName;
+        } catch {
+          continue;
+        }
+      }
+    }
+    return null;
+  }
+
   async function rejectExistingWorkspaceRemote(remoteUrl, parentPath) {
     const requestedIdentity = normalizeRemoteIdentity(remoteUrl);
     const configuredRoots = workspaceRoots.length ? workspaceRoots : [parentPath];
@@ -97,6 +127,11 @@ export function createRepositoryOps(ctx) {
       const relativePath = containingRoot ? path.relative(containingRoot, repoPath).split(path.sep).join('/') : '';
       const displayPath = relativePath && relativePath !== '.' ? relativePath : repoPath;
       throw new Error(`Remote repository already exists in workspace at: ${displayPath}`);
+    }
+
+    const registeredCopy = await findRegisteredNoGitWorkspaceRemote(searchRoots, requestedIdentity);
+    if (registeredCopy) {
+      throw new Error(`Remote repository already exists in workspace at: ${registeredCopy}`);
     }
   }
 

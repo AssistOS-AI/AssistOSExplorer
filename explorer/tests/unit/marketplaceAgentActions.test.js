@@ -143,6 +143,8 @@ test('a pending action blocks repeated and other requests, reports acceptance ap
     await click(modal, buttonOf(rowOf(modal, 'repo/b'), 'reinstall_agent'), '[data-agent-action]');
     await click(modal, elements(rowOf(modal, 'repo/b')).find(item => item.dataset.agentRef), '[data-agent-ref]');
     assert.equal(requests.length, 1);
+    assert.equal(noteText(noteOf(row)), 'Sending the restart request…', 'repeating the pending action keeps its pending note');
+    assert.match(noteText(noteOf(rowOf(modal, 'repo/b'))), /Another agent change is in progress/);
     for (const button of [restart, buttonOf(row, 'reinstall_agent'), buttonOf(rowOf(modal, 'repo/b'), 'restart_agent')]) {
         assert.equal(button['aria-disabled'], 'true');
         assert.notEqual(button.disabled, true);
@@ -154,6 +156,7 @@ test('a pending action blocks repeated and other requests, reports acceptance ap
     finish(after);
     await running;
     assert.equal(noteText(noteOf(row)), 'Restarted.');
+    assert.equal(noteOf(rowOf(modal, 'repo/b')).hidden, true, 'transient busy explanation clears once the mutation finishes');
     assert.equal(elements(row).find(item => item.className.startsWith('marketplace-agent-status')).textContent, 'Starting up');
     assert.equal(restart.textContent, 'Restart');
     assert.equal(restart['aria-disabled'], 'false');
@@ -184,6 +187,28 @@ test('a failed action stays on its row until dismissed and the state is still re
     const dismiss = elements(note).find(item => item.dataset.dismissNote);
     await click(modal, dismiss, '[data-dismiss-note]');
     assert.equal(noteOf(row).hidden, true);
+});
+
+test('a busy hint preserves another row’s failure and expires even on a disabled agent', async (t) => {
+    const modal = await createModal(t, [agent('repo/a'), agent('repo/b'), disabledAgent('repo/c')]);
+    modal.requestMarketplace = async () => { throw new Error('B failed to restart.'); };
+    modal.fetchMarketplaceHalf = async () => ({agents: structuredClone(modal.state.marketplace.agents)});
+    const restart = ref => click(modal, buttonOf(rowOf(modal, ref), 'restart_agent'), '[data-agent-action]');
+    const note = ref => noteOf(rowOf(modal, ref));
+    await restart('repo/b');
+    let finish;
+    modal.requestMarketplace = () => new Promise(resolve => { finish = resolve; });
+    const running = restart('repo/a');
+    await restart('repo/b');
+    await restart('repo/c');
+    assert.equal(noteText(note('repo/b')), 'B failed to restart.');
+    assert.match(noteText(note('repo/c')), /Another agent change is in progress/);
+    finish(modal.state.marketplace);
+    await running;
+    assert.equal(note('repo/c').hidden, true);
+    assert.equal(noteText(note('repo/b')), 'B failed to restart.');
+    await click(modal, elements(note('repo/b')).find(item => item.dataset.dismissNote), '[data-dismiss-note]');
+    assert.equal(note('repo/b').hidden, true);
 });
 
 test('the pressed control keeps the focus wherever its row moves, also into a collapsed group', async (t) => {
@@ -423,3 +448,40 @@ for (const action of ['restart_agent', 'reinstall_agent']) {
         assert.equal(refused.length, 1);
     });
 }
+
+test('repository install/uninstall immediately refreshes agents when only repositories are returned', async (t) => {
+    const modal = await createModal(t, [agent('repo/a')]);
+    const refreshedAgents = [disabledAgent('repo/a')];
+    const halfCalls = [];
+    modal.requestMarketplace = async (body) => ({
+        ok: true,
+        result: {name: 'repo'},
+        marketplace: {repositories: [{name: 'repo', url: 'https://example.com/repo.git', kind: 'agents', installed: body.action === 'install_repo'}]},
+    });
+    modal.fetchMarketplaceHalf = async (half) => {
+        halfCalls.push(half);
+        return {agents: refreshedAgents};
+    };
+
+    const repoButton = {dataset: {repoName: 'repo', installed: 'true', repoUrl: 'https://example.com/repo.git'}};
+    await modal.handleRepositoryClick({target: {closest: () => repoButton}});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(halfCalls, ['agents']);
+    assert.equal(modal.agentsSnapshotStale, false);
+    assert.equal(modal.state.marketplace.agents[0].active, false);
+
+    // Switching back to the Agents tab also triggers a refresh whenever agents remain stale.
+    modal.agentsSnapshotStale = true;
+    modal.switchTab({currentTarget: {dataset: {tab: 'agents'}}});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(halfCalls, ['agents', 'agents']);
+    assert.equal(modal.agentsSnapshotStale, false);
+
+    // addRepository follows the same path when only repositories are returned.
+    modal.repoNameInput = {value: 'repo'};
+    modal.repoUrlInput = {value: 'https://example.com/repo.git'};
+    modal.repoBranchInput = {value: ''};
+    await modal.addRepository();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(halfCalls, ['agents', 'agents', 'agents']);
+});
