@@ -109,8 +109,8 @@ test('deploy: the order sets values, updates sources, saves the publication, the
         'update_kept_repos() {',
         'BOX_STATE=present',
         'reset_explorer_checkout needs a workspace with no Box. Nothing was changed.',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
         'ploinky_locked var "$CLOUDFLARE_API_SECRET_HANDLE" --stdin',
         'ploinky_locked var "$CLOUDFLARE_TUNNEL_SECRET_HANDLE" --stdin',
         'ploinky_locked var USERPERSISTO_OIDC_ISSUER --stdin',
@@ -136,10 +136,10 @@ test('deploy: the order sets values, updates sources, saves the publication, the
         'podman tag "$robot" docker.io/assistos/roboteam-agent:runtime',
         '\n          update_kept_repos\n',
         'test "$(g rev-parse HEAD)" = "$head"',
-        'ploinky_locked restart\n          wait_ready',
+        'qa_publication_locked restart\n          wait_ready',
         'Post-restart image verification failed',
         '| ploinky_locked edge set -',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n\n          wait_ready',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n\n          wait_ready',
     ];
     let cursor = 0;
     for (const marker of order) {
@@ -155,7 +155,7 @@ test('deploy: configures QA mode around the first start and pins all starts', ()
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
     assert.match(body, /if \[ "\$BOX_STATE" = present \]; then\n\s+ploinky_locked var PROD false\n\s+ploinky_locked profile qa\n\s+fi\n\s+if \[ "\$GRAPH_UP" = false \]; then/);
     assert.match(body, /wait_ready\n\s+fi\n\s+ploinky_locked var PROD false\n\s+ploinky_locked profile qa\n/);
-    const starts = body.split('\n').filter((line) => /ploinky_locked --port "\$ROUTER_PORT" start explorer/.test(line));
+    const starts = body.split('\n').filter((line) => /qa_publication_locked --port "\$ROUTER_PORT" start explorer/.test(line));
     assert.equal(starts.length, 3);
     for (const line of starts) assert.match(line, /start explorer --profile qa(?:\s|$)/);
 });
@@ -167,7 +167,7 @@ test('deploy: inventory sees refreshed sources and a populated registry before a
     const enabled = body.indexOf('ploinky_locked enable agent ScriptaHubAgent/scriptahubAgent');
     const refreshed = body.indexOf('\n          update_kept_repos\n');
     const checks = [...body.matchAll(/^\s*ploinky_locked profile check$/gm)].map((match) => match.index);
-    const restart = body.indexOf('\n          ploinky_locked restart\n');
+    const restart = body.indexOf('\n          qa_publication_locked restart\n');
     assert.equal(checks.length, 1);
     assert.ok(first < copies && copies < enabled && enabled < refreshed && refreshed < checks[0] && checks[0] < restart);
 
@@ -211,10 +211,10 @@ test('deploy: the added agents are enabled only when missing and are awaited onl
     assert.doesNotMatch(verify, /deepProofArticle|form\.js/);
     // promotionScout declares MCP readiness and no web surface, so its proof is the awaited runtime state alone.
     assert.doesNotMatch(verify, /promotionScout/);
-    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"\n[\s\S]*ploinky_locked restart\n\s+wait_ready/);
+    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
     // CSV Mail is awaited from its own line, so the line shared with the product workflows stays as it is.
     assert.equal(body.split('GRAPH_RUNTIMES="$GRAPH_RUNTIMES csvMailAgent"\n').length - 1, 1);
-    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES csvMailAgent"\n[\s\S]*ploinky_locked restart\n\s+wait_ready/);
+    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES csvMailAgent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
     for (const name of ['deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
         assert.doesNotMatch(read(name), /csvMailAgent|simpleCSVMailSend/, name);
     }
@@ -446,6 +446,7 @@ prune_images() { :; }
 require_free_disk() { :; }
 wait_ready() { :; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
+qa_publication_locked() { ploinky_locked "$@"; }
 ploinky_locked() { echo "locked $*" >> "$LOG"; case "$*" in destroy) rm -f "$BOX_FILE" ;; *start*) : > "$BOX_FILE" ;; esac; }
 ${graph}
 ${states}
@@ -481,7 +482,7 @@ test('deploy: the second registry check follows the first start and precedes sec
     const call = 'qa_registry_check "Bizanso was not copied; the Box may have been started." need_box || exit 1\n';
     assert.equal(body.split(call).length - 1, 1);
     const at = body.indexOf(call);
-    const start = body.indexOf('ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready\n          fi\n');
+    const start = body.indexOf('qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready\n          fi\n');
     assert.notEqual(start, -1);
     assert.ok(start < at);
     for (const marker of ['ploinky_locked var "$CLOUDFLARE_API_SECRET_HANDLE"', 'ploinky_locked uninstall repo', '| run_in_box "$COPY_PROGRAM"', 'ploinky_locked add repo']) {
@@ -910,7 +911,7 @@ test('deploy: the link-install checkouts AdvancedLanguageAgent and Documentation
     assert.match(fn, /if ! run_in_box "\$LINK_INSTALL_PROGRAM" < \/dev\/null; then[\s\S]*exit 1/);
     assert.ok(body.indexOf("LINK_INSTALL_PROGRAM='") < start);
     assert.ok(start < body.indexOf('\n          update_kept_repos\n'));
-    assert.ok(body.indexOf('\n          update_kept_repos\n') < body.indexOf('ploinky_locked restart\n'));
+    assert.ok(body.indexOf('\n          update_kept_repos\n') < body.indexOf('qa_publication_locked restart\n'));
     assert.equal(body.split('run_in_box "$LINK_INSTALL_PROGRAM"').length - 1, 1);
     const program = body.match(/LINK_INSTALL_PROGRAM='([^']*)'/)[1];
     assert.match(program, /for name in AdvancedLanguageAgent DocumentationSkills; do/);
@@ -1054,6 +1055,7 @@ function runSlice(t, { from, to, env }) {
     const log = path.join(dir, 'calls');
     const script = `set -euo pipefail
 LOG='${log}'; ROUTER_PORT=8097
+qa_publication_locked() { ploinky_locked "$@"; }
 ploinky_locked() { echo "locked $*" >> "$LOG"; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
 prune_images() { echo "prune $*" >> "$LOG"; }
@@ -1589,7 +1591,7 @@ test('deploy: recreated Boxes can consume only the admitted retained publication
 
     const body = runBlocks(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'))[0];
     const setup = body.slice(body.indexOf('qa_edge_document() {'), body.indexOf('QA_NODE_HOME="$QA_NODE_HOME" EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN'));
-    const locked = body.slice(body.indexOf('ploinky_locked() {'), body.indexOf('ploinky_read() {'));
+    const locked = body.slice(body.indexOf('qa_publication_locked() {'), body.indexOf('ploinky_read() {'));
     assert.ok(setup.includes('"$retained_program"') && body.indexOf(setup) < body.indexOf('/token"'));
     assert.ok(body.indexOf(setup) < body.indexOf('prune_images pre'));
     const hostname = 'explorer-qa.axiologic.dev';
@@ -1604,7 +1606,7 @@ test('deploy: recreated Boxes can consume only the admitted retained publication
         CLOUDFLARE_TUNNEL_SECRET_HANDLE: 'publication/explorer-qa-tunnel', CLOUDFLARE_API_SECRET_HANDLE: 'publication/explorer-qa-api',
     };
     const script = `set -euo pipefail\nssh_fixture() { bash -c "$1"; }\nSSH=(ssh_fixture)\nREMOTE_ENV=true\n${setup}\n${locked}`;
-    const run = (action, change = '') => spawnSync('bash', ['-c', script + '\n' + change + '\nploinky_locked ' + action],
+    const run = (action, change = '') => spawnSync('bash', ['-c', script + '\n' + change + '\nqa_publication_locked ' + action],
         { encoding: 'utf8', env });
     const render = setup.slice(0, setup.indexOf("retained_check=''"));
     const canonical = spawnSync('bash', ['-c', render + '\nqa_edge_document "$EXPECTED_EXISTING_TUNNEL_ID"'], { env, encoding: 'utf8' });
@@ -1857,10 +1859,10 @@ test('deploy: a pre prune and the disk gate run before anything moves, a post pr
         'UNRELATED_BEFORE="$(unrelated_containers)"',
         'BOX_STATE=present',
         '          prune_images pre\n          require_free_disk\n',
-        'ploinky_locked destroy',
-        'ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
+        'qa_publication_locked destroy',
+        'qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa\n            fi\n            wait_ready',
         '# BEGIN QA workspace repositories',
-        'ploinky_locked restart\n          wait_ready',
+        'qa_publication_locked restart\n          wait_ready',
         'An unrelated host container changed during the deployment.',
         "echo '[deploy-qa] Explorer QA Box is ready.'",
         '          prune_images post\n',
@@ -2183,7 +2185,7 @@ test('deploy: the pre-restart check compares the dependency fingerprint of the c
     // The gate is the resolve step, which runs before the step that pulls, moves and restarts.
     assert.ok(deploy.indexOf('- name: Resolve the ScriptaHub source and the published images\n') < deploy.indexOf('- name: Bootstrap the host and deploy through Ploinky commands\n'));
     const check = body.indexOf('"$SCRIPTA_DEPENDENCY_FINGERPRINT" | run_in_box');
-    assert.ok(body.indexOf('\n          update_kept_repos\n') < check && check < body.indexOf('\n          ploinky_locked restart\n'), 'update, then check, then restart');
+    assert.ok(body.indexOf('\n          update_kept_repos\n') < check && check < body.indexOf('\n          qa_publication_locked restart\n'), 'update, then check, then restart');
     const program = unindent10(found[1]);
     const files = { [INPUTS]: `${INPUTS}\n${LOCKFILE}\n`, [LOCKFILE]: '{}\n', 'skills/a/SKILL.md': 'a\n' };
     const F = oracleFingerprint(files);

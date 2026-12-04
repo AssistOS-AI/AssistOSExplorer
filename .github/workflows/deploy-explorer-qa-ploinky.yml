@@ -1162,14 +1162,23 @@ jobs:
 
           REMOTE_ENV="cd '$WORK_DIR' && export PATH='$QA_NODE_HOME/bin':\"\$PATH\" PLOINKY_WORKSPACE_ROOT='$WORK_DIR'"
           # Every argument below is a fixed word. A secret only ever reaches a command through ssh stdin.
+          qa_publication_locked() {
+            if [ -z "$retained_check" ]; then
+              ploinky_locked "$@"
+              return
+            fi
+            # Hold the operation lock across validation and the command that consumes the publication.
+            local status=0
+            "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' bash -c '$retained_check && exec \"\$@\"' bash '$PLOINKY_BIN' $*" < "$retained_program" || status=$?
+            if [ "$status" -eq 75 ]; then
+              echo "::error::Another Explorer QA operation holds the host lock."
+            fi
+            return "$status"
+          }
+
           ploinky_locked() {
             local status=0
-            if [ -n "$retained_check" ] && [[ "$1" == destroy || "$1" == restart || "$1" == --port ]]; then
-              # Hold the operation lock across validation and the command that consumes the publication.
-              "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' bash -c '$retained_check && exec \"\$@\"' bash '$PLOINKY_BIN' $*" < "$retained_program" || status=$?
-            else
-              "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' '$PLOINKY_BIN' $*" || status=$?
-            fi
+            "${SSH[@]}" "$REMOTE_ENV && exec flock -n -E 75 --close '$LOCK' '$PLOINKY_BIN' $*" || status=$?
             if [ "$status" -eq 75 ]; then
               echo "::error::Another Explorer QA operation holds the host lock."
             fi
@@ -1451,7 +1460,7 @@ jobs:
           if [ "$BOX_STATE" = present ] && [ "$RECREATE_BOX" = true ]; then
             # Repair retained production mode while the Box still has its selected port.
             ploinky_locked var PROD false
-            ploinky_locked destroy
+            qa_publication_locked destroy
             BOX_STATE=absent
           fi
           # The update and restart below expect a running graph, so anything short of one starts first.
@@ -1475,9 +1484,9 @@ jobs:
             # update a kept checkout that the current Ploinky refuses. reset_explorer_checkout asks this start to
             # hard-reset only AchillesIDE to main before it reads any manifest.
             if [ "$RESET_EXPLORER_CHECKOUT" = true ]; then
-              ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos
+              qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos
             else
-              ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa
+              qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa
             fi
             wait_ready
           fi
@@ -1808,7 +1817,7 @@ jobs:
             echo "::error::ScriptaHub checkout did not match the selected source or its dependency fingerprint; repositories and image tags may have changed, no restart has occurred."
             exit 1
           fi
-          ploinky_locked restart
+          qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.
           if ! printf '%s\n%s\n' "$AGENT_ID" "$ROBOTEAM_ID" | run_in_box 'set -eu
@@ -1828,7 +1837,7 @@ jobs:
           printf '%s\n' "$EDGE_DOCUMENT" | ploinky_locked edge set -
 
           echo '[deploy-qa] Starting Explorer with the publication...'
-          ploinky_locked --port "$ROUTER_PORT" start explorer --profile qa
+          qa_publication_locked --port "$ROUTER_PORT" start explorer --profile qa
 
           wait_ready
 
