@@ -257,7 +257,7 @@ export class CodingSessionsModal {
             this.form = createSessionForm({ host: this.list, mode, robots, codingAgents, timerDefaults, draft: this.draft,
                 isBusy: () => this.busy,
                 submit: choices => mode === 'supervised' ? this.openPair(choices)
-                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null })).attach),
+                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null, timer: choices.timer })).attach),
             });
         } else if (step === 'sessions') {
             this.heading.textContent = 'Coding sessions';
@@ -265,10 +265,7 @@ export class CodingSessionsModal {
             const result = await this.api('overview');
             for (const entry of result.running || []) this.row(`● robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}${` · ${sessionTitle(entry)}`}`, () => this.open(() => mintLiveSessionAttach(entry.id)), entry.id, true, this.sessionBadges([entry], { title: sessionTitle(entry), running: true, timestamp: entry.lastActivityAt || entry.createdAt, timer: entry.timer }));
             for (const entry of result.sessions || []) this.savedRow(entry);
-            const reasons = { timer_no_work: 'no work remaining', timer_response_timeout: 'no valid timer answer within 10 minutes', timer_delivery_error: 'timer prompt delivery failed', timer_agent_error: 'agent exited or failed during the timer check' };
-            const recent = result.timerClosures?.[0];
-            this.notice = [result.errors?.length ? `Some histories could not be updated: ${result.errors.join(', ')}. Previously saved sessions are still shown.` : '',
-                recent ? `Last timer stop: ${reasons[recent.reason] || recent.reason}${recent.state === 'cleanup_failed' ? '. Process cleanup could not be confirmed; check Live Sessions.' : '.'}` : ''].filter(Boolean).join(' ');
+            this.notice = result.errors?.length ? `Some histories could not be updated: ${result.errors.join(', ')}. Previously saved sessions are still shown.` : '';
         } else if (step === 'pairs' || step === 'roles') {
             const { pairs } = await this.api('pairs');
             if (step === 'pairs') {

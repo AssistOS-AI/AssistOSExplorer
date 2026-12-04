@@ -94,14 +94,12 @@ export function createSessionForm({ host, mode, robots, codingAgents, timerDefau
         else draft[role].robotId = '';
     }
     const timerError = document.createElement('p'); timerError.className = 'coding-session-field-error'; timerError.setAttribute('role', 'alert');
-    if (mode === 'supervised') {
-        draft.timer ||= { ...timerDefaults };
-        const timerSection = document.createElement('fieldset'); timerSection.className = 'coding-session-config coding-session-new-timer';
-        const legend = document.createElement('legend'); legend.textContent = 'Session timer';
-        timerFields = createTimerFields({ timer: draft.timer, defaults: timerDefaults, isBusy,
-            onChange: timer => { draft.timer = timer; timerError.textContent = ''; } });
-        timerSection.append(legend, timerFields.element, timerError); form.insertBefore(timerSection, footer);
-    }
+    draft.timer ||= { ...timerDefaults };
+    const timerSection = document.createElement('fieldset'); timerSection.className = 'coding-session-config coding-session-new-timer';
+    const legend = document.createElement('legend'); legend.textContent = 'Session timer';
+    timerFields = createTimerFields({ timer: draft.timer, defaults: timerDefaults, isBusy,
+        onChange: timer => { draft.timer = timer; timerError.textContent = ''; } });
+    timerSection.append(legend, timerFields.element, timerError); form.insertBefore(timerSection, footer);
     form.addEventListener('submit', event => {
         event.preventDefault(); update(); if (start.disabled) return;
         timerError.textContent = timerFields?.validationError() || '';

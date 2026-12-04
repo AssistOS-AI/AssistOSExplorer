@@ -125,7 +125,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const search = page.getByRole('combobox', { name: 'Coding session robot', exact: true });
     await chooseAgent('Coding session', 'vibe');
     assert.equal(await page.getByRole('button', { name: 'Start coding session', exact: true }).isDisabled(), true);
-    assert.equal(await page.locator('.coding-session-config').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
+    assert.equal(await page.locator('.coding-session-configs > .coding-session-config').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
     await search.click();
     assert.equal(await page.getByRole('listbox').evaluate(list => list.scrollHeight > list.clientHeight), true);
     await search.press('Escape');
@@ -176,7 +176,19 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.equal(calls.filter(call => call.body.action === 'launch').length, 0);
     await click('+ New coding session'); await chooseRobot('Coding session');
     await chooseAgent('Coding session', 'vibe');
+    assert.equal(await page.getByLabel('Timer enabled', { exact: true }).isChecked(), true);
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '30');
+    assert.equal(await page.getByLabel('Custom prompt', { exact: true }).inputValue(), timerDefaults.prompt);
+    await page.getByLabel('Timer enabled', { exact: true }).uncheck();
+    assert.equal(await page.getByLabel('Check interval', { exact: true }).isDisabled(), true);
+    await page.getByLabel('Timer enabled', { exact: true }).check();
+    await page.getByLabel('Check interval', { exact: true }).fill('2');
+    await page.getByLabel('Interval unit', { exact: true }).selectOption('60');
+    await page.getByLabel('Custom prompt', { exact: true }).fill('Is the implementation complete?');
+    if (process.env.CODING_NORMAL_TIMER_SCREENSHOT) await page.screenshot({ path: process.env.CODING_NORMAL_TIMER_SCREENSHOT });
     await opened(() => click('Start coding session'));
+    assert.deepEqual(calls.find(call => call.body.action === 'launch').body.timer,
+        { enabled: true, intervalMinutes: 120, prompt: 'Is the implementation complete?' });
     assert.equal(calls.find(call => call.body.action === 'launch').body.resume, null);
     await opened(() => click('robot: Default robot · coding agent: vibe · Saved conversation'));
     assert.equal(calls.filter(call => call.body.action === 'launch').at(-1).body.resume, 'saved');
