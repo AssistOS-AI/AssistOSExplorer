@@ -39,7 +39,7 @@
                             <tr>
                                 <td>Repository lifecycle</td>
                                 <td><code>git_init_repository</code>, <code>git_clone_repository</code>, <code>git_create_github_repository</code>, <code>git_submodule_add</code></td>
-                                <td>Create top-level repositories or explicitly add an existing remote as a staged Git submodule. Independent nested repositories are rejected.</td>
+                                <td>Create top-level repositories or explicitly add an existing remote as a staged Git submodule. Independent nested repositories are rejected. Init and clone check for duplicate remotes using the current Git configuration of each checkout and the registered URL of workspace copies without Git metadata.</td>
                             </tr>
                             <tr>
                                 <td>Branch operations</td>

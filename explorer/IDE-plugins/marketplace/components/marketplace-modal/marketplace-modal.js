@@ -96,6 +96,7 @@ export class MarketplaceModal {
     };
     this.agentRows = new Map();
     this.agentGroupEls = new Map();
+    this.agentsSnapshotStale = false;
     this.invalidate();
   }
 
@@ -226,6 +227,9 @@ export class MarketplaceModal {
     const tab = event.currentTarget?.dataset?.tab || 'agents';
     this.state.activeTab = tab === 'repos' ? 'repos' : 'agents';
     this.renderTabs();
+    if (this.state.activeTab === 'agents' && this.agentsSnapshotStale) {
+      void this.refreshAgentStatuses();
+    }
   };
 
   // Arrow keys move between the tabs of one list and select the one they reach.
@@ -413,6 +417,7 @@ export class MarketplaceModal {
 
   mergeMarketplaceSnapshot(partial) {
     if (!partial) return;
+    if (Array.isArray(partial.agents)) this.agentsSnapshotStale = false;
     this.applyMarketplaceSnapshot({ ...this.state.marketplace, ...partial });
   }
 
@@ -735,10 +740,11 @@ export class MarketplaceModal {
       .sort((left, right) => right.sequence - left.sequence)[0] || null;
   }
 
-  // An explanation of why an action was unavailable goes away once every action is available.
+  // An explanation of why an action was unavailable goes away once every action is available and unblocked.
   updateRowNote(element, agentRef, latest, states) {
     if (!element) return;
-    const note = latest?.type === 'info' && !latest.persist && states.length && states.every(state => state.available) ? null : latest;
+    const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
+    const note = latest?.type === 'info' && !latest.persist && !blocked && states.length && states.every(state => state.available) ? null : latest;
     element.hidden = !note;
     element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
     element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
@@ -765,7 +771,7 @@ export class MarketplaceModal {
     const notes = { ...(this.state.agentNotes || {}) };
     const key = noteKey(agentRef, scope);
     this.noteSequence = (this.noteSequence || 0) + 1;
-    if (text) notes[key] = { agentRef, scope, type, text, sequence: this.noteSequence, persist: options.persist === true };
+    if (text) notes[key] = { agentRef, scope, type, text, sequence: this.noteSequence, ...options };
     else delete notes[key];
     this.state.agentNotes = notes;
     const agent = getVisibleMarketplaceCatalog(this.state.marketplace).agents.find(item => this.agentRefOf(item) === agentRef);
@@ -828,6 +834,7 @@ export class MarketplaceModal {
     }
     this.setBusy(true);
     this.setStatus(`Installing ${name || url}...`);
+    let refreshAgents = false;
     try {
       const response = await this.requestMarketplace({
         action: 'install_repo',
@@ -835,7 +842,12 @@ export class MarketplaceModal {
         ...(name ? { name } : {}),
         ...(branch ? { branch } : {})
       }, { raw: true });
-      this.mergeMarketplaceSnapshot(response?.marketplace || response);
+      const snapshot = response?.marketplace || response;
+      this.mergeMarketplaceSnapshot(snapshot);
+      if (!Array.isArray(snapshot?.agents)) {
+        this.agentsSnapshotStale = true;
+        refreshAgents = true;
+      }
       this.repoNameInput.value = '';
       this.repoUrlInput.value = '';
       this.repoBranchInput.value = '';
@@ -847,6 +859,7 @@ export class MarketplaceModal {
     } finally {
       this.state.busy = false;
       this.renderState();
+      if (refreshAgents) void this.refreshAgentStatuses();
     }
   };
 
@@ -944,7 +957,18 @@ export class MarketplaceModal {
 
   async runAgentAction(action, agentRef, bound = {}) {
     const definition = AGENT_ACTIONS[action];
-    if (!definition || this.state.busy || this.state.agentMutationBusyRef) return;
+    if (!definition) return;
+    if (this.state.busy || this.state.agentMutationBusyRef) {
+      if (agentRef && this.state.agentMutationBusyRef) {
+        const scope = bound.agentBound === 'true' ? bound.agentInstanceKey : AGENT_SCOPE;
+        const singleRow = agentInstances(this.catalogAgent(agentRef)).length <= 1;
+        const existing = this.latestNote(agentRef, note => (singleRow || note.scope === scope)
+          && (note.type === 'error' || note.type === 'pending'));
+        if (!existing) this.setAgentNote(agentRef, scope, 'info',
+          'Another agent change is in progress. Wait for it to finish before starting another.', {busyHint: true});
+      }
+      return;
+    }
     const agent = this.catalogAgent(agentRef);
     const resolved = this.resolveBound(agent, bound);
     if (!resolved.ok) {
@@ -1022,6 +1046,7 @@ export class MarketplaceModal {
       if (this.isManagementLoss(error)) this.revokeManagement(error);
       await this.refreshAfterFailure();
     } finally {
+      this.state.agentNotes = Object.fromEntries(Object.entries(this.state.agentNotes).filter(([, note]) => !note.busyHint));
       Object.assign(this.state, {
         agentMutationBusyRef: '', agentMutationVerb: '', agentMutationAction: '', agentMutationKey: ''
       });
@@ -1268,12 +1293,18 @@ export class MarketplaceModal {
     const url = button.dataset.repoUrl || '';
     this.setBusy(true);
     this.setStatus(`${installed ? 'Uninstalling' : 'Installing'} ${name || url}...`);
+    let refreshAgents = false;
     try {
       const payload = installed
         ? { action: 'uninstall_repo', target: name || url }
         : { action: 'install_repo', url, ...(name ? { name } : {}) };
       const response = await this.requestMarketplace(payload, { raw: true });
-      this.mergeMarketplaceSnapshot(response?.marketplace || response);
+      const snapshot = response?.marketplace || response;
+      this.mergeMarketplaceSnapshot(snapshot);
+      if (!Array.isArray(snapshot?.agents)) {
+        this.agentsSnapshotStale = true;
+        refreshAgents = true;
+      }
       const resultName = response?.result?.name || name || url;
       this.setStatus(`${resultName} ${installed ? 'uninstalled' : 'installed'}.`);
     } catch (error) {
@@ -1282,6 +1313,7 @@ export class MarketplaceModal {
     } finally {
       this.state.busy = false;
       this.renderState();
+      if (refreshAgents) void this.refreshAgentStatuses();
     }
   };
 

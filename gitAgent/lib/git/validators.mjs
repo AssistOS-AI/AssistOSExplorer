@@ -82,7 +82,7 @@ export function normalizeRemoteUrl(candidate, { repositoryName = '' } = {}) {
 
 export function normalizeRemoteIdentity(candidate) {
   const value = normalizeRemoteUrl(candidate).replace(/\/+$/g, '');
-  const githubMatch = value.match(/^(?:https?:\/\/github\.com\/|git@github\.com:)([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i);
+  const githubMatch = value.match(/^(?:(?:git\+)?(?:https?:\/\/|ssh:\/\/git@)github\.com\/|git@github\.com:)([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i);
   if (githubMatch) {
     return `github.com/${githubMatch[1]}/${githubMatch[2]}`.toLowerCase();
   }
