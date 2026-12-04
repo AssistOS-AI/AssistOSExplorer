@@ -46,7 +46,9 @@ class FakeNode {
 
     append(...nodes) { nodes.forEach((node) => this.appendChild(node)); }
 
-    addEventListener() {}
+    addEventListener(type, handler) {
+        if (type === 'click') this.click = handler;
+    }
 
     setAttribute(name, value) { this.attrs.set(name, String(value)); }
     getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
@@ -409,7 +411,7 @@ test('mountOnStart: without an opted-in plugin the toolbar slot registers and mo
 });
 
 
-test('Tools mounts moved toolbar plugins once with dropdown context while Help stays lazy in the toolbar', async () => {
+test('Tools forwards Help to its lazy toolbar button and mounts Git once in the dropdown', async () => {
     const tool = plugin('git', 'plugin-git', 100, { agent: 'gitAgent' });
     const harness = createHarness({
         plugins: {
@@ -421,7 +423,11 @@ test('Tools mounts moved toolbar plugins once with dropdown context while Help s
         const rendering = renderApplicationPluginSlots(harness.fileExp);
         await tick();
         assert.deepEqual(keysIn(harness.toolbarContainer), ['explorer/help']);
-        assert.deepEqual(keysIn(harness.dropdownContainer), ['gitAgent/git']);
+        assert.deepEqual(keysIn(harness.dropdownContainer), ['gitAgent/git', 'explorer/help']);
+        let activations = 0;
+        harness.toolbarContainer.querySelector('[data-app-plugin-trigger]').click = () => { activations += 1; };
+        harness.dropdownContainer.querySelector('[data-app-plugin-toolbar-shortcut]').click();
+        assert.equal(activations, 1);
         harness.gate('register', 'plugin-git').resolve();
         await tick();
         harness.gate('render', 'plugin-git').resolve();
@@ -430,6 +436,8 @@ test('Tools mounts moved toolbar plugins once with dropdown context while Help s
         assert.equal(mounted.getAttribute('data-host-slot'), 'file-exp:toolbar-plugins-dropdown');
         assert.equal(mounted.getAttribute('data-host-orientation'), 'dropdown');
         await renderApplicationPluginSlots(harness.fileExp);
+        assert.equal(harness.dropdownContainer.querySelector('plugin-help'), null);
+        assert.equal(harness.events.includes('register-start:plugin-help'), false);
         assert.equal(harness.dropdownContainer.querySelectorAll('plugin-git').length, 1);
         assert.equal(harness.events.filter(event => event === 'register-start:plugin-git').length, 1);
     } finally {
@@ -437,6 +445,31 @@ test('Tools mounts moved toolbar plugins once with dropdown context while Help s
     }
 });
 
+
+test('Tools opens Live Sessions while its toolbar launcher is still mounting', async t => {
+    const liveSessions = plugin('live-sessions', 'plugin-live-sessions', 380, {
+        agent: 'explorer', mountOnStart: true,
+        toolbarModal: { mode: 'iframe', url: '/explorer/IDE-plugins/live-sessions/live-sessions-page.html' },
+    });
+    const harness = createHarness({ plugins: { 'file-exp:toolbar': [liveSessions] } });
+    const previous = globalThis.assistOS;
+    const opened = [];
+    globalThis.assistOS = { UI: { showModal(_name, payload) { opened.push(payload); return null; } } };
+    t.after(() => { globalThis.assistOS = previous; harness.restore(); });
+    const rendering = renderApplicationPluginSlots(harness.fileExp);
+    try {
+        await tick();
+        assert.equal(harness.toolbarContainer.querySelector('button'), null);
+        harness.dropdownContainer.querySelector('[data-app-plugin-toolbar-shortcut]').click();
+        await tick();
+        assert.equal(opened.length, 1);
+        assert.equal(opened[0].url, liveSessions.toolbarModal.url);
+    } finally {
+        harness.gate('register', 'plugin-live-sessions').resolve();
+        harness.gate('render', 'plugin-live-sessions').resolve();
+        await rendering;
+    }
+});
 
 test('first-click toolbar mounting keeps Tools contributions out of the toolbar', async () => {
     const harness = createHarness({
@@ -461,7 +494,8 @@ test('first-click toolbar mounting keeps Tools contributions out of the toolbar'
         await harness.fileExp.__toolbarPluginLoadPromises.get('scriptahubAgent/scriptahub');
         assert.ok(harness.toolbarContainer.querySelector('plugin-scriptahub'));
         assert.deepEqual(keysIn(harness.toolbarContainer), ['scriptahubAgent/scriptahub']);
-        assert.deepEqual(keysIn(harness.dropdownContainer), ['gitAgent/git', 'csvMailAgent/csv-mail']);
+        assert.deepEqual(keysIn(harness.dropdownContainer), ['scriptahubAgent/scriptahub', 'gitAgent/git', 'csvMailAgent/csv-mail']);
+        assert.equal(harness.dropdownContainer.querySelector('plugin-scriptahub'), null);
     } finally {
         harness.restore();
     }
@@ -493,6 +527,16 @@ test('Tools new-tab links use panel identity or iframe page and never invoke the
         const framePlugin = { ...plugin, toolbarModal: { mode: 'iframe', url: '/agent/app.html' } };
         syncPluginNewTabLink(mount, framePlugin, 'file-exp:toolbar-plugins-dropdown', location);
         assert.equal(link.getAttribute('href'), 'https://workspace.example/agent/app.html');
+        for (const [agent, id, label, agentRef, url] of [
+            ['webmeetAgent', 'webmeet', 'WebMeet', 'webmeet/webmeetAgent', '/webmeetAgent/roomLoader.html'],
+            ['scriptahubAgent', 'scriptahub', 'ScriptaHub', 'ScriptaHubAgent/scriptahubAgent', '/base-agent-additional-server/scriptahubAgent/3002/index.html'],
+        ]) {
+            syncPluginNewTabLink(mount, { agent, id, label, toolbarModal: { mode: 'iframe', agentRef, url } },
+                'file-exp:toolbar-plugins-dropdown', location);
+            const href = new URL(link.getAttribute('href'));
+            assert.equal(href.pathname, '/explorer/index.html');
+            assert.deepEqual([...href.searchParams], [['panel', `${agent}/${id}`], ['panelView', 'standalone']]);
+        }
         const direct = new FakeNode('div');
         syncPluginNewTabLink(direct, plugin, 'file-exp:toolbar', location);
         assert.equal(direct.childNodes.length, 0);

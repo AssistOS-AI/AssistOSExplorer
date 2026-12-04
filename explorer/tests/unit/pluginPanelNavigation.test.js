@@ -17,7 +17,9 @@ test('component links carry only plugin identity and a validated navigation path
 
 test('malformed, duplicate and traversal navigation is refused', () => {
     for (const query of ['panel=other', 'panel=agent/id&panel=other/id', 'panel=agent/id&panelPath=/a/../b',
-        'panel=agent/id&panelPath=https://outside.test', 'panel=agent/id&panelPath=/a&panelPath=/b', 'panel=agent/id&panelPath=//host/a']) {
+        'panel=agent/id&panelPath=https://outside.test', 'panel=agent/id&panelPath=/a&panelPath=/b', 'panel=agent/id&panelPath=//host/a',
+        'panel=agent/id&panelView=standalone&panelView=standalone', 'panel=agent/id&panelView=other',
+        'panel=agent/id&panelView=standalone&panelPath=/a']) {
         assert.throws(() => readPluginPanelRequest({ href: `https://workspace.example/?${query}` }));
     }
     assert.equal(readPluginPanelRequest(location), null);
@@ -39,6 +41,40 @@ test('dedicated component URLs retain priority, and URL-less components use thei
         const url = resolveExpandedPanelUrl({ location, mode: 'component', pluginKey });
         assert.equal(readPluginPanelRequest({ href: url }).pluginKey, pluginKey);
     }
+});
+
+test('a managed iframe uses its panel launcher until an actual page is loaded', () => {
+    const options = { location, mode: 'iframe', pluginKey: 'webmeetAgent/webmeet', agentRef: 'webmeet/webmeetAgent', frameUrl: '/webmeetAgent/roomLoader.html' };
+    const url = new URL(resolveExpandedPanelUrl({ ...options, frame: { contentWindow: { location: { href: 'about:blank' } } } }));
+    assert.deepEqual(readPluginPanelRequest(url), { pluginKey: 'webmeetAgent/webmeet', path: '', view: 'standalone' });
+    const roomUrl = 'https://workspace.example/webmeetAgent/roomLoader.html?roomId=room_123';
+    const frame = { contentWindow: { location: { href: roomUrl } } };
+    assert.equal(resolveExpandedPanelUrl({ ...options, frame }), roomUrl);
+});
+
+test('standalone startup resolves the permitted iframe descriptor without opening an Explorer modal', async t => {
+    const previous = globalThis.window;
+    t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+    const plugin = {
+        agent: 'webmeetAgent', id: 'webmeet', label: 'WebMeet',
+        toolbarModal: { mode: 'iframe', agentRef: 'webmeet/webmeetAgent', url: '/webmeetAgent/roomLoader.html' },
+    };
+    globalThis.window = { assistOS: { pluginSettings: {}, workspace: { appPlugins: { 'file-exp:toolbar': [plugin] } } } };
+    const launches = [];
+    const args = {
+        location: { href: 'https://workspace.example/explorer/?panel=webmeetAgent/webmeet&panelView=standalone&target=/untrusted' },
+        openModal: () => assert.fail('A standalone page must not open a modal'),
+        openStandalone: route => launches.push(route),
+    };
+    assert.equal(await openPluginPanelFromLocation(args), 'standalone');
+    assert.deepEqual(launches, [{
+        agentRef: 'webmeet/webmeetAgent', label: 'WebMeet', targetUrl: new URL('https://workspace.example/webmeetAgent/roomLoader.html'),
+    }]);
+    plugin.toolbarModal.url = '/otherAgent/index.html';
+    await assert.rejects(openPluginPanelFromLocation(args), /target is invalid/);
+    window.assistOS.pluginSettings['webmeetAgent/webmeet'] = { enabled: false };
+    await assert.rejects(openPluginPanelFromLocation(args), /unavailable, disabled, or not permitted/);
+    assert.equal(launches.length, 1);
 });
 
 test('boot opens only an active permitted plugin descriptor, never component names or generic URL props', async t => {

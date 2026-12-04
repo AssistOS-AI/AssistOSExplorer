@@ -151,7 +151,7 @@ test('optional plugin failures do not reject file explorer rendering', () => {
     const loadingClassesSource = functionSource(hostSource, 'getPluginLoadingClasses');
     const waitSource = functionSource(hostSource, 'waitForPluginPresenterRender');
 
-    assert.match(hostSource, /stageSlotMounts\(container, slot, plugins, \{ deferMount: Boolean\(onlyKey\) \}\)/);
+    assert.match(mountSlotSource, /stageSlotMounts\(container, slot, plugins, \{ deferMount: Boolean\(onlyKey\), shortcutToolbar \}\)/);
     assert.match(hostSource, /event\?\.detail\?\.phase === 'discovered'/);
     // Old pin `for (const plugin of plugins)`: plugin order is still walked, and the three mount steps are explicit.
     assert.match(stageSource, /for \(const plugin of plugins\)/);

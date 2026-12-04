@@ -63,7 +63,7 @@ function updateSpinnerStatus(root, { title, message }) {
     if (messageElement) messageElement.textContent = message;
 }
 
-async function waitForInitialAgentRuntime(route) {
+async function waitForInitialAgentRuntime(route, { startAgent = false } = {}) {
     const loader = document.querySelector('#before_webskel_loader');
     const spinner = loader?.querySelector?.('.spinner-orbit');
     const retryButton = loader?.querySelector?.('[data-role="runtime-retry"]');
@@ -76,10 +76,17 @@ async function waitForInitialAgentRuntime(route) {
             message: `Waiting for ${route.label} to become available. This page will open automatically.`
         });
         try {
+            let initialRuntime = null;
+            if (startAgent) {
+                const { ensureMarketplaceAgentRunning } = await import('./services/infrastructure/marketplaceAgentRuntime.js');
+                const runtime = await ensureMarketplaceAgentRunning(route.agentRef);
+                if (runtime?.running === true) initialRuntime = runtime;
+            }
             await waitForAgentRuntimeAvailability({
                 agentRef: route.agentRef,
                 label: route.label,
                 timeoutMs: Number.POSITIVE_INFINITY,
+                initialRuntime,
                 operation: async () => {
                     await probeAgentRuntimeRouteStability(route.agentRef);
                     await probeAgentRuntimeTargetAndMcp(
@@ -559,7 +566,12 @@ async function start() {
     if (hasPanelLink) {
         try {
             await waitForAgentRuntimeAvailability({ label: 'Explorer plugins', operation: loadRuntimeContext });
-            await openPluginPanelFromLocation({ location: window.location, openModal: openExpandedModal });
+            const opened = await openPluginPanelFromLocation({
+                location: window.location,
+                openModal: openExpandedModal,
+                openStandalone: route => waitForInitialAgentRuntime(route, { startAgent: true })
+            });
+            if (opened === 'standalone') return;
         } catch (error) {
             assistOS.showToast(error.message, 'error', 8000);
         }

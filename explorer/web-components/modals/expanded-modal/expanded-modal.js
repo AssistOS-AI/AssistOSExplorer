@@ -696,6 +696,7 @@ export class ExpandedModal {
                 presenter: this.componentPresenter(),
                 pluginKey: this.pluginKey || this.attr('plugin-key'),
                 navigation: this.panelNavigation,
+                agentRef: this.mode === 'iframe' ? this.attr('agent-ref') : '',
             });
             if (!url) throw new Error('This panel has no page to open in a new tab.');
             window.open(url, "_blank", "noopener,noreferrer");

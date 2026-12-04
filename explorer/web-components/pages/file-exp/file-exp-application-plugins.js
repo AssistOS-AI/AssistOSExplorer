@@ -60,16 +60,14 @@ export function getApplicationPluginsForSlot(slot, { contributionType = null } =
         : [];
 }
 
-// Keep the primary launchers visible; the remaining toolbar tools share the existing Tools menu.
+// Primary launchers are also listed in the Tools menu.
 const PRIMARY_TOOLBAR_PLUGIN_KEYS = new Set(['webmeetAgent/webmeet', 'explorer/help', 'bizanso/bizanso', 'scriptahubAgent/scriptahub', 'explorer/live-sessions']);
 
 export function getToolbarPluginLayout(toolbarPlugins, dropdownPlugins, mobile = isMobileToolbarLayout()) {
     const primaryPlugins = mobile ? [] : toolbarPlugins.filter(plugin => PRIMARY_TOOLBAR_PLUGIN_KEYS.has(getPluginKey(plugin)));
-    const primaryKeys = new Set(primaryPlugins.map(getPluginKey));
     return {
         visibleToolbarPlugins: primaryPlugins,
-        visibleToolbarDropdownPlugins: sortRuntimePluginEntries(mergeUniquePlugins(toolbarPlugins, dropdownPlugins)
-            .filter(plugin => !primaryKeys.has(getPluginKey(plugin)))),
+        visibleToolbarDropdownPlugins: sortRuntimePluginEntries(mergeUniquePlugins(toolbarPlugins, dropdownPlugins)),
     };
 }
 
@@ -235,17 +233,21 @@ export function getPluginToolbarModalDescriptor(plugin) {
     return { ...descriptor, pluginKey: getPluginKey(plugin) };
 }
 
-export function openPluginPanel(pluginKey, { props, panelNavigation } = {}, openModal = openExpandedModal) {
+export function resolvePluginPanelDescriptor(pluginKey) {
     const plugins = [APP_PLUGIN_SLOTS.toolbar, APP_PLUGIN_SLOTS.toolbarPluginsDropdown]
         .flatMap(slot => getApplicationPluginsForSlot(slot, { contributionType: MOUNT_CONTRIBUTION_TYPE }));
     const plugin = plugins.find(entry => getPluginKey(entry) === pluginKey && entry.toolbarModal);
     if (!plugin) throw new Error('This plugin panel is unavailable, disabled, or not permitted for your account.');
     const descriptor = getPluginToolbarModalDescriptor(plugin);
+    return { ...descriptor, title: descriptor.title || getPluginPresentation(plugin).label };
+}
+
+export function openPluginPanel(pluginKey, { props, panelNavigation } = {}, openModal = openExpandedModal) {
+    const descriptor = resolvePluginPanelDescriptor(pluginKey);
     const path = normalizePanelPath(panelNavigation?.path);
     const componentProps = { ...descriptor.props, ...props, ...(path ? { panelNavigation: { path } } : {}) };
     return openModal({
         ...descriptor,
-        title: descriptor.title || getPluginPresentation(plugin).label,
         ...(Object.keys(componentProps).length ? { props: componentProps } : {}),
         ...(path ? { panelNavigation: { path } } : {}),
     });
@@ -302,6 +304,28 @@ function createLazyPluginButton(plugin, key) {
     return button;
 }
 
+function stageToolbarShortcut(mount, plugin, toolbarMount) {
+    if (mount.querySelector('[data-app-plugin-toolbar-shortcut]')) return;
+    const button = createLazyPluginButton(plugin, getPluginKey(plugin));
+    button.removeAttribute('data-app-plugin-trigger');
+    button.setAttribute('data-app-plugin-toolbar-shortcut', '');
+    button.setAttribute('role', 'menuitem');
+    button.addEventListener('click', () => {
+        const target = toolbarMount.querySelector('[data-app-plugin-trigger]')
+            || toolbarMount.querySelector('button:not([disabled]):not([hidden]), [role="button"]:not([aria-disabled="true"]), [data-local-action]');
+        if (target) {
+            target.click();
+        } else if (plugin.toolbarModal) {
+            try {
+                openToolbarPluginWithFeedback(button, () => openPluginToolbarModal(plugin));
+            } catch (error) {
+                window.assistOS?.showToast?.(error.message, 'error');
+            }
+        }
+    });
+    mount.replaceChildren(button);
+}
+
 function getPluginLoadingClasses(container) {
     if (container?.classList?.contains('app-plugin-account-slot')) {
         return ['toolbar-dropdown-item', 'action-menu-item'];
@@ -343,16 +367,28 @@ export async function waitForPluginPresenterRender(pluginElement) {
 }
 
 export function syncPluginNewTabLink(mount, plugin, slot, location = window.location) {
-    if (slot !== APP_PLUGIN_SLOTS.toolbarPluginsDropdown || !plugin.toolbarModal) return;
-    const descriptor = getPluginToolbarModalDescriptor(plugin);
-    const href = resolveExpandedPanelUrl({
-        location,
-        mode: descriptor.mode || (descriptor.component ? 'component' : 'iframe'),
-        frameUrl: descriptor.url || descriptor.iframeUrl,
-        pluginKey: descriptor.pluginKey,
-    });
-    if (!href) return;
+    if (slot !== APP_PLUGIN_SLOTS.toolbarPluginsDropdown) return;
     let link = mount.querySelector('[data-plugin-new-tab]');
+    const descriptor = getPluginToolbarModalDescriptor(plugin);
+    const { label } = getPluginPresentation(plugin);
+    let href = '';
+    if (descriptor) {
+        try {
+            href = resolveExpandedPanelUrl({
+                location,
+                mode: descriptor.mode || (descriptor.component ? 'component' : 'iframe'),
+                frameUrl: descriptor.url || descriptor.iframeUrl,
+                pluginKey: descriptor.pluginKey,
+                agentRef: descriptor.agentRef,
+            });
+        } catch (error) {
+            console.warn(`[app-plugins] Invalid new-tab destination for ${descriptor.pluginKey}:`, error.message);
+        }
+    }
+    if (!href) {
+        link?.remove();
+        return;
+    }
     if (!link) {
         link = document.createElement('a');
         link.className = 'app-plugin-new-tab';
@@ -371,18 +407,19 @@ export function syncPluginNewTabLink(mount, plugin, slot, location = window.loca
         mount.appendChild(link);
     }
     link.setAttribute('href', href);
-    const label = `Open ${getPluginPresentation(plugin).label} in new tab`;
-    link.setAttribute('aria-label', label);
-    link.title = label;
+    const actionLabel = `Open ${label} in new tab`;
+    link.setAttribute('aria-label', actionLabel);
+    link.title = actionLabel;
 }
 
-function stageSlotMounts(container, slot, plugins, { deferMount = false } = {}) {
+function stageSlotMounts(container, slot, plugins, { deferMount = false, shortcutToolbar = null } = {}) {
     if (!container) return new Map();
 
     container.classList.toggle('is-empty', plugins.length === 0);
     const loadingClasses = getPluginLoadingClasses(container);
     const showLoadingPlaceholder = loadingClasses.length > 0;
     const existingMounts = collectExistingMounts(container);
+    const toolbarMounts = shortcutToolbar ? collectExistingMounts(shortcutToolbar) : new Map();
     const stagedMounts = new Map();
     const seen = new Set();
 
@@ -394,6 +431,14 @@ function stageSlotMounts(container, slot, plugins, { deferMount = false } = {}) 
         let mount = existingMounts.get(key);
         if (!mount && showLoadingPlaceholder) mount = createPluginMount(key, slot);
         if (!mount) continue;
+
+        const toolbarMount = toolbarMounts.get(key);
+        if (toolbarMount) {
+            stageToolbarShortcut(mount, plugin, toolbarMount);
+            syncPluginNewTabLink(mount, plugin, slot);
+            stagedMounts.set(key, mount);
+            continue;
+        }
 
         const expectedComponent = typeof plugin?.component === 'string' ? plugin.component.trim() : '';
         const mountedComponent = expectedComponent ? mount.querySelector(expectedComponent) : null;
@@ -443,12 +488,14 @@ function stageApplicationPluginPlaceholders(fileExp) {
         contributionType: MOUNT_CONTRIBUTION_TYPE
     });
     stageSlotMounts(toolbarContainer, APP_PLUGIN_SLOTS.toolbar, visibleToolbarPlugins, { deferMount: true });
-    stageSlotMounts(toolbarPluginsDropdownContainer, APP_PLUGIN_SLOTS.toolbarPluginsDropdown, visibleToolbarDropdownPlugins);
+    stageSlotMounts(toolbarPluginsDropdownContainer, APP_PLUGIN_SLOTS.toolbarPluginsDropdown, visibleToolbarDropdownPlugins, {
+        shortcutToolbar: toolbarContainer
+    });
     stageSlotMounts(rightBarContainer, APP_PLUGIN_SLOTS.rightBar, rightBarPlugins);
     stageSlotMounts(accountMenuContainer, APP_PLUGIN_SLOTS.accountMenu, accountMenuPlugins);
 }
 
-export async function mountSlot(container, slot, plugins, context, { onlyKey = '', componentsReady = false, cancelled = () => false, background = false } = {}) {
+export async function mountSlot(container, slot, plugins, context, { onlyKey = '', componentsReady = false, cancelled = () => false, background = false, shortcutToolbar = null } = {}) {
     if (!container) {
         return;
     }
@@ -459,7 +506,7 @@ export async function mountSlot(container, slot, plugins, context, { onlyKey = '
     };
     const loadingClasses = getPluginLoadingClasses(container);
     const showLoadingPlaceholder = loadingClasses.length > 0;
-    const stagedMounts = stageSlotMounts(container, slot, plugins, { deferMount: Boolean(onlyKey) });
+    const stagedMounts = stageSlotMounts(container, slot, plugins, { deferMount: Boolean(onlyKey), shortcutToolbar });
 
     const pendingPlugins = [];
     const queuedKeys = new Set();
@@ -468,7 +515,7 @@ export async function mountSlot(container, slot, plugins, context, { onlyKey = '
         if (onlyKey && key !== onlyKey) continue;
         const mount = key ? stagedMounts.get(key) : null;
         // A repeated key shares one mount; only its first entry creates the element.
-        if (!key || queuedKeys.has(key)) continue;
+        if (!key || queuedKeys.has(key) || mount?.querySelector('[data-app-plugin-toolbar-shortcut]')) continue;
 
         const pluginElement = mount?.querySelector?.(plugin.component) || null;
         if (pluginElement && !pluginElement.hasAttribute('data-app-plugin-loading')) {
@@ -747,7 +794,9 @@ async function performRenderApplicationPluginSlots(fileExp) {
     const mountOnStartToolbar = visibleToolbarPlugins.filter((entry) => entry?.mountOnStart === true);
     const slotResults = await Promise.allSettled([
         ...mountOnStartToolbar.map((entry) => mountToolbarPluginOnStart(toolbarContainer, visibleToolbarPlugins, entry, toolbarContext)),
-        mountSlot(toolbarPluginsDropdownContainer, APP_PLUGIN_SLOTS.toolbarPluginsDropdown, visibleToolbarDropdownPlugins, toolbarPluginsDropdownContext),
+        mountSlot(toolbarPluginsDropdownContainer, APP_PLUGIN_SLOTS.toolbarPluginsDropdown, visibleToolbarDropdownPlugins, toolbarPluginsDropdownContext, {
+            shortcutToolbar: toolbarContainer
+        }),
         mountSlot(rightBarContainer, APP_PLUGIN_SLOTS.rightBar, rightBarPlugins, rightBarContext),
         mountSlot(internalContainer, APP_PLUGIN_SLOTS.internal, internalPlugins, internalContext),
         mountSlot(globalContainer, APP_PLUGIN_SLOTS.global, globalPlugins, globalContext),

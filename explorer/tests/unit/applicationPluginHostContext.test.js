@@ -158,12 +158,18 @@ describe('toolbar plugin placement', () => {
     it('keeps WebMeet, Bizanso, ScriptaHub, Live Sessions and Help in the toolbar and sorts Tools without duplicates', () => {
         const layout = getToolbarPluginLayout([git, ...primary, extra], [extra, primary[0]], false);
         assert.deepEqual(layout.visibleToolbarPlugins, primary);
-        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra]);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
     });
 
     it('keeps Live Sessions in the toolbar even when also declared in Tools', () => {
         const layout = getToolbarPluginLayout([git, ...primary], [git, extra, primary[3]], false);
         assert.deepEqual(layout.visibleToolbarPlugins, primary);
-        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra]);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
+    });
+
+    it('keeps one menu entry per plugin on mobile', () => {
+        const layout = getToolbarPluginLayout([git, ...primary], [git, extra, primary[3]], true);
+        assert.deepEqual(layout.visibleToolbarPlugins, []);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
     });
 });

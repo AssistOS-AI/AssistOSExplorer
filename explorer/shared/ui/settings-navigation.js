@@ -8,6 +8,7 @@ export function buildSettingsUrl(location, tab) {
     const url = new URL(location.href);
     url.searchParams.delete('panel');
     url.searchParams.delete('panelPath');
+    url.searchParams.delete('panelView');
     url.searchParams.set('settings', normalizeSettingsTab(tab));
     if (!url.hash.startsWith('#file-exp')) url.hash = '#file-exp/';
     return url.href;
