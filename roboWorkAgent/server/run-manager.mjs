@@ -11,6 +11,7 @@ import { CODING_AGENT_NAMES, codingAgentEnvironment } from './coding-agents.mjs'
 import { MOUNT_REFUSED_EXIT } from './environment.mjs';
 import { alaWorkspaceOptions, isHiddenWorkspaceEntry } from './workspace-view.mjs';
 import { waitForPreparation, preparationCancelled } from './preparation.mjs';
+import { createCodingAgentFailureReader } from './coding-agent-failure.mjs';
 
 export const LOG_CAP = 64 * 1024 * 1024;
 const RETENTION = 7 * 24 * 60 * 60 * 1000;
@@ -242,6 +243,7 @@ export class RunManager {
             check();
             const child = this.spawnImpl(launch.command, launch.args, launch.options);
             run.child = child; run.containerName = launch.containerName; meta.containerName = launch.containerName;
+            run.failureReader = createCodingAgentFailureReader();
             child.stdout.on('data', chunk => this.append(run, 'stdout', chunk));
             child.stderr.on('data', chunk => this.append(run, 'stderr', chunk));
             child.once('error', () => { void this.finish(run, null, 'SPAWN_FAILED'); });
@@ -279,6 +281,7 @@ export class RunManager {
     }
 
     append(run, stream, chunk) {
+        if (stream === 'stderr') run.failureReader?.push(chunk);
         if (run.capped) return;
         for (let offset = 0; offset < chunk.length; offset += 32768) {
             const record = { seq: run.seq + 1, stream, data: chunk.subarray(offset, offset + 32768).toString('base64') };
@@ -301,6 +304,11 @@ export class RunManager {
         run.finishing = (async () => {
             clearTimeout(run.killTimer); await run.queue;
             const interrupted = run.interrupting || signal === 'SERVICE_RESTART';
+            const availabilityFailure = run.failureReader?.finish();
+            if (availabilityFailure && Number.isInteger(code) && code !== 0 && code !== 130
+                && !signal && !interrupted && !run.stopRequested && !run.capped && !run.meta.logError) {
+                run.meta.availabilityFailure = availabilityFailure;
+            }
             run.meta.state = interrupted ? 'interrupted' : 'exited';
             run.meta.exit = { code, signal: interrupted ? 'SERVICE_RESTART' : signal || null }; run.meta.endedAt = new Date(this.now()).toISOString();
             await this.persist(run); this.events.emit(run.meta.runId); await run.channels?.close();
@@ -328,7 +336,8 @@ export class RunManager {
             records.push(record); bytes += size;
         }
         return { records, next: records.at(-1)?.seq ?? after, state: run.meta.state,
-            ...(run.meta.exit ? { exit: run.meta.exit } : {}), callbacks: run.channels?.list() || [] };
+            ...(run.meta.exit ? { exit: run.meta.exit } : {}),
+            ...(run.meta.availabilityFailure ? { availabilityFailure: run.meta.availabilityFailure } : {}), callbacks: run.channels?.list() || [] };
     }
 
     async input({ runId: id, data, close, reply }) {
@@ -387,6 +396,7 @@ export class RunManager {
     async stop({ runId: id, signal = 'SIGTERM' }) {
         if (!['SIGINT', 'SIGTERM', 'SIGKILL'].includes(signal)) throw fail('INVALID_INPUT', 'Invalid stop signal');
         const run = this.get(id);
+        run.stopRequested = true;
         if (run.meta.state === 'starting') {
             run.stopSignal = signal; run.meta.state = 'stopping'; run.abort.abort();
             run.inputQueue = []; run.inputBytes = 0;

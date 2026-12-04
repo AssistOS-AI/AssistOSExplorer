@@ -668,6 +668,7 @@ export function createRoboTeamServer(options) {
                     return { ...view, codingAgent: status?.activeAgent || null, codingModel: status?.activeModel || null,
                         codingEffort: status?.activeEffort || null,
                         ...(listing.canAdmin ? { codingAgentLogins: status?.logins || {} } : {}),
+                        ...(viewer ? { executionHistory: robotStore.executionHistory?.summary(robot.id, listing.principal) || { total: 0, unseenCount: 0 } } : {}),
                         ...(credentials ? { gitCredentials: credentials } : {}) };
                 }));
                 return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin, robots: views });
@@ -712,6 +713,7 @@ export function createRoboTeamServer(options) {
             if (pathname === '/app.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'app.js');
             if (pathname === '/cron-jobs.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'cron-jobs.js');
             if (pathname === '/robot-import.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-import.js');
+            if (pathname === '/robot-execution-history.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-execution-history.js');
             if (pathname === '/robot-filters.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-filters.js');
             if (pathname === '/schedule-folder-picker.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'schedule-folder-picker.js');
             if (pathname === '/skills-dialog.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'skills-dialog.js');
@@ -789,6 +791,17 @@ export function createRoboTeamServer(options) {
                 if (!robot) return sendError(res, 404, 'robot not found');
                 const user = { id: normalizeUserId(access.principal), canAdmin: access.canAdmin === true };
                 return sendJson(res, 200, await gitCredentials.remove(user, robot));
+            }
+            const historyRobotId = matchRobotPath(pathname, '/execution-history');
+            const seenRobotId = matchRobotPath(pathname, '/execution-history/seen');
+            if ((historyRobotId && req.method === 'GET') || (seenRobotId && req.method === 'POST')) {
+                if (access.internal || !/^user:.+/.test(access.principal || '')) return sendError(res, 403, 'execution history requires a signed-in user');
+                const robotId = historyRobotId || seenRobotId;
+                if (!await robotStore.get(robotId)) return sendError(res, 404, 'robot not found');
+                const history = robotStore.executionHistory;
+                const result = historyRobotId ? history.list(robotId, access.principal, url.searchParams.get('cursor'), 10, url.searchParams.get('q') || '')
+                    : history.markSeen(robotId, access.principal, (await readJsonBody(req)).taskIds);
+                return sendJson(res, 200, { ok: true, ...result });
             }
             if (pathname === '/api/robots' && req.method === 'POST') {
                 if (!isAdminActor(actor)) return sendError(res, 403, 'administrator role is required');

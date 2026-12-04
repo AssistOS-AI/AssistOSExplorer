@@ -165,3 +165,40 @@ test('engine refuses a conversation whose saved folder is not the folder that ho
     }
     assert.deepEqual(calls, []);
 });
+
+
+test('only a failed native remote run carries account evidence through the engine error', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'robowork-failure-')));
+    const previous = process.env.PLOINKY_WORKSPACE_ROOT;
+    process.env.PLOINKY_WORKSPACE_ROOT = root;
+    t.after(async () => {
+        if (previous === undefined) delete process.env.PLOINKY_WORKSPACE_ROOT; else process.env.PLOINKY_WORKSPACE_ROOT = previous;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const failure = { source: 'ala', agent: 'codex', category: 'credits' };
+    for (const signal of [null, 'SIGTERM']) {
+        const sessionId = randomUUID(), session = { sessionId, cwd: root };
+        let reads = 0;
+        const sessionStore = {
+            loadSession: () => structuredClone(session),
+            beginTurn: async () => ({ userMessageId: randomUUID(), assistantMessageId: randomUUID() }),
+            bindEngine: async (_id, binding) => { session.engine = { ...binding, sessionId }; },
+            updateSession: async (_id, update) => { update(session); return session; },
+            completeTurn: async () => session,
+        };
+        const client = { call: async tool => {
+            if (tool === 'robot_config') return { homeTarget: '/home/robot-abc', codingAgent: 'codex', models: {}, efforts: {}, agents: [{ name: 'codex', available: true }] };
+            if (tool !== 'run_read') return {};
+            return { state: 'exited', exit: { code: 5, signal }, availabilityFailure: failure, callbacks: [],
+                records: reads++ ? [] : [{ seq: 1, stream: 'stderr', data: Buffer.from('ala: insufficient funds\n').toString('base64') }] };
+        } };
+        const engine = createAlaEngine({ workingDir: root, sessionStore, roboWork: client,
+            skillCatalog: { refresh: async () => ({ skills: [] }) }, execution: { robotId: 'robot-abc' } });
+        try {
+            await assert.rejects(engine.executeTurn({ sessionId, prompt: 'Work' }), error => {
+                assert.deepEqual(error.availabilityFailure, signal ? undefined : failure);
+                return true;
+            });
+        } finally { await engine.close(); }
+    }
+});

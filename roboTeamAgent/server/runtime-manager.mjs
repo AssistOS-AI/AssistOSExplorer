@@ -17,6 +17,9 @@ import { CODING_AGENT_NAMES, robotCodingAgents } from './coding-agents.mjs';
 import { RoboWorkClient } from './run-client.mjs';
 import { readRegularFile } from './skill-files.mjs';
 import { completionInstruction } from './roboflow/phase-completion.mjs';
+import { availabilityFailure } from './availability-failure.mjs';
+import { recordRobotAlaFailure } from './robot-ala-failures.mjs';
+import { retryUnavailableTask } from './task-failover.mjs';
 
 const GUI_MODES = new Set(['desktop', 'browser']);
 const ALA_FAILURE_DETAIL_LIMIT = 4096;
@@ -35,7 +38,7 @@ const REATTACHED_TASK_PROMPT = 'Reattached task';
 // and ownership need and only a short preview of the prompt. An attaching
 // wrapper never sends a prompt to the run.
 function runTaskTag(task, robot) {
-    const { task: prompt, systemPrompt: _systemPrompt, ...request } = task.request;
+    const { task: prompt, systemPrompt: _systemPrompt, failoverOriginalPrompt: _originalPrompt, ...request } = task.request;
     return { taskId: task.taskId, type: task.type, robotName: robot.name,
         request: { ...request, taskPreview: typeof prompt === 'string' ? prompt.slice(0, TASK_PREVIEW_LIMIT) : '' },
         ownerPrincipal: task.request.ownerPrincipal || null };
@@ -44,7 +47,7 @@ function runTaskTag(task, robot) {
 function reattachedTaskRequest(tag) {
     const { taskPreview, ...request } = tag.request;
     const task = [request.task, taskPreview].find(value => typeof value === 'string' && value.trim()) || REATTACHED_TASK_PROMPT;
-    return { ...request, task };
+    return { ...request, task, ...(!request.task ? { failoverPromptUnavailable: true } : {}) };
 }
 function appendTail(previous, chunk, limit) {
     const next = `${previous}${chunk}`;
@@ -553,6 +556,7 @@ export class RuntimeManager {
             const progressParser = createAlaProgressParser(appendProgress, (event) => {
                 if (event.type === 'run-started' && typeof event.runId === 'string') task.runId = event.runId;
                 if (event.type === 'task-failed' && typeof event.message === 'string') forcedFailure ||= new Error(event.message);
+                if (event.type === 'coding-agent-unavailable') task.availabilityFailure = availabilityFailure(event.failure);
                 if (event.type === 'coding-agent-selected' && typeof event.agent === 'string') {
                     const text = value => typeof value === 'string' && value ? value : null;
                     task.codingAgent = { agent: event.agent, model: text(event.model), effort: text(event.effort) };
@@ -600,6 +604,7 @@ export class RuntimeManager {
             }
         } finally {
             await producerClosed;
+            if (forcedFailure || task.cancelRequested || task.state !== 'failed') delete task.availabilityFailure;
             await humanInputChannel?.close().catch(() => {});
             task.child = null;
             task.controlReady = false;
@@ -610,11 +615,21 @@ export class RuntimeManager {
                 this.messageWaiters.delete(id);
             }
             await this._saveTask(task).catch(() => {});
+            if (task.availabilityFailure && !task.request.workflowRunId) {
+                const incident = { robotId: robot.id, taskId: task.taskId, failure: task.availabilityFailure,
+                    error: task.error, occurredAt: task.completedAt };
+                await recordRobotAlaFailure(this.robotStore, incident);
+                try { await retryUnavailableTask(this, robot, task); }
+                catch { /* Leave the original failed task available if replacement preparation fails. */ }
+                await recordRobotAlaFailure(this.robotStore, { ...incident, replacement: task.replacement, replacementStatus: 'none' });
+            }
             if (['completed', 'failed', 'paused'].includes(task.state)) {
                 this._emitTaskTerminal(task, {
                     state: task.state,
                     result: task.result, error: task.error || (task.resultOverflow ? 'Final response exceeds the 1 MiB limit' : null),
                     ...(forcedFailure ? { forcedFailure: true } : {}),
+                    ...(task.availabilityFailure ? { availabilityFailure: task.availabilityFailure } : {}),
+                    ...(task.replacement ? { replacement: task.replacement } : {}),
                 });
             }
             if (this.#taskExecutions.get(task.taskId) === execution) this.#taskExecutions.delete(task.taskId);
@@ -781,6 +796,7 @@ export class RuntimeManager {
         const resumed = this._enqueueTask(robot, internal.type, {
             ...inherited,
             alaSessionId: internal.alaSessionId, resumeSession: true,
+            failoverOriginalPrompt: `${internal.request.failoverOriginalPrompt || internal.request.task}\n\nContinuation request:\n${message}`,
             ...(owner ? { ownerPrincipal: owner } : {}),
             ...(runtimeTaskId ? { runtimeTaskId } : {}),
             ...(workflowInstanceId ? { workflowInstanceId } : {}),

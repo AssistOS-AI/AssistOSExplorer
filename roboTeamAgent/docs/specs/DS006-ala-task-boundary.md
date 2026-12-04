@@ -9,6 +9,18 @@ RoboTeam controls conversations and tasks through resident RoboWork runs. RoboWo
 
 ## Core Content
 
+### Replacement after native account failure
+
+A direct task whose native ALA execution fails because of authentication, depleted credits or rate limits must try another compatible robot, including after partial work. Eligibility comes only from RoboWork's typed `availabilityFailure` summary. The engine carries that summary through the task wrapper and terminal event. Robot-declared task failures, ordinary error text, cancellations and shutdown must never trigger replacement. Controller cleanup must finish before launching a replacement.
+
+The replacement must use the same admitted working folder, owner, Environment, execution type, system instructions and explicit model/backend constraints. Its enabled skills must resolve to the same identities, source paths and fingerprints through a copied service-owned live policy, preserving bindings and exclusions and respecting the target robot's disabled skills. A pinned private catalog is not transferable and must prevent automatic replacement. Robots under manual control or deleted robots are ineligible. A task recovered after controller restart with only a prompt preview cannot be automatically replayed on another robot; its native conversation remains available for explicit continuation.
+
+Every replacement must have fresh task, policy and native-session identifiers and use the target robot's own home and credentials. It must receive the original objective, subsequent explicit continuation instructions and a request to inspect completed work before continuing, without repeating completed external actions. It must not resume another robot's native session or copy that robot's private files. Replacement is a new execution, not a transactional rollback or a guarantee of exactly-once external actions.
+
+The original task remains failed and records `replacement` with the new task ID and robot. The new request records `replacesTaskId` and `availabilityAttemptedRobots`; every failed robot is excluded for the remainder of that automatic chain. With no compatible candidate, the task remains failed and no replacement starts. Workflow phases use DS007's matching and lifecycle rules instead of this direct-task path. Classification and the seven native formats are defined by RoboWork DS002.
+
+Native account failures from direct tasks must also enter the robot's [execution history](wiki.html#definition-execution-history), retaining the error and replacement link without requiring a workflow. DS007 owns history storage, read receipts and the dashboard contract.
+
 ### Resident run ownership and limits
 
 Before `run_start`, the engine saves run and turn IDs. Reattachment requires authoritative RoboWork inventory to match robot, session and turn; robot-writable project records are selectors only. RoboTeam restart detaches local observers while RoboWork keeps processes and GUI alive. Reattachment replays from sequence zero with replayed output marked; RoboFlow suppresses duplicate progress. RoboWork restart marks runs interrupted and Resume continues the native conversation. Owner authority comes from the service-owned run tag. The tag carries the identifiers, owner and request settings that reattachment needs, but never the task prompt or system instructions: a workflow prompt may reach 1 MiB, while RoboWork refuses tags over 64 KiB. It keeps a 1024-character prompt preview, and an attaching wrapper never resends a prompt.

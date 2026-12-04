@@ -95,3 +95,8 @@ Legacy OAuth access tokens carrying the GitHub OAuth prefix are classified as Gi
 ### Internal model discovery
 
 `robot_models_list` is tagged internal. Its control adapter requires an AgentServer-verified invocation whose subject equals the agent actor and that contains no delegated or forwarded user. Only then does it send the internal service token and agent listing-origin marker. The model GET route accepts that exact internal discovery context as well as a verified administrator; forwarded users and unsigned origin markers cannot claim the exception. Coding-agent settings routes retain their administrator requirement. RoboWork's controller-only caller check is unchanged. The discovery response contains model IDs, labels and supported efforts, or a structured login error, never credentials.
+
+
+### Execution history access
+
+Robot [execution history](wiki.html#definition-execution-history) and error receipts require a verified direct, non-guest user entitled to Explorer. The router-signed principal is the only receipt owner; internal tokens and client-declared principals do not qualify. Reads must not acknowledge errors. Receipt writes use the existing router mutation proof and exact signed body verification. History contains bounded diagnostics with credential values masked, not complete transcripts or arbitrary native metadata. Browser rendering uses text nodes and constructs workflow URLs from validated run IDs.

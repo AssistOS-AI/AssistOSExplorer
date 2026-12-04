@@ -75,3 +75,22 @@ test('a conversation record can only refer to its own policy, never to robot def
         assert.equal(catalog.scope, 'conversation');
     }
 });
+
+
+test('failover copies the exact live skill selection only to a robot with the same effective capabilities', async t => {
+    const f = await setup(t);
+    const originalId = crypto.randomUUID();
+    const policy = await f.skillsets.policies.ensure(f.robot, originalId, { input: { skillSets: ['probe'], skills: [] }, useDefaults: false });
+    const other = await f.robotStore.get(OTHER_ROBOT_ID);
+    await assert.rejects(f.skillsets.policies.copyForFailover(f.robot, other, originalId, crypto.randomUUID(), f.project));
+    await f.skillsets.add(OTHER_ROBOT_ID, { source: 'probe' });
+    const target = await f.robotStore.get(OTHER_ROBOT_ID);
+    const nextId = crypto.randomUUID();
+    assert.equal(await f.skillsets.policies.copyForFailover(f.robot, target, originalId, nextId, f.project), true);
+    const copied = await f.skillsets.policies.read(OTHER_ROBOT_ID, nextId);
+    assert.deepEqual(copied.selectors, policy.selectors);
+    assert.deepEqual(copied.bindings, policy.bindings);
+    assert.equal(copied.scopeRoot, policy.scopeRoot);
+    await f.skillsets.policies.update(f.robot.id, originalId, policy.policyVersion, value => ({ ...value, mode: 'pinned' }));
+    assert.equal(await f.skillsets.policies.copyForFailover(f.robot, target, originalId, crypto.randomUUID(), f.project), false);
+});

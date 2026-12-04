@@ -1,3 +1,4 @@
+import { RobotExecutionHistory } from './robot-execution-history.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -136,6 +137,7 @@ export class RobotStore {
     constructor(options = {}) {
         this.dataDir = path.resolve(options.dataDir || DATA_DIR);
         this.robotsDir = path.join(this.dataDir, 'robots');
+        this.executionHistory = new RobotExecutionHistory(path.join(this.dataDir, 'robot-executions.sqlite'));
         this.roboWork = options.roboWork || new RoboWorkClient();
     }
 
@@ -327,6 +329,7 @@ export class RobotStore {
             const robot = await this.get(robotId);
             if (!robot) return false;
             await this.assertDeletable(robotId);
+            this.executionHistory.deleteRobot(robotId);
             await fs.rm(this.robotPath(robotId), { recursive: true, force: true });
             return true;
         });

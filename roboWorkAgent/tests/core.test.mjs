@@ -848,3 +848,30 @@ test('resident HTTP service refuses missing token and returns stable operation e
     const unknown = await fetch(url, { method: 'POST', headers: { 'x-robowork-internal-token': 'private' }, body: JSON.stringify({ runId: 'unknown' }) });
     assert.equal(unknown.status, 404); assert.equal((await unknown.json()).code, 'UNKNOWN_RUN');
 });
+
+
+test('native availability evidence survives terminal reads and restart, including failures after progress', async t => {
+    const event = { type: 'coding-agent-failed', agent: 'codex', message: 'Expired credential', failure: { httpStatus: 401 } };
+    const program = `process.stdout.write('work already started'); setTimeout(() => { process.stderr.write(${JSON.stringify('@@ALA_EVENT@@' + JSON.stringify(event) + '\n')}); process.exitCode = 5; }, 10);`;
+    const f = await fixture(t, { program });
+    await startReady(f.manager, f.input);
+    for (let n = 0; n < 100 && f.manager.get(f.input.runId).meta.state !== 'exited'; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    const result = await f.manager.read({ runId: f.input.runId });
+    assert.deepEqual(result.availabilityFailure, { source: 'ala', agent: 'codex', category: 'authentication' });
+    assert.equal(result.exit.code, 5);
+    assert.ok(result.records.some(record => Buffer.from(record.data, 'base64').toString().includes('work already started')));
+    const reopened = new RunManager({ paths: f.paths });
+    await reopened.initialize();
+    assert.deepEqual((await reopened.read({ runId: f.input.runId })).availabilityFailure, result.availabilityFailure);
+    await reopened.close();
+});
+
+test('success, ordinary diagnostics and assistant text never carry account failover evidence', async t => {
+    for (const [type, code] of [['coding-agent-failed', 0], ['coding-agent-message', 5], ['task-failed', 5], ['diagnostic', 5]]) {
+        const event = { type, agent: 'codex', message: 'HTTP 429 insufficient funds', failure: { httpStatus: 429 } };
+        const f = await fixture(t, { program: `process.stderr.write(${JSON.stringify('ala: HTTP 429\n@@ALA_EVENT@@' + JSON.stringify(event) + '\n')}); process.exitCode = ${code};` });
+        await startReady(f.manager, f.input);
+        for (let n = 0; n < 100 && f.manager.get(f.input.runId).meta.state !== 'exited'; n++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal((await f.manager.read({ runId: f.input.runId })).availabilityFailure, undefined);
+    }
+});

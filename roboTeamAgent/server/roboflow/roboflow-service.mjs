@@ -19,6 +19,8 @@ import { presetGraph, readPresets } from './workflow-presets.mjs';
 import { requiredDocumentationRepository } from '../required-skills.mjs';
 import { EXECUTION_TASK_TYPES, EXECUTION_TYPES } from './constants.mjs';
 import { robotCodingAgents, GUI_CODING_AGENTS } from '../coding-agents.mjs';
+import { recordWorkflowAlaFailure } from '../robot-ala-failures.mjs';
+import { phaseRobots, retryUnavailablePhase } from './workflow-failover.mjs';
 
 const terminal = state => ['completed', 'failed', 'paused', 'terminated'].includes(state);
 // Live Sessions owner: the signed principal (user:<id>) of the user who started
@@ -129,6 +131,14 @@ export class RoboFlowService {
             void this._serialize(flow.parentFlowId, () => this.subflows.reconcile(flow.parentFlowId))
                 .catch(error => this._serialize(flow.parentFlowId, () => this._fail(flow.parentFlowId, error.message)).catch(() => {}));
         };
+        // Saved run snapshots recover older executions; reads never mark an error as seen.
+        for (const flow of (await this.store.list()).reverse()) this.robotStore.executionHistory?.syncFlow(flow, { recover: true });
+        this.store.subscribe(event => {
+            if (event.kind === 'flow') {
+                const flow = this.store.getSync(event.flowId);
+                if (flow) this.robotStore.executionHistory?.syncFlow(flow);
+            }
+        });
         this.scheduler.initialize();
     }
     async _repositoryRoots(preset) {
@@ -277,8 +287,7 @@ export class RoboFlowService {
             if (flow.instances.length > this.maxVisits) throw new Error('maximum task visits reached');
             if (isCoordinator(node)) return await this.subflows.dispatch(flow, instance);
             const mode = flow.graph.kind === 'default' ? flow.executionType : node.executionType;
-            const robots = (await this.robotStore.list()).filter(robot => (!flow.restrictToRobot || robot.id === flow.restrictToRobot)
-                && (flow.graph.kind !== 'default' || robot.name === 'default') && matchRobot(robot, node));
+            const robots = phaseRobots(await this.robotStore.list(), flow, node, instance);
             if (!robots.length) throw new Error(`No robot has matching skillsets for task ${node.id}`);
             const eligible = robots.filter(robot => mode === 'terminal' || GUI_CODING_AGENTS.some(agent => robotCodingAgents(robot).includes(agent)));
             if (!eligible.length) throw new Error(`No matching robot supports ${mode} for task ${node.id}`);
@@ -330,6 +339,7 @@ export class RoboFlowService {
                 const visit = current.instances.find(item => item.id === instance.id);
                 if (visit) visit.sessionUrl = started.sessionUrl;
             });
+            return { ...started, robotId: robot.id, robotName: robot.name };
         } catch (error) { await this._fail(id, error.message); }
     }
     async _startTask(robot, { skillSets = [], skills = [], taskType = 'simple', workflowCreator = false, allowsHumanInput = false, ...request }) {
@@ -504,12 +514,6 @@ export class RoboFlowService {
         if (!flow || flow.status === 'terminated') return;
         const instance = flow.instances.find(item => item.id === binding.instanceId);
         if (!instance || (terminal(instance.state) && !(event.forcedFailure && instance.state === 'paused'))) return;
-        const usageLimit = event.state === 'failed' && typeof event.error === 'string'
-            && /^ALA exited with \d+:/.test(event.error)
-            && /(?:^ALA exited with \d+: |^|\n)ALA execution failed \(\d+\): [^\r\n]*?(?:you[’']ve hit your usage limit|usage limit reached)\b/i.test(event.error);
-        if (usageLimit && flow.humanInput?.status !== 'pending' && !terminal(instance.state)) {
-            return this._fail(flow.id, event.error, 'paused');
-        }
         if (event.forcedFailure && event.state === 'failed') {
             await this.store.update(flow.id, current => {
                 const visit = current.instances.find(item => item.id === instance.id);
@@ -520,7 +524,9 @@ export class RoboFlowService {
             });
             return;
         }
+        if (event.state === 'failed') await recordWorkflowAlaFailure(this, flow, instance, event, { replacementStatus: 'none' });
         if (flow.humanInput?.status === 'pending' || (terminal(flow.status) && !binding.manual)) return;
+        if (await retryUnavailablePhase(this, flow, instance, event)) return;
         if (event.state === 'paused') return this._fail(flow.id, event.error || `Task ${instance.taskId} paused`, 'paused');
         if (event.state !== 'completed' || event.error) return this._fail(flow.id, event.error || `Task ${instance.taskId} ${event.state}`, 'failed');
         const node = flow.graph.tasks.find(task => task.id === instance.taskId);
@@ -594,6 +600,14 @@ export class RoboFlowService {
             if (!flow || flow.status === 'terminated') return;
             const visit = flow.instances.find(item => item.id === binding.instanceId);
             if (!visit || visit.runtimeTaskId !== event.taskId) return;
+            if (event.kind === 'terminal') this.robotStore.executionHistory?.record({
+                robotId: visit.robotId, taskId: event.taskId,
+                state: flow.humanInput?.status === 'pending' && !event.forcedFailure ? 'paused' : event.state,
+                endedAt: new Date().toISOString(), error: event.error,
+                failure: event.state === 'failed' && !event.forcedFailure ? event.availabilityFailure : null,
+                workflow: { id: flow.id, name: flow.workflowName, instanceId: visit.id,
+                    phaseName: flow.graph.tasks.find(node => node.id === visit.taskId)?.name || visit.taskId },
+            });
             if (event.kind === 'agent') return this.store.update(flow.id, current => {
                 const phase = current.instances.find(item => item.id === binding.instanceId);
                 if (phase) Object.assign(phase, { codingAgent: event.agent, model: event.model || null, effort: event.effort || null });

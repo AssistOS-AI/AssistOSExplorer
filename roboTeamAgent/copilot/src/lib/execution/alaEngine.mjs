@@ -386,6 +386,7 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             const cancelled = !forcedFailure && (controller.signal.aborted || cause?.exitCode === 130);
             const error = forcedFailure || (cancelled ? interrupted() : new Error(sanitize(cause?.message || String(cause)), { cause }));
             if (!cancelled && !forcedFailure && cause?.exitCode !== undefined) error.exitCode = cause.exitCode;
+            if (!cancelled && !forcedFailure && cause?.availabilityFailure) error.availabilityFailure = cause.availabilityFailure;
             liveResult = cancelled ? { status: 'stopped', reason: 'stopped' }
                 : { status: 'failed', reason: error.message, ...(Number.isSafeInteger(error.exitCode) ? { code: error.exitCode } : {}) };
             if (turn) {
@@ -545,7 +546,9 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
         if (protocolError) throw protocolError;
         if (outcome.code === 130) throw interrupted();
         if (outcome.signal === 'SERVICE_RESTART') throw interrupted();
-        if (outcome.code !== 0) throw Object.assign(new Error(alaFailureText(outcome.code ?? outcome.signal, diagnostics)), { exitCode: outcome.code });
+        if (outcome.code !== 0) throw Object.assign(new Error(alaFailureText(outcome.code ?? outcome.signal, diagnostics)), {
+            exitCode: outcome.code, ...(!outcome.signal && child.remote?.availabilityFailure ? { availabilityFailure: child.remote.availabilityFailure } : {}),
+        });
         if (!selected || finalText === null || !stdout.trim() || stdout.trimEnd() !== finalText.trimEnd()) {
             throw new Error('ALA completed without a valid matching native final result.');
         }

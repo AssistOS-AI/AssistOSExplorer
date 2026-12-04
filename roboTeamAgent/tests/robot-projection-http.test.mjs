@@ -70,6 +70,7 @@ async function startFixture() {
     const activeCwd = path.join(workspaceRoot, 'project', 'sub');
     const runtimeManager = {
         workspaceRoot,
+        roboWork: { call: async () => ({ robots: [...robots.values()].map(robot => ({ id: robot.id })) }) },
         status: () => ({ state: 'stopped', task: { taskId: 'task-1', state: 'completed', cwd: activeCwd, logTail: '' }, queueDepth: 0 }),
         start: async () => ({ state: 'running', mode: 'browser', task: { taskId: 'task-2', state: 'running', cwd: workspaceRoot } }),
         stop: async () => ({ state: 'stopped', task: { taskId: 'task-3', state: 'stopped', cwd: '/sentinel-host/outside' } }),

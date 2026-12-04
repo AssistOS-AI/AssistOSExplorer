@@ -207,6 +207,9 @@ export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, a
                 // A capped read can end before the final output; drain before close.
                 if (TERMINAL.has(result.state) && !records.length) {
                     const exit = result.exit || {};
+                    if (result.state === 'exited' && exit.code && exit.code !== 130 && !exit.signal) {
+                        child.remote.availabilityFailure = result.availabilityFailure;
+                    }
                     finish(exit.code ?? (result.state === 'completed' ? 0 : 1), exit.signal ?? null,
                         exit.error ? new Error(exit.error) : null);
                     return;

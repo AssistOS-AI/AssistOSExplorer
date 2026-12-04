@@ -1,3 +1,4 @@
+import { initRobotExecutionHistory } from './robot-execution-history.js';
 import { api, endpoint, routeKey } from './roboflow-api.js';
 import { openSkillsDialog, codingAgentLabel, openCodingAgentsDialog } from './skills-dialog.js';
 import { openRobotTerminal } from './terminal.js';
@@ -7,6 +8,18 @@ import { initPageNavigation, restoreNavigationFocus } from './page-navigation.js
 import { initCronJobs } from './cron-jobs.js';
 import { initRobotImport } from './robot-import.js';
 import { filterRobots, filtersActive, loginSummary, readRobotFilters, writeRobotFilters } from './robot-filters.js';
+
+const openRobotExecutionHistory = initRobotExecutionHistory({ api, endpoint, codingAgentLabel: agent => agent ? codingAgentLabel([agent]) : '', onSummary(robotId, summary) {
+    const robot = allRobots.find(item => item.id === robotId);
+    if (robot) robot.executionHistory = { total: summary.total, unseenCount: summary.unseenCount };
+    const button = document.getElementById(`ala-failures-${robotId}`);
+    if (button) updateHistoryWarning(button, robot || { name: robotId }, summary.unseenCount);
+} });
+function updateHistoryWarning(button, robot, count = 0) {
+    button.hidden = !count;
+    button.title = `View ${count} unseen ALA ${count === 1 ? 'error' : 'errors'} for ${robot.name}`;
+    button.setAttribute('aria-label', button.title);
+}
 
 const robotsList = document.querySelector('#robotsList');
 const robotTemplate = document.querySelector('#robotTemplate');
@@ -337,6 +350,13 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
     }
     for (const robot of robots) {
         const card = robotTemplate.content.firstElementChild.cloneNode(true);
+        const failureButton = card.querySelector('.robot-ala-failures');
+        failureButton.id = `ala-failures-${robot.id}`;
+        updateHistoryWarning(failureButton, robot, robot.executionHistory?.unseenCount);
+        const openHistory = () => { closeOpenMenus(); void openRobotExecutionHistory(robot); };
+        failureButton.addEventListener('click', openHistory);
+        card.querySelector('.robot-execution-history').addEventListener('click', openHistory);
+        card.querySelector('.manage-toggle').id = `history-toggle-${robot.id}`;
         prepareOpenMenu(card, robot);
         const terminalButton = card.querySelector('.open-terminal');
         terminalButton.hidden = !canAdmin;
@@ -405,10 +425,6 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
         const codingButton = card.querySelector('.configure-coding-agent');
         codingButton.hidden = !canAdmin;
         codingButton.addEventListener('click', () => openCodingAgentsDialog(robot, { api, onChanged: loadRobots }));
-        const state = card.querySelector('.run-state');
-        state.textContent = robot.run.state;
-        state.title = robot.run.mode ? `${robot.run.state} · ${robot.run.mode}` : robot.run.state;
-        state.classList.add(`state-${robot.run.state}`);
         const mode = card.querySelector('.robot-mode');
         mode.textContent = robot.run.mode || '';
         mode.hidden = !robot.run.mode;
@@ -428,7 +444,7 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
         const session = card.querySelector('.robot-session');
         if (ready) {
             const url = sessionUrl(robot.run);
-            session.querySelector('span').textContent = `${robot.run.mode === 'desktop' ? 'Desktop' : 'Browser'} session:`;
+            session.querySelector('span').textContent = 'Container running:';
             const link = session.querySelector('.session-url');
             link.href = url;
             link.textContent = url;

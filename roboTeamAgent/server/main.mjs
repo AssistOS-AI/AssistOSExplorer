@@ -114,6 +114,7 @@ async function shutdown() {
     await runtimeManager.stopAll();
     await liveSessionsIpc?.close().catch((error) => console.error(`[live-sessions] ${error.message}`));
     liveSessions.close();
+    robotStore.executionHistory.close();
     process.exit(0);
 }
 

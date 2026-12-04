@@ -65,6 +65,9 @@ export async function runRobotTask(argv = process.argv.slice(2), contextOptions 
             onEvent: (event) => { process.stderr.write('@@ALA_EVENT@@' + JSON.stringify(event) + '\n'); } });
         process.stdout.write(result.outputText);
     } catch (error) {
+        if (!controller.signal.aborted && error.availabilityFailure) {
+            process.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'coding-agent-unavailable', failure: error.availabilityFailure }) + '\n');
+        }
         console.error(error.message);
         process.exitCode = controller.signal.aborted || error.exitCode === 130 ? 130 : 1;
     } finally {

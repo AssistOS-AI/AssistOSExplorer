@@ -78,6 +78,8 @@ export function saveTaskExecution(options, task) {
         state: task.state, createdAt: task.createdAt, startedAt: task.startedAt, completedAt: task.completedAt,
         logTail: task.logTail, result: task.result, error: task.error, request: task.request,
         alaSessionId: task.alaSessionId, skillExecution: task.skillExecution, legacySkillSelection: task.legacySkillSelection,
+        ...(task.availabilityFailure ? { availabilityFailure: task.availabilityFailure } : {}),
+        ...(task.replacement ? { replacement: task.replacement } : {}),
         ...(task.ownerBinding ? { ownerBinding: task.ownerBinding } : {}) };
     const metadata = assertSafeAchillesPrivatePath(cwd, `tasks/${id}/task.json`, { ...projectOptions(options), type: 'file' });
     if (!fs.existsSync(metadata)) {

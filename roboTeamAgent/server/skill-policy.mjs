@@ -126,4 +126,24 @@ export class SkillPolicies {
             return updated;
         });
     }
+
+    async copyForFailover(sourceRobot, targetRobot, sourceId, targetId, cwd) {
+        const source = await this.read(sourceRobot.id, sourceId);
+        // Pinned catalogs belong to the original robot; never reuse that robot's private catalog path.
+        if (!source || source.mode !== 'live') return false;
+        const target = await this.make(targetRobot, source.selectors);
+        const copied = { ...structuredClone(source), policyVersion: 1,
+            excludedNames: [...new Set([...source.excludedNames, ...target.excludedNames])] };
+        const original = await this.service.live.resolve(sourceRobot, source, cwd);
+        const replacement = await this.service.live.resolve(targetRobot, copied, cwd);
+        const capabilities = inventory => JSON.stringify(inventory.entries.filter(entry => entry.enabled)
+            .map(entry => [entry.identity, entry.sourcePath, entry.fingerprint]).sort((a, b) => a[0].localeCompare(b[0])));
+        if (capabilities(original) !== capabilities(replacement)) return false;
+        await this.service.robotStore.withRobot(targetRobot.id, async () => {
+            await fs.mkdir(this.directory(targetRobot.id), { recursive: true, mode: 0o700 });
+            if (await this.read(targetRobot.id, targetId)) throw skillError('replacement policy already exists');
+            await atomicJson(this.file(targetRobot.id, targetId), copied);
+        });
+        return true;
+    }
 }

@@ -1,3 +1,4 @@
+import { RobotExecutionHistory } from '../server/robot-execution-history.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -456,6 +457,7 @@ test('reported task failure never publishes completed even when the wrapper exit
             const child = new EventEmitter();
             child.stdout = new PassThrough(); child.stderr = new PassThrough();
             setImmediate(() => {
+                child.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'coding-agent-unavailable', failure: { source: 'ala', agent: 'codex', category: 'credits' } }) + '\n');
                 child.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'task-failed', message: 'Missing deployment access.' }) + '\n');
                 child.emit('close', 0, null);
             });
@@ -469,6 +471,7 @@ test('reported task failure never publishes completed even when the wrapper exit
     assert.equal(terminal.length, 1);
     assert.equal(terminal[0].state, 'failed');
     assert.equal(terminal[0].forcedFailure, true);
+    assert.equal(terminal[0].availabilityFailure, undefined);
     assert.equal(terminal[0].error, 'Missing deployment access.');
     assert.equal(manager.taskStatus(robot.id, started.taskId).state, 'failed');
     assert.equal(events.some(event => event.state === 'completed' || event.state === 'paused'), false);
@@ -884,6 +887,7 @@ test('a run tag without the prompt reattaches with its preview, and an empty pre
     assert.equal(one.workflowRunId, 'add-book');
     assert.equal(one.ownerPrincipal, 'user:alice');
     assert.equal(two.task, 'Reattached task');
+    assert.equal(two.failoverPromptUnavailable, true);
 });
 
 test('a refused robot delete destroys nothing, and a repeat delete succeeds when RoboWork no longer has the robot', async t => {
@@ -929,4 +933,44 @@ test('GUI preparation waits by polling status and surfaces a failed preparation'
     reason = { code: 'CWD_REFUSED', message: 'The working folder changed before the session started', statusCode: 400 };
     await assert.rejects(manager.openDesktop(robot), { ...reason });
     await assert.rejects(manager.resolveCwd(path.join(root, 'missing')), { message: 'cwd is unavailable' });
+});
+
+
+test('native unavailability passes through runtime task storage and its terminal event', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-native-failure-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const failure = { source: 'ala', agent: 'pi', category: 'authentication' };
+    const events = [];
+    const robotStore = { executionHistory: new RobotExecutionHistory(path.join(root, 'history.sqlite')) };
+    t.after(() => robotStore.executionHistory.close());
+    let runTag;
+    const manager = new RuntimeManager({ dataDir: path.join(root, 'data'), workspaceRoot: root, robotStore,
+        spawnImpl: (_command, _args, options) => {
+            runTag = JSON.parse(options.env.ROBOTEAM_TASK_TAG);
+            const child = new EventEmitter();
+            child.stdout = new PassThrough(); child.stderr = new PassThrough();
+            setImmediate(() => {
+                child.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'coding-agent-message', message: 'Partial work finished' }) + '\n');
+                child.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'coding-agent-unavailable', failure }) + '\n');
+                child.stderr.write('ALA execution failed: No API key found');
+                child.emit('close', 1, null);
+            });
+            return child;
+        } });
+    manager.setTaskObserver(event => events.push(event));
+    const started = manager.startTask({ id: 'robot-one', name: 'One' }, 'simple', { cwd: root, task: 'Work', failoverOriginalPrompt: 'Long objective'.repeat(10000) });
+    for (let n = 0; n < 200 && !events.some(event => event.kind === 'terminal'); n++) await new Promise(resolve => setTimeout(resolve, 5));
+    const terminal = events.find(event => event.kind === 'terminal');
+    assert.equal(terminal.state, 'failed');
+    assert.equal(runTag.request.failoverOriginalPrompt, undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(runTag)) < 64 * 1024);
+    assert.deepEqual(terminal.availabilityFailure, failure);
+    assert.deepEqual(manager.taskStatus('robot-one', started.taskId).availabilityFailure, failure);
+    const stored = JSON.parse(await fs.readFile(path.join(root, '.roboteam/tasks', started.taskId, 'executions', started.taskId + '.json'), 'utf8'));
+    assert.deepEqual(stored.availabilityFailure, failure);
+    const history = robotStore.executionHistory.list('robot-one', 'user:alice');
+    assert.equal(history.unseenCount, 1);
+    assert.equal(history.entries[0].workflow, null);
+    assert.equal(history.entries[0].replacementStatus, 'none');
+    assert.equal(history.entries[0].message, 'ALA execution failed: No API key found');
 });

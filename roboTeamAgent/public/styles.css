@@ -379,6 +379,7 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .cron-card .robot-meta { margin-top: 4px; }
 .robot-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px 16px; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .robot-main { display: flex; align-items: start; gap: 12px; min-width: 0; }
+#robotsList .robot-main { align-items: center; }
 .robot-identity { display: flex; flex: 0 0 64px; flex-direction: column; align-items: center; gap: 5px; }
 .robot-info { min-width: 0; }
 .avatar { display: grid; flex: 0 0 40px; width: 40px; height: 40px; place-items: center; color: var(--accent); background: var(--bg-active); border: 1px solid rgba(var(--accent-rgb), .18); border-radius: var(--radius-md); font-size: 1rem; font-weight: 600; }
@@ -664,3 +665,30 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .workflow-file-errors { margin-top: 18px; padding: 12px 16px; border: 1px solid var(--warning); border-radius: 8px; }
 .workflow-file-errors h3 { margin: 0 0 8px; font-size: 14px; }
 .workflow-file-errors ul { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+
+.robot-ala-failures { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 32px; height: 32px; padding: 3px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--danger); cursor: pointer; }
+.robot-ala-failures[hidden] { display: none; }
+.robot-ala-failures:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.robot-ala-failures:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
+html:has(#robotExecutionHistoryDialog[open]), body:has(#robotExecutionHistoryDialog[open]) { overflow: hidden; overscroll-behavior: none; }
+.robot-execution-history-dialog { width: min(800px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); overflow: hidden; overscroll-behavior: contain; }
+.robot-execution-history-dialog[open] { display: flex; flex-direction: column; }
+.robot-execution-history-dialog > :not(.robot-history-scroll) { flex-shrink: 0; }
+.robot-history-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.robot-execution-history-dialog .create-robot-heading h2 { overflow-wrap: anywhere; }
+.robot-history-list { list-style: none; padding: 0; margin: 16px 0 0; }
+.robot-history-entry { padding: 16px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.robot-history-entry p { margin: 0 0 8px; }
+.robot-history-entry a { color: var(--accent); text-decoration: underline; }
+.robot-history-meta { color: var(--text-soft); font-size: 13px; }
+.robot-history-message { margin: 12px 0; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.robot-history-outcome { font-weight: 500; }
+
+.robot-history-entry-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.robot-history-entry-heading p { margin: 0; }
+.robot-history-state { font-size: 12px; text-transform: capitalize; color: var(--text-soft); }
+.robot-history-state[data-state="failed"], .history-unseen { color: var(--danger); }
+.robot-history-state[data-state="completed"] { color: var(--success); }
+.history-unseen { font-size: 12px; font-weight: 600; }
+.robot-history-entry.unseen { border-left: 3px solid var(--danger); padding-left: 12px; }
+.robot-history-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

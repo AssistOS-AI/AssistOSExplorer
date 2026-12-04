@@ -1,3 +1,4 @@
+import { RobotExecutionHistory } from '../server/robot-execution-history.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -18,6 +19,8 @@ async function fixture(t, options = {}) {
     const robots = [{ id: 'default-id', name: 'default', codingAgents: ['codex'] }, { id: 'worker-id', name: 'worker', codingAgents: ['codex'] }];
     const started = [], stopped = [], messages = [], resumed = [];
     const robotStore = { list: async () => robots, getDefault: async () => robots.find(robot => robot.name === 'default'), get: async id => robots.find(robot => robot.id === id) };
+    robotStore.executionHistory = new RobotExecutionHistory(path.join(root, 'history.sqlite'));
+    t.after(() => robotStore.executionHistory.close());
     const runtimeManager = { resolveCwd: async value => value || root,
         startTask(robot, type, request) { started.push({ robot, type, request, taskId: request.runtimeTaskId }); return { taskId: request.runtimeTaskId, state: 'queued',
             ...(['browser', 'desktop'].includes(type) ? { sessionUrl: `/api/robots/${robot.id}/session/` } : {}) }; },
@@ -133,6 +136,7 @@ test('flow observers see committed phase changes even when overall status is unc
     await f.service.createWorkflow(graph());
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
     const events = [];
+    const initialSubscribers = f.service.store.subscribers.size;
     const unsubscribe = f.service.subscribeFlow(flow.id, event => {
         if (event.kind === 'flow') events.push(f.service.store.getSync(flow.id));
     });
@@ -141,7 +145,7 @@ test('flow observers see committed phase changes even when overall status is unc
     await f.service.store.update(flow.id, record => { record.instances[0].state = 'running'; });
     assert.equal(events.length, 1); assert.equal(events[0].status, 'running');
     assert.equal(events[0].instances[0].state, 'running'); assert.equal(events[0].revision, flow.revision + 1);
-    unsubscribe(); assert.equal(f.service.store.subscribers.size, 0);
+    unsubscribe(); assert.equal(f.service.store.subscribers.size, initialSubscribers);
 });
 
 test('graph validation accepts cycles and rejects broken identity or legacy robot assignments', () => {
@@ -1159,8 +1163,7 @@ test('an opted-in batch continues after a failed child without reporting that ch
     assert.equal(f.started.length,3,'the second child must run despite the failed predecessor');
     await f.service.store.update(two, flow => { flow.instances[0].startedAt = new Date().toISOString(); });
     const secondTask = f.started[2].taskId;
-    f.service.onRuntimeTaskEvent({kind:'terminal', taskId:secondTask, state:'failed',
-        error:'ALA exited with 1: ALA execution failed (5): You’ve hit your usage limit.'});
+    f.service.onRuntimeTaskEvent({kind:'terminal', taskId:secondTask, state:'paused', error:'Task paused by user'});
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     assert.equal((await f.service.getFlow(two)).status,'paused');
     assert.equal((await f.service.getFlow(parent.id)).status,'paused');
@@ -1208,4 +1211,93 @@ test('terminating an independent batch still stops its children and never advanc
     await f.service.terminateFlow(parent.id);await f.finish(1,'Late failure','failed');
     assert.equal((await f.service.getFlow(parent.id)).status,'terminated');
     assert.equal(f.started.length,2);assert.ok(!(await f.service.getFlow(parent.id)).instances.some(visit=>visit.taskId==='end'));
+});
+
+
+test('native account failure retries the same phase on each matching robot at most once', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+    const run = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    const fail = async (index, extra = {}) => {
+        f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: f.started[index].taskId, state: 'failed', error: 'Native account unavailable',
+            availabilityFailure: { source: 'ala', agent: 'codex', category: 'credits' }, ...extra });
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    };
+    await fail(0);
+    assert.equal(f.started.length, 2);
+    assert.notEqual(f.started[0].robot.id, f.started[1].robot.id);
+    assert.notEqual(f.started[0].taskId, f.started[1].taskId);
+    assert.equal(f.started[1].request.cwd, f.started[0].request.cwd);
+    assert.match(f.started[1].request.task, /Inspect the existing files/);
+    let current = await f.service.store.get(run.id);
+    assert.equal(current.instances.length, 1);
+    assert.equal(current.instances[0].availabilityAttempts.length, 1);
+    const history = f.service.robotStore.executionHistory;
+    const original = history.list(f.started[0].robot.id, 'user:alice');
+    assert.equal(original.unseenCount, 1);
+    assert.equal(original.entries[0].workflow.id, run.id);
+    assert.equal(original.entries[0].workflow.name, 'Example');
+    assert.equal(original.entries[0].message, 'Native account unavailable');
+    assert.equal(original.entries[0].replacement.robotId, f.started[1].robot.id);
+    assert.equal(original.entries[0].replacement.taskId, f.started[1].taskId);
+    assert.equal(current.instances[0].id, run.instances[0].id);
+    assert.equal(current.status, 'running');
+    await fail(0); // Late duplicate belongs to the retired attempt.
+    assert.equal(f.started.length, 2);
+    await fail(1);
+    current = await f.service.store.get(run.id);
+    assert.equal(current.status, 'failed');
+    assert.equal(current.instances[0].availabilityAttempts.length, 2);
+    assert.equal(history.summary(f.started[0].robot.id, 'user:alice').unseenCount, 1);
+    const exhausted = history.list(f.started[1].robot.id, 'user:alice').entries[0];
+    assert.equal(exhausted.replacement, undefined);
+    assert.equal(exhausted.replacementStatus, 'none');
+    assert.equal(f.started.length, 2);
+});
+
+test('failover ignores robot-declared failures and error-shaped text without native evidence', async t => {
+    for (const extra of [{}, { forcedFailure: true, availabilityFailure: { source: 'ala', agent: 'codex', category: 'credits' } }]) {
+        const f = await fixture(t);
+        await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+        const run = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+        f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: f.started[0].taskId, state: 'failed',
+            error: 'ALA exited with 1: ALA execution failed (5): usage limit reached HTTP 429 insufficient funds', ...extra });
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        assert.equal((await f.service.store.get(run.id)).status, 'failed');
+        assert.equal(f.started.length, 1);
+    }
+});
+
+test('account failover preserves robot restrictions and never restarts a paused workflow', async t => {
+    for (const paused of [false, true]) {
+        const f = await fixture(t);
+        await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+        const run = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work', restrictToRobot: f.robots[1].id });
+        if (paused) await f.service.pauseFlow(run.id);
+        f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: f.started[0].taskId, state: 'failed', error: 'Native account unavailable',
+            availabilityFailure: { source: 'ala', agent: 'codex', category: 'authentication' } });
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        assert.equal(f.started.length, 1);
+        assert.equal((await f.service.store.get(run.id)).status, paused ? 'paused' : 'failed');
+    }
+});
+
+
+test('robot execution history includes successful workflow phases and manual continuations', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+    const run = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    const robotId = f.started[0].robot.id;
+    const history = f.service.robotStore.executionHistory;
+    assert.equal(history.list(robotId, 'user:alice').entries[0].state, 'queued');
+    await f.finish(0, humanReport('Done'));
+    let result = history.list(robotId, 'user:alice');
+    assert.equal(result.entries[0].state, 'completed');
+    assert.equal(result.entries[0].workflow.id, run.id);
+    assert.equal(result.unseenCount, 0);
+    await f.service.resumeInstance(run.id, run.instances[0].id, 'Check again');
+    result = history.list(robotId, 'user:alice');
+    assert.equal(result.total, 2);
+    assert.equal(result.entries[0].taskId, f.resumed[0].nextTaskId);
+    assert.equal(result.entries[1].state, 'completed');
 });

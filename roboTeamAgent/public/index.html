@@ -222,15 +222,26 @@
     </article>
 </template>
 
+<dialog id="robotExecutionHistoryDialog" class="create-robot-dialog robot-execution-history-dialog" aria-labelledby="robotExecutionHistoryTitle">
+    <div class="create-robot-heading"><h2 id="robotExecutionHistoryTitle">Execution history</h2><button id="robotExecutionHistoryClose" class="button icon-button" type="button" aria-label="Close execution history" title="Close">×</button></div>
+    <input id="robotExecutionHistorySearch" type="search" placeholder="Search workflows" aria-label="Search execution history by workflow name" maxlength="200">
+    <p id="robotExecutionHistoryStatus" class="robot-history-meta" role="status"></p>
+    <div class="robot-history-scroll" tabindex="0" role="region" aria-label="Workflow executions">
+        <p id="robotExecutionHistoryEmpty" class="robot-history-meta" hidden>No matching executions.</p>
+        <ol id="robotExecutionHistoryList" class="robot-history-list"></ol>
+        <p id="robotExecutionHistoryLoading" class="robot-history-meta" role="status" hidden>Loading more executions…</p>
+        <button id="robotExecutionHistoryMore" class="button secondary" type="button" hidden>Retry loading</button>
+    </div>
+</dialog>
+
 <template id="robotTemplate">
     <article class="robot-card">
         <div class="robot-main">
             <div class="robot-identity">
                 <div class="avatar" aria-hidden="true"></div>
-                <span class="run-state"></span>
             </div>
             <div class="robot-info">
-                <div class="robot-title-row"><h3></h3><span class="robot-details" tabindex="0"><span class="robot-details-icon" aria-hidden="true">i</span><span class="robot-details-tip" role="tooltip"></span></span></div>
+                <div class="robot-title-row"><h3></h3><button class="robot-ala-failures" type="button" aria-haspopup="dialog" aria-controls="robotExecutionHistoryDialog" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18.5A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.5L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></svg></button><span class="robot-details" tabindex="0"><span class="robot-details-icon" aria-hidden="true">i</span><span class="robot-details-tip" role="tooltip"></span></span></div>
                 <div class="robot-meta">
                     <p class="active-coding-agent"><span class="robot-chip robot-agent-chip"></span><span class="robot-chip robot-model-chip"></span><span class="robot-chip robot-effort-chip" hidden></span></p>
                     <span class="robot-mode" hidden></span>
@@ -257,6 +268,7 @@
                         aria-hidden="true">⋮</span></button>
                 <div class="manage-options" data-robot-menu-options hidden>
                     <a class="button secondary robot-logs-link" target="_blank" rel="noopener noreferrer" title="Open logs in a new tab">Logs</a>
+                    <button class="button secondary robot-execution-history" type="button" aria-haspopup="dialog" aria-controls="robotExecutionHistoryDialog">Execution history</button>
                     <button class="button secondary manage-skills" type="button">Manage skills</button>
                     <button class="button secondary rename-robot" type="button" hidden>Rename</button>
                     <button class="button secondary configure-coding-agent" type="button" hidden>Coding agent</button>

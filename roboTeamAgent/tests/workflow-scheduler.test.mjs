@@ -40,7 +40,7 @@ test('durable Cron jobs create ordinary workflow snapshots and do not launch twi
     assert.equal(f.started[0].cwd, flow.folder);
     assert.equal(current.nextRunAt, '2026-10-09T09:00:00.000Z');
 });
-test('cron pauses an ALA usage limit and resumes the same attempt context on the next slot', async t => {
+test('cron resumes an explicitly paused attempt on the next slot', async t => {
     const f = await fixture(t); await f.create(); f.advance(60); await f.service.scheduler.tick();
     const job = (await f.service.listSchedules())[0], originalTask = f.started[0].runtimeTaskId;
     const finish = async (taskId, state, error) => {
@@ -51,9 +51,9 @@ test('cron pauses an ALA usage limit and resumes the same attempt context on the
     assert.equal(f.started.length, 1);
     assert.equal((await f.service.listSchedules())[0].lastOutcome, 'skipped');
 
-    const limit = 'ALA exited with 1: ALA execution failed (5): You’ve hit your usage limit. Upgrade to Pro';
+    const limit = 'Task paused by user';
     await f.service.store.update(job.lastFlowId, flow => { flow.instances[0].startedAt = new Date(f.now()).toISOString(); });
-    await finish(originalTask, 'failed', limit);
+    await finish(originalTask, 'paused', limit);
     const paused = await f.service.store.get(job.lastFlowId);
     assert.equal(paused.status, 'paused');
     assert.equal(paused.instances[0].error, limit);

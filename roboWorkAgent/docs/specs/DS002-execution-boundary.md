@@ -9,6 +9,28 @@ RoboWork is a resident global Ploinky agent on the existing roboteam-agent runti
 
 ## Core Content
 
+### Native account failures
+
+When ALA reports a failed native invocation through `@@ALA_EVENT@@` with type `coding-agent-failed`, RoboWork must classify authentication, depleted credits and provider rate limits. The classifier accepts only the seven supported agent identifiers and the native record's bounded message and optional `failure.code` and `failure.httpStatus`. It must not scan assistant messages, tool output, ordinary stderr or task-failure callbacks. Classification must happen only after a nonzero process exit, excluding cancellation, signals, interruption, log-cap termination and log-write failure. A recovered native retry or a successful process exit must not trigger replacement.
+
+`run_read` must expose the persisted optional `availabilityFailure: {source: "ala", agent, category}` summary, where category is `authentication`, `credits` or `rate-limit`. The summary must not copy diagnostic messages, arbitrary provider fields or credentials. RoboTeam owns candidate matching and replacement; RoboWork must never select another robot itself. ALA and both robot services need this event contract for automatic replacement; an older ALA that emits only diagnostic text supplies no trusted signal.
+
+HTTP 401, 402 and 429 qualify, as do explicit native authentication, insufficient funds (including `insuffiecent funds`), insufficient quota, exhausted credits and spend-limit messages. HTTP 403 alone must not qualify. Context-window overflow, output limits, content filtering, disk/storage quota and configured per-session cost caps must not qualify. The parser must handle split UTF-8 chunks and discard oversized event lines.
+
+The supported native evidence is verified against the adapters and the following upstream contracts. Diagnostic examples are recognition cases, not promises that every provider uses identical wording.
+
+| Agent | Native evidence and representative account failures |
+| --- | --- |
+| Codex | `codexErrorInfo` includes `unauthorized`, `usageLimitExceeded`, `rateLimitExceeded` and API-key/project/organization spend-limit codes; failed HTTP requests can carry a status. [Protocol schema](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/json/v2/ThreadListResponse.json). |
+| OpenCode | `ProviderAuthError`, `APIError` status and provider message, including insufficient credits. V2 `session.execution.failed` must retain its nested diagnostic. [Session schema](https://github.com/anomalyco/opencode/blob/dev/packages/schema/src/v1/session.ts). |
+| Pi | Assistant `stopReason: "error"` and `errorMessage`, including missing API keys and provider quota text; later successful assistant completion clears a recovered error. [Native message types](https://github.com/earendil-works/pi/blob/main/packages/ai/src/types.ts). |
+| OMP | The Pi-family error messages and `prompt_result` with `status: "error"`, `error.message`, optional `code` and `httpStatus`; `cost_cap` is excluded. [RPC protocol](https://github.com/can1357/oh-my-pi/blob/main/docs/rpc.md). |
+| Claude Code | Rejected `rate_limit_event` and failed result API status, plus native login/credit diagnostics. [Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) and [provider errors](https://platform.claude.com/docs/en/api/errors). |
+| Mistral Vibe | Native CLI failure text, missing `MISTRAL_API_KEY`, authentication failures, provider 429 and exhausted plan budget code 2304. [Error glossary](https://docs.mistral.ai/resources/error-glossary). |
+| Antigravity CLI | Native failed-result error text and the adapter's not-logged-in error; quota/credit diagnostics remain text-classified. [Headless protocol](https://antigravity.google/docs/cli/headless) and [credits](https://antigravity.google/docs/cli/credits). |
+
+### Execution ownership
+
 Robot configuration discovery exposes all supported coding agents from the shared tool cache. The saved `codingAgents` selection supplies defaults, not an execution allowlist. An explicit run `ala.ca` prepares that supported agent even when it differs from the saved selection; omitted or `auto` selection prepares the saved agents. Neither operation rewrites the robot default or its per-agent model and effort settings. Native login and sandbox checks remain in force.
 
 The administrator coding-session launch API accepts optional `systemPrompt`, arbitrary text without NUL of at most 16384 UTF-8 bytes. It does not accept a `role` field. Nonempty instructions get an immutable `.p-<uuid>` terminal profile and a private service-owned descriptor, so concurrent launches of the same robot and coding agent cannot overwrite each other. Re-preparing that returned profile retains its native session arguments and instructions. The descriptor, including the instructions, survives service restart until normal descriptor expiry; API responses do not return the instruction text. RoboWork passes `systemPrompt` unchanged to ALA's native launch builder, which applies the selected agent's native instruction mechanism without typing or submitting a user prompt. Callers pass the instructions again when resuming a conversation through a new launch request; Ploinky supervised sessions do this automatically. Supervisor and worker semantics belong to Ploinky and its workspace skills, not RoboWork or ALA.
