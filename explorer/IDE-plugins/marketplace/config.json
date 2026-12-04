@@ -12,7 +12,9 @@
   "autoPin": false,
   "toolbarModal": {
     "mode": "component",
-    "component": "marketplace-modal"
+    "component": "settings-modal",
+    "title": "Settings",
+    "props": { "tab": "marketplace" }
   },
   "dependencies": [
     {

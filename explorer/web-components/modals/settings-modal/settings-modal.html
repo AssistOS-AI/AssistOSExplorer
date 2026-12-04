@@ -1,7 +1,7 @@
 <div class="modal-body settings-modal-body">
     <div class="settings-tabs" role="tablist" aria-label="Settings tabs">
         <button type="button" class="settings-tab" data-local-action="switchTab account" data-tab="account" role="tab" aria-selected="false">My Account</button>
-        <button type="button" class="settings-tab" data-local-action="switchTab agents" data-tab="agents" role="tab" aria-selected="true">Agents</button>
+        <button type="button" class="settings-tab" data-local-action="switchTab marketplace" data-tab="marketplace" role="tab" aria-selected="true">Marketplace</button>
         <button type="button" class="settings-tab" data-local-action="switchTab plugins" data-tab="plugins" role="tab" aria-selected="false">Plugins</button>
         <button type="button" class="settings-tab" data-local-action="switchTab users" data-tab="users" data-admin-tab hidden role="tab" aria-selected="false">Administration</button>
         <button type="button" class="settings-tab" data-local-action="switchTab hardware" data-tab="hardware" data-hardware-tab hidden role="tab" aria-selected="false">Hardware limits</button>
@@ -56,10 +56,7 @@
             <div class="plugin-settings-list" id="pluginSettingsList"></div>
         </section>
 
-        <section class="settings-section" data-section="agents">
-            <p class="plugin-settings-description">Configure agent behavior from one workspace-scoped settings surface.</p>
-            <div class="plugin-settings-status" id="agentSettingsStatus" role="status" aria-live="polite"></div>
-            <div class="plugin-settings-list" id="agentSettingsList"></div>
+        <section class="settings-section" data-section="marketplace" aria-label="Marketplace">
         </section>
 
         <section class="settings-section hidden" data-section="avatar">

@@ -39,6 +39,14 @@ dialog marketplace-modal .marketplace-modal-body {
   flex: 1 1 auto;
 }
 
+settings-modal marketplace-modal > .modal-header {
+  display: none;
+}
+
+settings-modal marketplace-modal > .marketplace-modal-body {
+  padding: 0;
+}
+
 /* The page reacts to its own width: the panel is resizable and narrower than the window. */
 marketplace-modal .marketplace-modal {
   display: flex;
@@ -63,6 +71,7 @@ marketplace-modal .marketplace-view {
   flex-direction: column;
   gap: var(--space-md);
   min-height: 0;
+  padding: 10px;
 }
 
 /* Head: tabs on the left, the search of the open tab on the right. */
@@ -553,6 +562,7 @@ marketplace-modal .marketplace-repo-kind-tab {
 marketplace-modal .marketplace-details-head {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-lg);
   padding-bottom: var(--space-md);
@@ -560,8 +570,24 @@ marketplace-modal .marketplace-details-head {
 }
 
 marketplace-modal .marketplace-details-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--font-lg);
   font-weight: var(--font-semibold);
+}
+
+marketplace-modal .marketplace-details-actions {
+  margin-inline-start: auto;
+}
+
+marketplace-modal #marketplaceDetailsBack::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  background: currentColor;
+  mask: url("/explorer/assets/icons/arrow-up.svg") center / contain no-repeat;
+  transform: rotate(-90deg);
 }
 
 marketplace-modal .marketplace-details-body {

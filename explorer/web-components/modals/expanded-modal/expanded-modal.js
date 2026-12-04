@@ -67,6 +67,7 @@ export class ExpandedModal {
         this.body = this.element.querySelector("#expandedModalBody");
         this.stateNode = this.element.querySelector("#expandedModalState");
         this.stateMessage = this.element.querySelector("#expandedModalStateMessage");
+        this.stateSpinner = this.stateNode?.querySelector(".expanded-modal-spinner");
         this.fullscreenButton = this.element.querySelector("#expandedModalFullscreen");
         this.titleNode = this.element.querySelector("#expandedModalTitle");
         this.breadcrumbsNode = this.element.querySelector("#expandedModalBreadcrumbs");
@@ -78,7 +79,7 @@ export class ExpandedModal {
 
         this.bindResizeHandles();
         this.bindHeaderDrag();
-        this.setState("Loading…");
+        this.setState("Loading…", true);
     }
 
     // Breadcrumb links cloned from the embedded page must navigate that frame,
@@ -247,16 +248,19 @@ export class ExpandedModal {
         return parsePropsAttribute(this.attr("props"));
     }
 
-    setState(message) {
+    setState(message, busy = false) {
         this.loadingMessage = message;
+        this.loadingBusy = busy;
         this.renderLoadingState();
     }
 
     renderLoadingState() {
         if (!this.stateNode) return;
         const message = this.loadingMessage || (this.element.expandedLoaderCount > 0 ? "Loading…" : "");
+        const busy = this.loadingMessage ? this.loadingBusy : Boolean(message);
         this.stateNode.hidden = !message;
-        this.body?.setAttribute("aria-busy", message ? "true" : "false");
+        this.body?.setAttribute("aria-busy", String(busy));
+        if (this.stateSpinner) this.stateSpinner.hidden = !busy;
         if (this.stateMessage) this.stateMessage.textContent = message;
     }
 
@@ -410,7 +414,7 @@ export class ExpandedModal {
         const selector = this.attr("loading-selector") || DEFAULT_LOADING_SELECTOR;
         const doc = frame.contentDocument;
         if (!selector || !doc?.documentElement || !doc.querySelector(selector)) return false;
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         const signal = this.loadController.signal;
         const stop = () => {
             observer.disconnect();
@@ -445,7 +449,7 @@ export class ExpandedModal {
             frame.contentWindow?.addEventListener("pagehide", () => {
                 if (!current()) return;
                 this.stopFrameReadyWait?.();
-                this.setState("Loading…");
+                this.setState("Loading…", true);
             }, { signal: controller.signal });
             frame.contentWindow?.addEventListener("pageshow", (event) => {
                 if (!event.persisted || !current()) return;
@@ -469,7 +473,7 @@ export class ExpandedModal {
             return;
         }
         this.retryCount += 1;
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         this.retryTimer = setTimeout(() => {
             this.retryTimer = null;
             this.loadFrame(`expandedRetry=${Date.now()}`);
@@ -479,7 +483,7 @@ export class ExpandedModal {
     async startFrameContent() {
         const signal = this.loadController.signal;
         const runId = ++this.runId;
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         const agentRef = this.attr("agent-ref");
         if (agentRef) {
             const runtime = await this.ensureAgentRuntime(agentRef, signal);
@@ -489,7 +493,7 @@ export class ExpandedModal {
                 if (!ready || runId !== this.runId || !this.element.isConnected) return;
             }
         }
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         this.mountFrameContent();
     }
 
@@ -512,7 +516,7 @@ export class ExpandedModal {
             signal: options?.signal ? AbortSignal.any([options.signal, signal]) : signal
         });
         const label = this.attr("title") || "Panel";
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         try {
             await waitForAgentRuntimeAvailability({
                 agentRef,
@@ -577,7 +581,7 @@ export class ExpandedModal {
         host.className = "expanded-modal-component";
         this.componentHost = host;
         this.body.appendChild(host);
-        this.setState("Loading…");
+        this.setState("Loading…", true);
         try {
             const webSkel = assistOS?.UI;
             if (typeof webSkel?.ensureComponentRegistered === "function") {

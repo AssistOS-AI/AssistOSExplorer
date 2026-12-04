@@ -17,6 +17,24 @@ function presenter(extra = {}) {
     return modal;
 }
 
+test('expanded panel shows an error without keeping the spinner or busy state', () => {
+    const p = presenter();
+    p.stateNode = { hidden: true };
+    p.stateMessage = { textContent: '' };
+    p.stateSpinner = { hidden: true };
+    const attributes = new Map();
+    p.body = { setAttribute: (name, value) => attributes.set(name, value) };
+    p.setState('Loading…', true);
+    assert.equal(p.stateSpinner.hidden, false);
+    assert.equal(attributes.get('aria-busy'), 'true');
+    p.setState('Not responding. Use Reload to try again.');
+    assert.equal(p.stateNode.hidden, false);
+    assert.equal(p.stateSpinner.hidden, true);
+    assert.equal(attributes.get('aria-busy'), 'false');
+    p.setState('');
+    assert.equal(p.stateNode.hidden, true);
+});
+
 test('frame readiness excludes about:blank and waits for the declared application loading marker', () => {
     const p = presenter();
     let loading = true;

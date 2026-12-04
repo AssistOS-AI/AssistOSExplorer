@@ -1,4 +1,5 @@
 import { api, endpoint } from './roboflow-api.js';
+import { finishPageLoading } from './page-loading.js';
 import { initRobotLogViewer } from './robot-log-viewer.js';
 
 const robotId = location.pathname.match(/\/robots\/([a-z0-9][a-z0-9-]{2,63})\/logs$/)?.[1];
@@ -14,6 +15,7 @@ document.querySelector('#closeLogsButton').addEventListener('click', () => {
 if (!robotId) {
     status.textContent = 'Invalid robot logs address.';
     document.querySelector('#refreshLogsButton').disabled = true;
+    finishPageLoading();
 } else {
     document.querySelector('#robotLogsId').textContent = robotId;
     const viewer = initRobotLogViewer({ output, status,
@@ -22,7 +24,7 @@ if (!robotId) {
     document.querySelector('#refreshLogsButton').addEventListener('click', () => { void viewer.start(); });
     window.addEventListener('pagehide', () => viewer.pause());
     window.addEventListener('pageshow', () => { void viewer.start(); });
-    void viewer.start();
+    void viewer.start().finally(finishPageLoading);
     void api(`api/robots/${encodeURIComponent(robotId)}/run`).then(({ robot }) => {
         title.textContent = `Container logs · ${robot.name}`;
         document.title = `RoboTeam · ${robot.name} · Logs`;

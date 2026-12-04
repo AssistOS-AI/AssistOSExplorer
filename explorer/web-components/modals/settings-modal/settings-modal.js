@@ -32,7 +32,7 @@ import {
     saveEditorAutoSaveIntervalPreference
 } from "../../pages/file-exp/file-exp-state.js";
 
-const BASE_TABS = ['account', 'agents', 'plugins', 'keymap', 'editor', 'theme', 'avatar'];
+const BASE_TABS = ['account', 'marketplace', 'plugins', 'keymap', 'editor', 'theme', 'avatar'];
 
 export {
     applyAgentRuntimeStatuses,
@@ -48,7 +48,7 @@ export class SettingsModal {
         this.element = element;
         this.invalidate = invalidate;
         this.props = props || {};
-        const initialTab = [...BASE_TABS, 'users', 'hardware', 'cache'].includes(this.props.tab) ? this.props.tab : 'agents';
+        const initialTab = [...BASE_TABS, 'users', 'hardware', 'cache'].includes(this.props.tab) ? this.props.tab : 'marketplace';
         this.requestedInitialTab = initialTab;
         this.state = {
             activeTab: initialTab,
@@ -66,13 +66,6 @@ export class SettingsModal {
             pluginStatus: "",
             pluginStatusType: "",
             pluginDataLoaded: false,
-            agentSettingsRaw: [],
-            agentSettingsItems: [],
-            agentSettingsStatus: "",
-            agentSettingsStatusType: "",
-            agentSettingsDataLoaded: false,
-            agentSettingsBusyKey: "",
-            agentRuntimeStatusRequestId: 0,
             avatarDataLoaded: false,
             avatarStatus: "",
             avatarStatusType: "",
@@ -110,20 +103,26 @@ export class SettingsModal {
         this.updateTabUI();
         this.renderRows();
         this.renderPluginSettings();
-        this.renderAgentSettings();
         this.updateThemeSelection();
         this.bindEvents();
         this.refreshUsersAccess();
         void this.refreshHardwareAccess();
         void this.refreshCacheAccess();
         if (this.state.activeTab === "plugins" && !this.state.pluginDataLoaded) {
-            await this.loadPluginSettingsData();
-        }
-        if (this.state.activeTab === "agents" && !this.state.agentSettingsDataLoaded) {
-            await this.loadAgentSettingsData();
+            await this.withTabLoading(() => this.loadPluginSettingsData());
         }
         if (this.state.activeTab === "avatar" && !this.state.avatarDataLoaded) {
-            await this.loadAvatarSettingsData();
+            await this.withTabLoading(() => this.loadAvatarSettingsData());
+        }
+    }
+
+    async withTabLoading(load) {
+        const ui = globalThis.assistOS?.UI;
+        const loading = ui?.showLoading?.();
+        try {
+            return await load();
+        } finally {
+            ui?.hideLoading?.(loading);
         }
     }
 
@@ -132,7 +131,7 @@ export class SettingsModal {
         this.editorSection = this.element.querySelector('[data-section="editor"]');
         this.themeSection = this.element.querySelector('[data-section="theme"]');
         this.pluginsSection = this.element.querySelector('[data-section="plugins"]');
-        this.agentsSection = this.element.querySelector('[data-section="agents"]');
+        this.marketplaceSection = this.element.querySelector('[data-section="marketplace"]');
         this.avatarSection = this.element.querySelector('[data-section="avatar"]');
         this.accountSection = this.element.querySelector('[data-section="account"]');
         this.usersSection = this.element.querySelector('[data-section="users"]');
@@ -146,8 +145,6 @@ export class SettingsModal {
         this.warningEl = this.element.querySelector("#keymapWarning");
         this.pluginSettingsListEl = this.element.querySelector("#pluginSettingsList");
         this.pluginSettingsStatusEl = this.element.querySelector("#pluginSettingsStatus");
-        this.agentSettingsListEl = this.element.querySelector("#agentSettingsList");
-        this.agentSettingsStatusEl = this.element.querySelector("#agentSettingsStatus");
         this.avatarSettingsStatusEl = this.element.querySelector("#avatarSettingsStatus");
         this.profileAvatarControlsEl = this.element.querySelector('avatar-settings-form[data-avatar-scope="profile"]');
         this.agentAvatarControlsEl = this.element.querySelector('avatar-settings-form[data-avatar-scope="agent"]');
@@ -161,7 +158,7 @@ export class SettingsModal {
         this.saveAgentAvatarButton = this.element.querySelector("#saveAgentAvatarButton");
         this.editorAutoSaveEnabledInput = this.element.querySelector('#editorAutoSaveEnabled');
         this.editorAutoSaveIntervalInput = this.element.querySelector('#editorAutoSaveIntervalSeconds');
-        this.actionsEl = this.element.querySelector('.modal-actions');
+        this.actionsEl = this.element.querySelector('.settings-modal-body > .modal-actions');
         this.saveButton = this.element.querySelector('[data-local-action="saveSettings"]');
         this.resetButton = this.element.querySelector('[data-role="reset-keymap"]');
     }
@@ -208,31 +205,20 @@ export class SettingsModal {
         this.requestedInitialTab = '';
         if (this.cacheAccessStatus) this.cacheAccessStatus.hidden = true;
         const allowedTabs = this.getAllowedTabs();
-        this.state.activeTab = allowedTabs.includes(tab) ? tab : 'agents';
+        this.state.activeTab = allowedTabs.includes(tab) ? tab : 'marketplace';
         this.updateTabUI();
-        if (this.state.activeTab === 'hardware') void this.loadHardwarePanel();
-        if (this.state.activeTab === 'cache') void this.loadCachePanel();
+        if (this.state.activeTab === 'hardware') void this.withTabLoading(() => this.loadHardwarePanel());
+        if (this.state.activeTab === 'cache') void this.withTabLoading(() => this.loadCachePanel());
         if (this.state.activeTab === "plugins" && !this.state.pluginDataLoaded) {
-            this.loadPluginSettingsData().catch((error) => {
+            this.withTabLoading(() => this.loadPluginSettingsData()).catch((error) => {
                 this.state.pluginStatus = error?.message || "Failed to load plugin settings.";
                 this.state.pluginStatusType = "error";
                 this.renderPluginSettingsStatus();
             });
         }
-        if (this.state.activeTab === "agents") {
-            if (!this.state.agentSettingsDataLoaded) {
-                this.loadAgentSettingsData().catch((error) => {
-                    this.state.agentSettingsStatus = error?.message || "Failed to load agent settings.";
-                    this.state.agentSettingsStatusType = "error";
-                    this.renderAgentSettingsStatus();
-                });
-            } else {
-                void this.refreshAgentRuntimeStatuses();
-            }
-        }
         if (this.state.activeTab === "avatar") {
             this.state.avatarDataLoaded = false;
-            this.loadAvatarSettingsData().catch((error) => {
+            this.withTabLoading(() => this.loadAvatarSettingsData()).catch((error) => {
                 this.state.avatarStatus = error?.message || "Failed to load avatar settings.";
                 this.state.avatarStatusType = "error";
                 this.renderAvatarSettings();
@@ -251,14 +237,14 @@ export class SettingsModal {
     updateTabUI() {
         if (this.hardwareClosed || this.element?.isConnected === false) return;
         if (!this.getAllowedTabs().includes(this.state.activeTab)) {
-            this.state.activeTab = 'agents';
+            this.state.activeTab = 'marketplace';
         }
         this.element.dataset.activeTab = this.state.activeTab;
         // Only a Settings-addressed tab tracks this route; the originating Explorer URL stays intact.
         if (typeof window !== 'undefined' && window.location?.href) {
             updateSettingsLocation(window.location, window.history, this.requestedInitialTab || this.state.activeTab);
         }
-        const tabs = this.element.querySelectorAll(".settings-tab");
+        const tabs = this.element.querySelectorAll(".settings-modal-body > .settings-tabs > .settings-tab");
         tabs.forEach((tab) => {
             const isActive = tab.dataset.tab === this.state.activeTab;
             tab.classList.toggle("active", isActive);
@@ -278,7 +264,7 @@ export class SettingsModal {
             { key: 'editor', element: this.editorSection },
             { key: 'theme', element: this.themeSection },
             { key: 'plugins', element: this.pluginsSection },
-            { key: 'agents', element: this.agentsSection },
+            { key: 'marketplace', element: this.marketplaceSection },
             { key: 'avatar', element: this.avatarSection },
             { key: 'users', element: this.usersSection },
             { key: 'hardware', element: this.hardwareSection },
@@ -297,12 +283,44 @@ export class SettingsModal {
                 || this.state.activeTab === "hardware"
                 || this.state.activeTab === "cache"
                 || this.state.activeTab === "avatar"
-                || this.state.activeTab === "agents"
+                || this.state.activeTab === "marketplace"
                 || this.state.activeTab === "theme"
                 || this.state.activeTab === "account";
         }
         this.syncEditorSettingsUi();
         this.updateAccountLinks();
+        this.syncMarketplace();
+    }
+
+    syncMarketplace() {
+        const section = this.marketplaceSection;
+        if (!section) return;
+        if (this.state.activeTab !== 'marketplace') {
+            if (section.firstElementChild) section.replaceChildren();
+            return;
+        }
+        if (section.firstElementChild || this.marketplaceLoad) return;
+
+        this.marketplaceLoad = this.withTabLoading(async () => {
+            const isCurrentSection = () => !this.hardwareClosed && section.isConnected && this.marketplaceSection === section
+                && this.state.activeTab === 'marketplace';
+            try {
+                await assistOS.UI.ensureComponentRegistered('marketplace-modal');
+                if (!isCurrentSection()) return;
+                const panel = document.createElement('marketplace-modal');
+                panel.setAttribute('data-presenter', 'marketplace-modal');
+                section.appendChild(panel);
+            } catch (error) {
+                if (!isCurrentSection()) return;
+                const status = document.createElement('p');
+                status.setAttribute('role', 'alert');
+                status.textContent = error?.message || 'Marketplace could not be loaded.';
+                section.appendChild(status);
+            }
+        }).finally(() => {
+            this.marketplaceLoad = null;
+            if (this.marketplaceSection !== section && !this.hardwareClosed) this.syncMarketplace();
+        });
     }
 
     renderRows() {

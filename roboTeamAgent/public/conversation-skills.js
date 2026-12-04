@@ -1,4 +1,5 @@
 import { api } from './roboflow-api.js';
+import { finishPageLoading } from './page-loading.js';
 import {
     INVALID_LINK, INVALID_PAYLOAD, LOADED, LOADING, SAVING, STALE_RESPONSE,
     conversationSkillsEndpoint, conversationSummaryLines, failureText, normalizeConversationSkills, parseConversationSkillsPath,
@@ -113,7 +114,8 @@ async function setSkill(item) {
 if (!context) {
     refresh.disabled = true;
     setStatus(INVALID_LINK, true);
+    finishPageLoading();
 } else {
     refresh.addEventListener('click', () => void load());
-    void load();
+    void load().finally(finishPageLoading);
 }

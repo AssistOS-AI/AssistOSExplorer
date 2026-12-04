@@ -236,6 +236,7 @@ expanded-modal .expanded-modal-frame {
 }
 
 expanded-modal .expanded-modal-component {
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -261,6 +262,7 @@ expanded-modal .expanded-modal-component marketplace-modal {
 
 expanded-modal .expanded-modal-state {
     position: absolute;
+    z-index: 1;
     inset: 0;
     display: flex;
     align-items: center;

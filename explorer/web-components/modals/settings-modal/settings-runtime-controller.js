@@ -7,31 +7,6 @@ import {
     getCachedRuntimePlugins,
     normalizeSettingsMap
 } from "./settings-plugin-model.js";
-import {
-    applyAgentRuntimeStatuses,
-    buildAgentSettingsItems,
-    normalizeAgentRuntimeStatus
-} from "./settings-agent-model.js";
-import { launchAgentSettings } from "./settings-agent-launcher.js";
-
-function escapeHtml(value) {
-    return String(value ?? '')
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-}
-
-function marketplaceAgents(payload) {
-    const marketplace = payload?.marketplace || payload;
-    return Array.isArray(marketplace?.agents) ? marketplace.agents : [];
-}
-
-function runtimeStatusLabel(status) {
-    const normalized = String(status || "unknown").trim().toLowerCase() || "unknown";
-    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
-}
 
 export const runtimeSettingsController = {
     renderPluginSettings() {
@@ -39,21 +14,10 @@ export const runtimeSettingsController = {
         this.renderPluginSettingsList();
     },
 
-    renderAgentSettings() {
-        this.renderAgentSettingsStatus();
-        this.renderAgentSettingsList();
-    },
-
     renderPluginSettingsStatus() {
         if (!this.pluginSettingsStatusEl) return;
         this.pluginSettingsStatusEl.textContent = this.state.pluginStatus || "";
         this.pluginSettingsStatusEl.classList.toggle("error", this.state.pluginStatusType === "error");
-    },
-
-    renderAgentSettingsStatus() {
-        if (!this.agentSettingsStatusEl) return;
-        this.agentSettingsStatusEl.textContent = this.state.agentSettingsStatus || "";
-        this.agentSettingsStatusEl.classList.toggle("error", this.state.agentSettingsStatusType === "error");
     },
 
     renderPluginSettingsList() {
@@ -94,50 +58,6 @@ export const runtimeSettingsController = {
         }).join("");
     },
 
-    renderAgentSettingsList() {
-        if (!this.agentSettingsListEl) return;
-        if (!this.state.agentSettingsItems.length) {
-            this.agentSettingsListEl.innerHTML = `<div class="plugin-settings-empty">No configurable agents discovered for this workspace.</div>`;
-            return;
-        }
-        const visibleItems = this.state.usersAccess
-            ? this.state.agentSettingsItems
-            : this.state.agentSettingsItems.filter((item) => !item.adminOnly);
-        if (!visibleItems.length) {
-            this.agentSettingsListEl.innerHTML = `<div class="plugin-settings-empty">No configurable agents are available for your account.</div>`;
-            return;
-        }
-        this.agentSettingsListEl.innerHTML = visibleItems.map((item) => {
-            const busy = this.state.agentSettingsBusyKey === item.key;
-            const runtimeStatus = item.available ? (item.runtimeStatus || "checking") : "unavailable";
-            const buttonLabel = busy
-                ? (runtimeStatus === "starting" ? "Starting..." : "Opening...")
-                : "Configure";
-            return `
-                <div class="plugin-settings-row">
-                    <div class="plugin-settings-info">
-                        <div class="plugin-settings-key">${escapeHtml(item.label)}</div>
-                        <div class="plugin-settings-meta">
-                            ${escapeHtml(item.key)} · Package: ${escapeHtml(item.ownerAgent)}${item.component ? ` · Plugin: ${escapeHtml(item.component)}` : ''} · Scope: ${escapeHtml(item.scope)}
-                            · <span class="agent-settings-runtime-status ${escapeHtml(runtimeStatus)}">${escapeHtml(runtimeStatusLabel(runtimeStatus))}</span>
-                        </div>
-                    </div>
-                    <div class="plugin-settings-actions">
-                        <button
-                            type="button"
-                            class="plugin-settings-open"
-                            data-local-action="openAgentSettings ${escapeHtml(item.key)}"
-                            ${busy || !item.available ? "disabled" : ""}
-                        >
-                            ${busy ? '<span class="plugin-settings-inline-spinner" aria-hidden="true"></span>' : ''}
-                            <span>${buttonLabel}</span>
-                        </button>
-                    </div>
-                </div>
-            `;
-        }).join("");
-    },
-
     isPluginEnabled(key) {
         const entry = this.state.pluginSettings[key];
         if (!entry || typeof entry !== "object") {
@@ -158,11 +78,7 @@ export const runtimeSettingsController = {
             }
             const settingsPayload = await callExplorerTool("get_plugin_settings", {}, { raw: true, withLoader: false });
             const settings = normalizeSettingsMap(parseToolResult(settingsPayload));
-            this.state.agentSettingsRaw = Array.isArray(pluginsByLocation?.agentSettings)
-                ? pluginsByLocation.agentSettings
-                : [];
             this.state.pluginItems = flattenPluginsByKey(pluginsByLocation);
-            this.state.agentSettingsItems = buildAgentSettingsItems(this.state.agentSettingsRaw, this.state.pluginItems);
             this.state.pluginSettings = settings;
             this.state.pluginDataLoaded = true;
             if (window.assistOS) {
@@ -182,53 +98,6 @@ export const runtimeSettingsController = {
             this.state.pluginStatus = error?.message || "Failed to load plugin settings.";
             this.state.pluginStatusType = "error";
             this.renderPluginSettingsStatus();
-        }
-    },
-
-    async loadAgentSettingsData() {
-        this.state.agentSettingsStatus = "Loading agent settings...";
-        this.state.agentSettingsStatusType = "";
-        this.renderAgentSettingsStatus();
-        if (!this.state.pluginDataLoaded) {
-            await this.loadPluginSettingsData();
-        } else {
-            this.state.agentSettingsItems = buildAgentSettingsItems(this.state.agentSettingsRaw, this.state.pluginItems);
-        }
-        this.state.agentSettingsDataLoaded = true;
-        this.state.agentSettingsStatus = this.state.agentSettingsItems.length
-            ? `${this.state.agentSettingsItems.length} agent settings entries loaded.`
-            : "No configurable agents discovered.";
-        this.state.agentSettingsStatusType = "";
-        this.renderAgentSettings();
-        void this.refreshAgentRuntimeStatuses();
-    },
-
-    async refreshAgentRuntimeStatuses() {
-        const requestId = ++this.state.agentRuntimeStatusRequestId;
-        try {
-            const response = await fetch("/api/marketplace/agents", {
-                credentials: "same-origin",
-                headers: { accept: "application/json" },
-                cache: "no-store"
-            });
-            if (!response.ok) {
-                throw new Error(`Unable to load agent runtime status (${response.status}).`);
-            }
-            const payload = await response.json();
-            if (requestId !== this.state.agentRuntimeStatusRequestId) return;
-            this.state.agentSettingsItems = applyAgentRuntimeStatuses(
-                this.state.agentSettingsItems,
-                marketplaceAgents(payload)
-            );
-            this.renderAgentSettingsList();
-        } catch (_) {
-            if (requestId !== this.state.agentRuntimeStatusRequestId) return;
-            this.state.agentSettingsItems = this.state.agentSettingsItems.map((item) => ({
-                ...item,
-                runtimeAvailable: null,
-                runtimeStatus: "unknown"
-            }));
-            this.renderAgentSettingsList();
         }
     },
 
@@ -262,39 +131,6 @@ export const runtimeSettingsController = {
         } finally {
             this.state.pluginBusyActionKey = "";
             this.renderPluginSettings();
-        }
-    },
-
-    async openAgentSettings(_target, key) {
-        if (!key) return;
-        const item = this.state.agentSettingsItems.find((entry) => entry?.key === key);
-        if (!item || !item.available || !item.sourcePlugin || (!item.settingsUrl && !item.settingsComponent)) {
-            return;
-        }
-
-        this.state.agentSettingsBusyKey = key;
-        this.state.agentRuntimeStatusRequestId += 1;
-        item.runtimeStatus = item.runtimeStatus === "running" ? "running" : "starting";
-        this.state.agentSettingsStatus = item.runtimeStatus === "starting"
-            ? `Starting ${item.label || item.ownerAgent}...`
-            : `Opening settings for ${key}...`;
-        this.state.agentSettingsStatusType = "";
-        this.renderAgentSettings();
-
-        try {
-            const runtime = await launchAgentSettings(item);
-            item.agentRef = String(runtime?.ref || item.agentRef || "").trim();
-            item.runtimeAvailable = true;
-            item.runtimeStatus = normalizeAgentRuntimeStatus(runtime);
-            this.state.agentSettingsStatus = `${item.label || item.component} settings opened.`;
-            this.state.agentSettingsStatusType = "";
-        } catch (error) {
-            item.runtimeStatus = "failed";
-            this.state.agentSettingsStatus = error?.message || `Failed to open settings for ${key}.`;
-            this.state.agentSettingsStatusType = "error";
-        } finally {
-            this.state.agentSettingsBusyKey = "";
-            this.renderAgentSettings();
         }
     }
 };

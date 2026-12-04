@@ -325,6 +325,8 @@ export class MarketplaceModal {
   async loadMarketplace() {
     const controller = new AbortController();
     this.marketplaceLoadController = controller;
+    const ui = globalThis.assistOS?.UI;
+    const loading = ui?.showLoading?.();
     this.setBusy(true);
     try {
       const marketplace = await this.requestMarketplace(null, {signal: controller.signal});
@@ -337,6 +339,7 @@ export class MarketplaceModal {
     } finally {
       this.marketplaceLoadController = null;
       this.state.busy = false;
+      ui?.hideLoading?.(loading);
       if (!this.unloaded) this.renderState();
     }
   }

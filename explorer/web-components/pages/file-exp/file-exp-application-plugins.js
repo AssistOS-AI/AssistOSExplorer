@@ -1,4 +1,5 @@
 import { normalizePanelPath, resolveExpandedPanelUrl } from '../../../shared/ui/plugin-panel-navigation.js';
+import { buildSettingsUrl } from '../../../shared/ui/settings-navigation.js';
 import { openToolbarPluginWithFeedback, isToolbarPluginOpening } from "../../../shared/ui/toolbar-plugin-feedback.js";
 const APP_PLUGIN_SLOTS = Object.freeze({
     toolbar: 'file-exp:toolbar',
@@ -374,13 +375,15 @@ export function syncPluginNewTabLink(mount, plugin, slot, location = window.loca
     let href = '';
     if (descriptor) {
         try {
-            href = resolveExpandedPanelUrl({
-                location,
-                mode: descriptor.mode || (descriptor.component ? 'component' : 'iframe'),
-                frameUrl: descriptor.url || descriptor.iframeUrl,
-                pluginKey: descriptor.pluginKey,
-                agentRef: descriptor.agentRef,
-            });
+            href = descriptor.component === 'settings-modal'
+                ? buildSettingsUrl(location, descriptor.props?.tab)
+                : resolveExpandedPanelUrl({
+                    location,
+                    mode: descriptor.mode || (descriptor.component ? 'component' : 'iframe'),
+                    frameUrl: descriptor.url || descriptor.iframeUrl,
+                    pluginKey: descriptor.pluginKey,
+                    agentRef: descriptor.agentRef,
+                });
         } catch (error) {
             console.warn(`[app-plugins] Invalid new-tab destination for ${descriptor.pluginKey}:`, error.message);
         }

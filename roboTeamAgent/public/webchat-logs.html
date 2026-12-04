@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-roboteam-ready="false">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RoboTeam · Request logs</title>
   <link rel="stylesheet" href="roboflow.css">
+  <link rel="stylesheet" href="page-loading.css">
   <style>
     body { margin: 0; background: var(--bg); color: var(--text); }
     .request-log-page { display: flex; flex-direction: column; gap: 12px; min-height: 100vh; padding: 16px 20px 24px; box-sizing: border-box; }
@@ -37,6 +38,7 @@
   <link rel="stylesheet" href="/webchat/assets/logMarkdown.css">
 </head>
 <body>
+  <div class="page-loading" role="status">Loading&#8230;</div>
   <main class="request-log-page">
     <header class="request-log-heading">
       <h1>Request logs</h1>

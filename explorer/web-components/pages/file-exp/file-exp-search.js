@@ -198,7 +198,7 @@ export function attachSearchController(fileExp) {
         await openSearchModal('replace');
     }
 
-    async function openSettingsModal(_target, tab = 'agents') {
+    async function openSettingsModal(_target, tab = 'marketplace') {
         const state = getState();
         const normalizedTab = normalizeSettingsTab(tab);
         fileExp.setSearchMenuOpen(false);

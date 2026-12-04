@@ -1,4 +1,5 @@
 import { api, endpoint } from './roboflow-api.js';
+import { finishPageLoading } from './page-loading.js';
 import { initPageNavigation } from './page-navigation.js';
 
 const navigation = initPageNavigation({
@@ -45,4 +46,6 @@ try {
 } catch (error) {
     message.textContent = error.message;
     message.classList.add('is-error');
+} finally {
+    finishPageLoading();
 }

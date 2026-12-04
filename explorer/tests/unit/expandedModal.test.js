@@ -162,7 +162,8 @@ test('toolbar plugins declare a toolbarModal descriptor', async () => {
     assert.equal(help.toolbarModal.mode, 'component');
     assert.equal(help.toolbarModal.component, 'help-modal');
     assert.equal(marketplace.toolbarModal.mode, 'component');
-    assert.equal(marketplace.toolbarModal.component, 'marketplace-modal');
+    assert.equal(marketplace.toolbarModal.component, 'settings-modal');
+    assert.equal(marketplace.toolbarModal.props.tab, 'marketplace');
 });
 
 test('Explorer opens the toolbar panel from the manifest descriptor before loading the plugin', async () => {
@@ -174,11 +175,11 @@ test('Explorer opens the toolbar panel from the manifest descriptor before loadi
     assert.match(source, /openToolbarPluginWithFeedback\(trigger, \(\) => openPluginToolbarModal\(plugin\)\)/);
 });
 
-test('help and marketplace toolbar buttons open the shared expanded modal', async () => {
+test('Help opens the shared modal and the Marketplace shortcut opens Settings', async () => {
     const helpButton = await readText('IDE-plugins/help/help-tool-button.js');
     const marketplaceButton = await readText('IDE-plugins/marketplace/marketplace-tool-button.js');
 
     assert.match(helpButton, /openExpandedModal/);
-    assert.match(marketplaceButton, /openExpandedModal/);
+    assert.match(marketplaceButton, /openSettingsModal/);
     assert.doesNotMatch(marketplaceButton, /window\.open/);
 });

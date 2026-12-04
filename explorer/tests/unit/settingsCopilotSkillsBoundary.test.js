@@ -5,8 +5,8 @@ import { SettingsModal } from '../../web-components/modals/settings-modal/settin
 
 test('Settings has no Copilot tab or skill management controller', async () => {
     const modal = new SettingsModal({}, () => {}, { tab: 'copilot' });
-    assert.equal(modal.state.activeTab, 'agents');
-    assert.deepEqual(modal.getAllowedTabs(), ['account', 'agents', 'plugins', 'keymap', 'editor', 'theme', 'avatar']);
+    assert.equal(modal.state.activeTab, 'marketplace');
+    assert.deepEqual(modal.getAllowedTabs(), ['account', 'marketplace', 'plugins', 'keymap', 'editor', 'theme', 'avatar']);
     assert.equal(modal.loadCopilotSettingsData, undefined);
     assert.equal(modal.toggleCopilotSkill, undefined);
     const base = new URL('../../web-components/modals/settings-modal/', import.meta.url);

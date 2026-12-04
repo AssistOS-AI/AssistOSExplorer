@@ -30,7 +30,8 @@ settings-modal .settings-section {
 }
 
 settings-modal .settings-section[data-section="account"],
-settings-modal .settings-section[data-section="users"] {
+settings-modal .settings-section[data-section="users"],
+settings-modal .settings-section[data-section="marketplace"] {
     position: absolute;
     inset: 0;
     display: flex;
@@ -38,7 +39,8 @@ settings-modal .settings-section[data-section="users"] {
 }
 
 settings-modal .settings-section[data-section="account"].hidden,
-settings-modal .settings-section[data-section="users"].hidden {
+settings-modal .settings-section[data-section="users"].hidden,
+settings-modal .settings-section[data-section="marketplace"].hidden {
     display: none;
 }
 
@@ -51,7 +53,8 @@ settings-modal .administration-panel {
 }
 
 settings-modal[data-active-tab="account"] .settings-content,
-settings-modal[data-active-tab="users"] .settings-content {
+settings-modal[data-active-tab="users"] .settings-content,
+settings-modal[data-active-tab="marketplace"] .settings-content {
     overflow: hidden;
     padding-right: 0;
 }
@@ -74,7 +77,7 @@ settings-modal .settings-content {
     padding-right: 4px;
 }
 
-settings-modal .modal-actions {
+settings-modal .settings-modal-body > .modal-actions {
     flex: 0 0 auto;
     margin-top: 0;
     padding-top: 12px;
@@ -94,10 +97,6 @@ settings-modal[data-active-tab="cache"] .modal-actions {
 }
 
 settings-modal[data-active-tab="avatar"] .modal-actions {
-    display: none !important;
-}
-
-settings-modal[data-active-tab="agents"] .modal-actions {
     display: none !important;
 }
 
@@ -124,22 +123,6 @@ settings-modal .plugin-settings-status.loading {
     display: flex;
     align-items: center;
     gap: 8px;
-}
-
-settings-modal .plugin-settings-inline-spinner {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 14px;
-    border: 2px solid rgba(var(--accent-rgb), 0.28);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: settings-inline-spinner 0.7s linear infinite;
-}
-
-@keyframes settings-inline-spinner {
-    to {
-        transform: rotate(360deg);
-    }
 }
 
 settings-modal .settings-subtabs {
@@ -570,34 +553,13 @@ settings-modal .plugin-settings-meta {
     font-size: 0.9rem;
 }
 
-settings-modal .agent-settings-runtime-status {
-    font-weight: 600;
-    text-transform: capitalize;
-}
-
-settings-modal .agent-settings-runtime-status.running {
-    color: var(--success, var(--accent));
-}
-
-settings-modal .agent-settings-runtime-status.starting,
-settings-modal .agent-settings-runtime-status.checking {
-    color: var(--accent);
-}
-
-settings-modal .agent-settings-runtime-status.failed,
-settings-modal .agent-settings-runtime-status.dead,
-settings-modal .agent-settings-runtime-status.exited {
-    color: var(--file-exp-error);
-}
-
 settings-modal .plugin-settings-actions {
     display: inline-flex;
     align-items: center;
     gap: 8px;
 }
 
-settings-modal .plugin-settings-toggle,
-settings-modal .plugin-settings-open {
+settings-modal .plugin-settings-toggle {
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--surface-2, var(--surface));
@@ -606,14 +568,6 @@ settings-modal .plugin-settings-open {
     font-weight: 600;
     cursor: pointer;
     transition: border-color 120ms ease, background 120ms ease, color 120ms ease, transform 120ms ease;
-}
-
-settings-modal .plugin-settings-open {
-    min-width: 88px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
 }
 
 settings-modal [data-section="plugins"] .plugin-settings-toggle,
@@ -675,8 +629,7 @@ settings-modal .plugin-settings-switch-text {
     text-align: left;
 }
 
-settings-modal .plugin-settings-toggle:hover,
-settings-modal .plugin-settings-open:hover {
+settings-modal .plugin-settings-toggle:hover {
     transform: translateY(-1px);
     border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
 }
@@ -687,8 +640,7 @@ settings-modal .plugin-settings-toggle.enabled {
     color: var(--accent);
 }
 
-settings-modal .plugin-settings-toggle:disabled,
-settings-modal .plugin-settings-open:disabled {
+settings-modal .plugin-settings-toggle:disabled {
     opacity: 0.65;
     cursor: progress;
     transform: none;

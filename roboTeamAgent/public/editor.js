@@ -1,4 +1,5 @@
 import { api, endpoint } from './roboflow-api.js';
+import { finishPageLoading } from './page-loading.js';
 import { createWorkflowEditor } from './workflow-editor.js';
 import { initPageNavigation } from './page-navigation.js';
 
@@ -28,4 +29,6 @@ try {
     await editor.open(workflow || draft, { admin: canAdmin === true });
 } catch (error) {
     message.textContent = error.message;
+} finally {
+    finishPageLoading();
 }

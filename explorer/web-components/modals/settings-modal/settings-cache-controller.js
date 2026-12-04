@@ -29,7 +29,7 @@ export const cacheController = {
         this.state.cacheAccess = false;
         this.cacheSection?.replaceChildren();
         if (this.requestedInitialTab === 'cache' || this.state.activeTab === 'cache') {
-            if (this.state.activeTab === 'cache') this.switchTab(null, 'agents');
+            if (this.state.activeTab === 'cache') this.switchTab(null, 'marketplace');
             else {
                 this.requestedInitialTab = '';
                 this.updateTabUI();

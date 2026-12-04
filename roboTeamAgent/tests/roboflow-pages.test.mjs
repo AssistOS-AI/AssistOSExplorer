@@ -99,6 +99,24 @@ test('execution styling is served through the existing authenticated application
     assert.match(await response.text(), /\.flow-execution-page/);
 });
 
+test('RoboTeam data pages advertise loading before their modules run', async t => {
+    const request = await fixture(t);
+    for (const url of ['/', '/flows', '/flows?flowId=flow_123456789012345678901234', '/flow-types/new', '/summary']) {
+        const response = await request(url);
+        assert.equal(response.status, 200, url);
+        const html = await response.text();
+        assert.match(html, /<html[^>]+data-roboteam-ready="false"/, url);
+        assert.match(html, /href="page-loading.css"/, url);
+        assert.match(html, /class="page-loading" role="status"/, url);
+    }
+    const stylesheet = await request('/page-loading.css');
+    assert.equal(stylesheet.status, 200);
+    assert.match(stylesheet.headers.get('content-type'), /text\/css/);
+    const module = await request('/page-loading.js');
+    assert.equal(module.status, 200);
+    assert.match(module.headers.get('content-type'), /javascript/);
+});
+
 test('agent pages mark an embeddable header and breadcrumbs', async t => {
     const request = await fixture(t);
     for (const url of ['/', '/flows', '/flows?flowId=flow_123456789012345678901234', '/flow-types/new', '/flow-types/generate-new']) {

@@ -50,14 +50,7 @@ export class MarketplaceToolButton {
   openMarketplace = (event) => {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-    const descriptor = this.hostContext?.pluginToolbarModal;
-    const openExpandedModal = globalThis.assistOS?.UI?.openExpandedModal;
-    if (!descriptor || typeof openExpandedModal !== 'function') {
-      return;
-    }
-    void openExpandedModal({
-      ...descriptor,
-      title: this.hostContext?.pluginLabel || descriptor.title
-    });
+    const explorer = this.element.closest('file-exp')?.webSkelPresenter;
+    void explorer?.openSettingsModal(null, this.hostContext?.pluginToolbarModal?.props?.tab);
   };
 }

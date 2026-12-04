@@ -26,8 +26,60 @@ test('Settings URLs retain origin, workspace route and other query parameters', 
     assert.equal(url, 'https://workspace.example/explorer/?other=1&settings=editor#file-exp/projects/demo');
     assert.equal(readSettingsTab({ href: url }), 'editor');
     assert.equal(readSettingsTab(location), null);
-    assert.equal(readSettingsTab({ href: 'https://workspace.example/?settings=unknown' }), 'agents');
+    assert.equal(readSettingsTab({ href: 'https://workspace.example/?settings=unknown' }), 'marketplace');
+    assert.equal(readSettingsTab({ href: buildSettingsUrl(location, 'marketplace') }), 'marketplace');
     assert.equal(new URL(buildSettingsUrl({ href: 'https://workspace.example/#another-page' }, 'theme')).hash, '#file-exp/');
+});
+
+test('Settings mounts Marketplace when the section contains template whitespace and ignores late mounts', async t => {
+    const modal = new SettingsModal({}, () => {});
+    assert.equal(modal.state.activeTab, 'marketplace');
+    assert.equal(modal.getAllowedTabs().includes('agents'), false);
+    const section = {
+        isConnected: true,
+        firstChild: { nodeType: 3, textContent: '\n        ' },
+        firstElementChild: null,
+        appendChild(node) { this.firstElementChild = node; },
+        replaceChildren() { this.firstChild = this.firstElementChild = null; }
+    };
+    modal.marketplaceSection = section;
+    let resolveRegistration;
+    const registrations = [];
+    const loaders = new Set();
+    const previous = { assistOS: globalThis.assistOS, document: globalThis.document };
+    t.after(() => {
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete globalThis[key];
+            else globalThis[key] = value;
+        }
+    });
+    globalThis.assistOS = { UI: {
+        showLoading() { const token = Symbol(); loaders.add(token); return token; },
+        hideLoading(token) { assert.ok(loaders.delete(token)); },
+        ensureComponentRegistered(name) {
+            registrations.push(name);
+            return new Promise(resolve => { resolveRegistration = resolve; });
+        }
+    } };
+    globalThis.document = { createElement: name => ({ name, setAttribute() {} }) };
+    modal.syncMarketplace();
+    modal.syncMarketplace();
+    assert.deepEqual(registrations, ['marketplace-modal']);
+    assert.equal(loaders.size, 1);
+    modal.state.activeTab = 'theme';
+    resolveRegistration();
+    await modal.marketplaceLoad;
+    assert.equal(section.firstElementChild, null);
+    assert.equal(loaders.size, 0);
+    modal.state.activeTab = 'marketplace';
+    modal.syncMarketplace();
+    resolveRegistration();
+    await modal.marketplaceLoad;
+    assert.equal(section.firstElementChild.name, 'marketplace-modal');
+    assert.equal(loaders.size, 0);
+    modal.state.activeTab = 'theme';
+    modal.syncMarketplace();
+    assert.equal(section.firstElementChild, null);
 });
 
 test('tab changes and close update only a Settings-addressed tab', () => {

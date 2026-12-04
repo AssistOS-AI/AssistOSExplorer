@@ -1,4 +1,5 @@
 import { renderLog } from './log-render.js';
+import { finishPageLoading } from './page-loading.js';
 
 const status = document.querySelector('#requestLogStatus');
 const container = document.querySelector('#requestLog');
@@ -36,4 +37,4 @@ async function load() {
     }
 }
 
-void load();
+void load().finally(finishPageLoading);

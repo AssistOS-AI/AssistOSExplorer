@@ -17,7 +17,6 @@ function settings(tab) {
     };
     modal.cacheAccessStatus = { hidden: true };
     modal.actionsEl = {};
-    modal.loadAgentSettingsData = async () => {};
     modal.updateTabUI();
     return modal;
 }
@@ -46,7 +45,7 @@ for (const status of [401, 403]) {
         assert.equal(modal.cacheTab.hidden, true);
         await modal.refreshCacheAccess();
         assert.equal(modal.getAllowedTabs().includes('cache'), false);
-        assert.equal(modal.state.activeTab, 'agents');
+        assert.equal(modal.state.activeTab, 'marketplace');
         assert.equal(modal.cacheTab.hidden, true);
         assert.equal(modal.cacheSection.panel, undefined);
         assert.equal(modal.cacheAccessStatus.hidden, false);
@@ -75,7 +74,7 @@ test('a successful protected read opens the Cache deep link and revocation remov
     assert.equal(modal.actionsEl.hidden, true);
     assert.deepEqual(modal.cacheSection.panel.cacheSnapshot, snapshot);
     modal.cacheSection.panel.dispatchEvent(new CustomEvent('cache-access-denied'));
-    assert.equal(modal.state.activeTab, 'agents');
+    assert.equal(modal.state.activeTab, 'marketplace');
     assert.equal(modal.cacheTab.hidden, true);
     assert.equal(modal.cacheSection.panel, undefined);
     assert.match(modal.cacheAccessStatus.textContent, /administrator access/);

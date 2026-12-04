@@ -44,6 +44,35 @@ test('Marketplace initial load performs one structural render after state settle
     assert.deepEqual(modal.state.marketplace.repositories, []);
 });
 
+test('Marketplace uses the application loader until data loading succeeds or fails', async t => {
+    const {MarketplaceModal} = await loadMarketplaceModal();
+    const previous = globalThis.assistOS;
+    t.after(() => {
+        if (previous === undefined) delete globalThis.assistOS;
+        else globalThis.assistOS = previous;
+    });
+    const active = new Set();
+    globalThis.assistOS = {UI: {
+        showLoading() { const token = Symbol(); active.add(token); return token; },
+        hideLoading(token) { assert.ok(active.delete(token)); },
+    }};
+    for (const fail of [false, true]) {
+        const modal = Object.create(MarketplaceModal.prototype);
+        modal.state = {};
+        modal.renderStatus = modal.syncInteractiveState = modal.renderState = () => {};
+        const data = Promise.withResolvers();
+        modal.requestMarketplace = () => data.promise;
+
+        const load = modal.loadMarketplace();
+        assert.equal(active.size, 1);
+        if (fail) data.reject(new Error('Inventory unavailable'));
+        else data.resolve({permissions: {canManage: false}});
+        await load;
+        assert.equal(active.size, 0);
+        assert.equal(modal.state.status, fail ? 'Inventory unavailable' : '');
+    }
+});
+
 test('Marketplace reads omit admin proof and mutations attach a fresh proof', async (t) => {
     const originalFetch = globalThis.fetch;
     const originalProofFetcher = globalThis.__marketplaceFetchMarketplaceProof;

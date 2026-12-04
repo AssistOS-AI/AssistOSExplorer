@@ -1,4 +1,5 @@
 import { renderLogMarkdown } from '/webchat/assets/logMarkdown.js';
+import { finishPageLoading } from './page-loading.js';
 
 const list = document.querySelector('#summaries');
 const status = document.querySelector('#summaryStatus');
@@ -30,4 +31,4 @@ async function load() {
 function schedule() { if (!stopped) timer = setTimeout(() => { if (document.hidden) schedule(); else void load(); }, 2000); }
 window.addEventListener('pagehide', () => { stopped = true; clearTimeout(timer); });
 window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; void load(); } });
-void load();
+void load().finally(finishPageLoading);

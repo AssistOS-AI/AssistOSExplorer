@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-roboteam-ready="false">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RoboTeam · Conversation skills</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="page-loading.css">
   <style>
     .conversation-skills-list { display: grid; gap: 12px; margin: 16px 0 0; padding: 0; list-style: none; }
     .conversation-skill-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
@@ -41,6 +42,7 @@
   </script>
 </head>
 <body>
+  <div class="page-loading" role="status">Loading&#8230;</div>
   <main class="shell">
     <header class="hero">
       <div>

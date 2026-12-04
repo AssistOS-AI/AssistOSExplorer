@@ -1,4 +1,5 @@
 import { drawBoard } from './workflow-board.js';
+import { finishPageLoading } from './page-loading.js';
 import { renderLog } from './log-render.js';
 import { initPageNavigation } from './page-navigation.js';
 import { initRobotMenu } from './robot-controls.js';
@@ -802,7 +803,7 @@ document.addEventListener('keydown', event => {
     }
 });
 
-await render();
+await render().finally(finishPageLoading);
 function observationError(error) {
     setMessage(error.message, true);
     if ([401, 403, 404].includes(error.statusCode)) liveUpdates?.dispose();

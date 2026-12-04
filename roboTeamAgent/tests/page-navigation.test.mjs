@@ -33,6 +33,28 @@ test('dashboard signals readiness after initial data and view restoration reach 
     assert.equal(config.toolbarModal.loadingSelector, '[data-roboteam-ready="false"]');
 });
 
+test('workflow history stays loading until the initial request returns or fails', async () => {
+    const source = await readFile(new URL('../public/flows.js', import.meta.url), 'utf8');
+    const load = source.slice(source.lastIndexOf('\ntry {'));
+    const finish = (await readFile(new URL('../public/page-loading.js', import.meta.url), 'utf8'))
+        .replace('export function', 'function');
+    for (const fail of [false, true]) {
+        const request = Promise.withResolvers();
+        const dataset = { roboteamReady: 'false' };
+        const message = { textContent: '', classList: { add() {} } };
+        const ready = vm.runInNewContext(`${finish}\n(async () => { ${load} })()`, {
+            api: () => request.promise, message, navigation: {}, list: { replaceChildren() {} },
+            flowItem: () => {}, document: { documentElement: { dataset }, querySelector: () => ({}) },
+        });
+        assert.equal(dataset.roboteamReady, 'false');
+        if (fail) request.reject(new Error('Workflow history unavailable'));
+        else request.resolve({ flows: [] });
+        await ready;
+        assert.equal(dataset.roboteamReady, 'true');
+        assert.equal(message.textContent, fail ? 'Workflow history unavailable' : 'No flow executions yet.');
+    }
+});
+
 function link(href) {
     return { href, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; } };
 }

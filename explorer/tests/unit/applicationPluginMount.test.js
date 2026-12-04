@@ -538,6 +538,10 @@ test('Tools new-tab links use panel identity or iframe page and never invoke the
             assert.deepEqual([...href.searchParams], [['panel', `${agent}/${id}`], ['panelView', 'standalone']]);
         }
         const direct = new FakeNode('div');
+        syncPluginNewTabLink(mount, { agent: 'explorer', id: 'marketplace', label: 'Marketplace',
+            toolbarModal: { mode: 'component', component: 'settings-modal', props: { tab: 'marketplace' } },
+        }, 'file-exp:toolbar-plugins-dropdown', location);
+        assert.deepEqual([...new URL(link.getAttribute('href')).searchParams], [['settings', 'marketplace']]);
         syncPluginNewTabLink(direct, plugin, 'file-exp:toolbar', location);
         assert.equal(direct.childNodes.length, 0);
     } finally {
