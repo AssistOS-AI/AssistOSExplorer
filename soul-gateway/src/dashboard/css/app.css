@@ -2,6 +2,54 @@
     display: none !important;
 }
 
+/* DaisyUI uses the dialog as the overlay and its modal-box as the surface. */
+html[data-theme] dialog.modal:has(> .modal-box) {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+html[data-theme] dialog.modal.modal-open:has(> .modal-box) {
+    background: rgba(15, 23, 42, 0.5);
+    backdrop-filter: blur(4px);
+}
+
+html[data-theme="dark"] dialog.modal.modal-open:has(> .modal-box) {
+    background: rgba(2, 6, 23, 0.7);
+    backdrop-filter: blur(6px) saturate(110%);
+}
+
+html[data-theme] dialog.modal > .modal-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xl);
+    padding: var(--space-xl);
+}
+
+.modal-box > .modal-header {
+    margin-bottom: var(--space-md);
+}
+
+.modal-box .modal-actions {
+    margin-top: var(--space-md);
+}
+
+.modal-box .modal-actions:has(> .sg-modal-delete) {
+    justify-content: space-between;
+}
+
+.modal-box .sg-modal-delete {
+    color: var(--danger);
+}
+
 .mockup-code {
     background: var(--surface-soft);
     border-radius: 0.5rem;

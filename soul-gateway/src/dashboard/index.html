@@ -2082,19 +2082,23 @@
                                 <!-- Chart Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-chart"
                                     :class="{'modal-open': showChart}"
                                 >
                                     <div class="modal-box max-w-3xl">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Error Rates Over Time
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-chart">
+                                                Error Rates Over Time
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="closeChart()"></button>
+                                        </div>
                                         <canvas
                                             x-ref="errorChart"
                                             height="200"
                                         ></canvas>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn"
+                                                class="gray-button"
                                                 @click="closeChart()"
                                             >
                                                 Close
@@ -2386,12 +2390,16 @@
                                 <!-- Create Provider Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-create-provider"
                                     :class="{'modal-open': showProviderCreate}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Add Provider
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-create-provider">
+                                                Add Provider
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showProviderCreate = false"></button>
+                                        </div>
                                         <div class="form-control">
                                             <label class="label"
                                                 ><span class="label-text"
@@ -2598,15 +2606,15 @@
                                                 placeholder="sk-..."
                                             />
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showProviderCreate = false"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="create()"
                                             >
                                                 Create
@@ -2622,12 +2630,16 @@
                                 <!-- Edit Provider Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-edit-provider"
                                     :class="{'modal-open': showEdit}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Edit Provider
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-edit-provider">
+                                                Edit Provider
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showEdit = false; editing = null"></button>
+                                        </div>
                                         <div class="form-control">
                                             <label class="label"
                                                 ><span class="label-text"
@@ -2720,15 +2732,15 @@
                                                 />
                                             </label>
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showEdit = false; editing = null"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveEdit()"
                                             >
                                                 Save
@@ -2744,15 +2756,19 @@
                                 <!-- Discover Models Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-discover-models"
                                     :class="{'modal-open': showDiscover}"
                                 >
                                     <div class="modal-box max-w-3xl">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Models from
-                                            <span
-                                                x-text="discoverProvider?.display_name || discoverProvider?.provider_key || ''"
-                                            ></span>
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-discover-models">
+                                                Models from
+                                                <span
+                                                    x-text="discoverProvider?.display_name || discoverProvider?.provider_key || ''"
+                                                ></span>
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showDiscover = false; discoverProvider = null"></button>
+                                        </div>
                                         <div
                                             x-show="discoveredModels === null"
                                             class="text-center py-8"
@@ -2841,9 +2857,9 @@
                                                 </tbody>
                                             </table>
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn"
+                                                class="gray-button"
                                                 @click="showDiscover = false; discoverProvider = null"
                                             >
                                                 Close
@@ -2859,13 +2875,17 @@
                                 <!-- Auth Management Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-auth"
                                     :class="{'modal-open': showAuthModal}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3
-                                            class="font-bold text-lg"
-                                            x-text="'Auth: ' + (authProvider?.display_name || authProvider?.provider_key || '')"
-                                        ></h3>
+                                        <div class="modal-header">
+                                            <h3
+                                                class="modal-title" id="sg-modal-auth"
+                                                x-text="'Auth: ' + (authProvider?.display_name || authProvider?.provider_key || '')"
+                                            ></h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="closeAuthModal()"></button>
+                                        </div>
 
                                         <!-- Status -->
                                         <div class="my-3">
@@ -3157,16 +3177,16 @@
                                         </div>
 
                                         <!-- Actions -->
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-sm btn-primary"
+                                                class="general-button"
                                                 @click="addAccount()"
                                                 :disabled="authPolling"
                                             >
                                                 Add Account
                                             </button>
                                             <button
-                                                class="btn btn-sm btn-ghost"
+                                                class="gray-button"
                                                 @click="closeAuthModal()"
                                             >
                                                 Close
@@ -3182,16 +3202,20 @@
                                 <!-- Pipeline Composer Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-composer"
                                     :class="{'modal-open': showComposer}"
                                 >
                                     <div class="modal-box max-w-4xl">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Pipeline Composer
-                                            <span
-                                                class="text-sm font-normal opacity-60"
-                                                x-text="composerProvider?.display_name || composerProvider?.provider_key || ''"
-                                            ></span>
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-composer">
+                                                Pipeline Composer
+                                                <span
+                                                    class="text-sm font-normal opacity-60"
+                                                    x-text="composerProvider?.display_name || composerProvider?.provider_key || ''"
+                                                ></span>
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showComposer = false; composerProvider = null"></button>
+                                        </div>
 
                                         <!-- Transport selector -->
                                         <div class="form-control mb-4">
@@ -3320,15 +3344,15 @@
                                             </div>
                                         </div>
 
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showComposer = false; composerProvider = null"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveComposer()"
                                             >
                                                 Save Middleware
@@ -3344,12 +3368,16 @@
                                 <!-- Binding Settings Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-binding-settings"
                                     :class="{'modal-open': bindingSettingsOpen}"
                                 >
                                     <div class="modal-box max-w-md">
-                                        <h3 class="font-bold text-lg mb-2">
-                                            Middleware Settings
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-binding-settings">
+                                                Middleware Settings
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="bindingSettingsOpen = false"></button>
+                                        </div>
                                         <p
                                             class="text-sm opacity-60 mb-3"
                                             x-text="bindingSettingsIndex >= 0 ? composerPipeline[bindingSettingsIndex]?.middlewareKey || '' : ''"
@@ -3373,15 +3401,15 @@
                                                 x-text="bindingSettingsError"
                                             ></span>
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="bindingSettingsOpen = false"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveBindingSettings()"
                                             >
                                                 Apply
@@ -3625,12 +3653,16 @@
                                 <!-- Model Create Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-create-model"
                                     :class="{'modal-open': showModelCreate}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Add Model
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-create-model">
+                                                Add Model
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showModelCreate = false"></button>
+                                        </div>
                                         <div class="form-control">
                                             <label class="label"
                                                 ><span class="label-text"
@@ -3718,15 +3750,15 @@
                                                 placeholder="Name for this model in Soul Gateway"
                                             />
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showModelCreate = false"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="createNewModel()"
                                                 :disabled="!createProvider || !createModel"
                                             >
@@ -3743,12 +3775,16 @@
                                 <!-- Model Edit Modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-edit-model"
                                     :class="{'modal-open': showModelEdit}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3 class="font-bold text-lg mb-4">
-                                            Edit Model
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-edit-model">
+                                                Edit Model
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showModelEdit = false; editingModel = null"></button>
+                                        </div>
                                         <div class="grid grid-cols-2 gap-3">
                                             <div
                                                 class="form-control col-span-2"
@@ -4025,23 +4061,23 @@
                                             </div>
                                         </div>
                                         <div
-                                            class="modal-action flex justify-between"
+                                            class="modal-actions justify-between"
                                         >
                                             <button
-                                                class="btn btn-error btn-sm"
+                                                class="gray-button sg-modal-delete"
                                                 @click="deleteModel(editingModel)"
                                             >
                                                 Delete
                                             </button>
                                             <div class="flex gap-2">
                                                 <button
-                                                    class="btn btn-sm"
+                                                    class="gray-button"
                                                     @click="showModelEdit = false; editingModel = null"
                                                 >
                                                     Cancel
                                                 </button>
                                                 <button
-                                                    class="btn btn-primary btn-sm"
+                                                    class="general-button"
                                                     @click="saveModel()"
                                                 >
                                                     Save
@@ -4187,13 +4223,17 @@
 
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-tier"
                                     :class="{'modal-open': showTierModal}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3
-                                            class="font-bold text-lg"
-                                            x-text="editingTier ? 'Edit Tier' : 'Add Tier'"
-                                        ></h3>
+                                        <div class="modal-header">
+                                            <h3
+                                                class="modal-title" id="sg-modal-tier"
+                                                x-text="editingTier ? 'Edit Tier' : 'Add Tier'"
+                                            ></h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showTierModal = false; editingTier = null; resetForm()"></button>
+                                        </div>
                                         <div class="form-control mt-4">
                                             <label class="label"><span class="label-text">Name</span></label>
                                             <input
@@ -4270,16 +4310,16 @@
                                             </div>
                                         </div>
 
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showTierModal = false; editingTier = null; resetForm()"
                                                 type="button"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveTier()"
                                                 type="button"
                                                 x-text="editingTier ? 'Save' : 'Create'"
@@ -4298,22 +4338,22 @@
 
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-model-picker"
                                     :class="{'modal-open': showModelPicker}"
                                 >
                                     <div class="modal-box max-w-3xl">
-                                        <div
-                                            class="flex justify-between items-center gap-3"
-                                        >
-                                            <h3 class="font-bold text-lg">
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-model-picker">
                                                 Add Models to Tier
                                             </h3>
-                                            <input
-                                                type="text"
-                                                class="input input-bordered input-sm w-full max-w-xs"
-                                                placeholder="Search models..."
-                                                x-model="pickerSearch"
-                                            />
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showModelPicker = false; pickerSelected = []"></button>
                                         </div>
+                                        <input
+                                            type="text"
+                                            class="input input-bordered input-sm w-full max-w-xs"
+                                            placeholder="Search models..."
+                                            x-model="pickerSearch"
+                                        />
                                         <div
                                             class="mt-4 max-h-[28rem] overflow-y-auto rounded-lg border border-base-300"
                                         >
@@ -4364,20 +4404,20 @@
                                                 No matching models
                                             </div>
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <span
                                                 class="text-sm opacity-50 mr-auto self-center"
                                                 x-text="pickerSelected.length + ' selected'"
                                             ></span>
                                             <button
-                                                class="btn btn-sm"
+                                                class="gray-button"
                                                 @click="showModelPicker = false; pickerSelected = []"
                                                 type="button"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary btn-sm"
+                                                class="general-button"
                                                 @click="addPickerModels()"
                                                 :disabled="pickerSelected.length === 0"
                                                 type="button"
@@ -4417,12 +4457,16 @@
                                 <!-- Edit key modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-edit-key"
                                     :class="{'modal-open': showEdit}"
                                 >
                                     <div class="modal-box">
-                                        <h3 class="font-bold text-lg">
-                                            Edit API Key
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-edit-key">
+                                                Edit API Key
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showEdit = false; editing = null"></button>
+                                        </div>
                                         <div class="form-control">
                                             <label class="label">Label</label
                                             ><input
@@ -4481,15 +4525,15 @@
                                                 placeholder="Leave empty for no expiry"
                                             />
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showEdit = false; editing = null"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveEdit()"
                                             >
                                                 Save
@@ -4504,12 +4548,16 @@
                                 <!-- Create key modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-create-key"
                                     :class="{'modal-open': showCreateKey}"
                                 >
                                     <div class="modal-box">
-                                        <h3 class="font-bold text-lg">
-                                            Create user key
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-create-key">
+                                                Create user key
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showCreateKey = false"></button>
+                                        </div>
                                         <template x-if="!newUserKey">
                                             <div>
                                                 <div class="form-control">
@@ -4597,15 +4645,15 @@
                                                     x-show="createKeyError"
                                                     x-text="createKeyError"
                                                 ></p>
-                                                <div class="modal-action">
+                                                <div class="modal-actions">
                                                     <button
-                                                        class="btn btn-ghost"
+                                                        class="gray-button"
                                                         @click="showCreateKey = false"
                                                     >
                                                         Cancel
                                                     </button>
                                                     <button
-                                                        class="btn btn-primary"
+                                                        class="general-button"
                                                         @click="submitCreateKey()"
                                                     >
                                                         Create
@@ -4626,15 +4674,15 @@
                                                     class="key-reveal block bg-base-200 p-3 rounded font-mono text-xs break-all mt-3"
                                                     x-text="newUserKey"
                                                 ></code>
-                                                <div class="modal-action">
+                                                <div class="modal-actions">
                                                     <button
-                                                        class="btn btn-ghost"
+                                                        class="gray-button"
                                                         @click="navigator.clipboard.writeText(newUserKey)"
                                                     >
                                                         Copy
                                                     </button>
                                                     <button
-                                                        class="btn btn-primary"
+                                                        class="general-button"
                                                         @click="showCreateKey = false"
                                                     >
                                                         Done
@@ -4801,13 +4849,17 @@
                                 </div>
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-rule"
                                     :class="{'modal-open': showRuleEditor}"
                                 >
                                     <div class="modal-box">
-                                        <h3
-                                            class="font-bold text-lg"
-                                            x-text="editing ? 'Edit Rule' : 'Add Rule'"
-                                        ></h3>
+                                        <div class="modal-header">
+                                            <h3
+                                                class="modal-title" id="sg-modal-rule"
+                                                x-text="editing ? 'Edit Rule' : 'Add Rule'"
+                                            ></h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showRuleEditor = false; editing = null"></button>
+                                        </div>
                                         <div class="form-control">
                                             <label class="label">Pattern</label
                                             ><input
@@ -4838,15 +4890,15 @@
                                                 x-model="form.description"
                                             />
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showRuleEditor = false; editing = null"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="save()"
                                             >
                                                 Save
@@ -5171,12 +5223,16 @@
                                 <!-- Settings modal -->
                                 <dialog
                                     class="modal"
+                                    aria-labelledby="sg-modal-middleware-settings"
                                     :class="{'modal-open': showSettings}"
                                 >
                                     <div class="modal-box max-w-lg">
-                                        <h3 class="font-bold text-lg">
-                                            Configure Middleware
-                                        </h3>
+                                        <div class="modal-header">
+                                            <h3 class="modal-title" id="sg-modal-middleware-settings">
+                                                Configure Middleware
+                                            </h3>
+                                            <button type="button" class="close shrink-0" aria-label="Close" title="Close" @click="showSettings = false"></button>
+                                        </div>
                                         <p
                                             class="text-sm opacity-70 mb-2"
                                             x-text="'Settings for: ' + (editingAssignment?.model?.model_key || editingAssignment?.model?.name || '')"
@@ -5192,15 +5248,15 @@
                                                 x-text="settingsError"
                                             ></span>
                                         </div>
-                                        <div class="modal-action">
+                                        <div class="modal-actions">
                                             <button
-                                                class="btn btn-ghost"
+                                                class="gray-button"
                                                 @click="showSettings = false"
                                             >
                                                 Cancel
                                             </button>
                                             <button
-                                                class="btn btn-primary"
+                                                class="general-button"
                                                 @click="saveSettings()"
                                             >
                                                 Save
