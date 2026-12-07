@@ -360,6 +360,34 @@ test('agent schedules are generic, idempotent and isolated by signed caller', as
     assert.equal(f.service.schedules.listSync().length,1);
 });
 
+test('agent schedule reads expose execution progress without private context or mutations', async t => {
+    const { agentSchedule } = await import('../server/roboflow/agent-schedules.mjs');
+    const f = await fixture(t), actor = 'agent:example/producer', key = 'progress';
+    const created = await agentSchedule(f.service, actor, { operation: 'upsert-schedule', key,
+        workflowTypeId: 'scheduled', objective: 'Review', privateContext: 'private-token',
+        timing: { kind: 'interval', everyMinutes: 60 }, enabled: true });
+    const read = () => agentSchedule(f.service, actor, { operation: 'get-schedule', key });
+    assert.equal(created.schedule.executionStatus, null);
+    f.advance(60); await f.service.scheduler.tick();
+    assert.equal((await read()).schedule.executionStatus, 'running');
+    f.advance(60); await f.service.scheduler.tick();
+    const job = f.service.schedules.getSync(created.schedule.id);
+    assert.equal(job.lastOutcome, 'skipped');
+    assert.equal((await read()).schedule.executionStatus, 'running');
+    await f.service.store.update(job.lastFlowId, flow => { flow.status = 'completed'; });
+    assert.equal((await read()).schedule.executionStatus, 'completed');
+    f.service.schedules.saveSync({ ...job, lastOutcome: 'failed', lastError: 'private-error' });
+    assert.equal((await read()).schedule.executionStatus, 'failed');
+    f.service.schedules.saveSync({ ...job, pendingLaunch: { token: 'private-claim' } });
+    const before = f.service.schedules.getSync(job.id);
+    const result = await read();
+    assert.equal(result.schedule.executionStatus, 'launching');
+    assert.deepEqual(f.service.schedules.getSync(job.id), before);
+    assert.deepEqual(Object.keys(result.schedule).sort(), ['enabled', 'executionStatus', 'id', 'nextRunAt', 'revision']);
+    assert.doesNotMatch(JSON.stringify(result), /private-|lastFlowId|objective/);
+    assert.equal((await agentSchedule(f.service, 'agent:other/producer', { operation: 'get-schedule', key })).schedule, null);
+});
+
 test('disabling an agent schedule does not revalidate its workflow', async t => {
     const { agentSchedule } = await import('../server/roboflow/agent-schedules.mjs');
     const f = await fixture(t), actor = 'agent:example/producer';

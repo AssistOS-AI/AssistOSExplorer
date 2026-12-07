@@ -5,7 +5,13 @@ export async function agentSchedule(service, principal, input) {
     if (!/^agent:[^/]+\/[^/]+$/.test(principal || '')) throw invalid('Verified agent identity required');
     if (typeof input.key !== 'string' || !input.key.trim() || input.key.length > 200) throw invalid('Use a stable schedule key');
     const current = service.schedules.listSync().find(job => job.agentPrincipal === principal && job.agentKey === input.key);
-    const summary = job => job ? { id: job.id, enabled: job.enabled, revision: job.revision, nextRunAt: job.nextRunAt } : null;
+    const summary = job => {
+        if (!job) return null;
+        const flow = job.lastFlowId ? service.store.getSync(job.lastFlowId) : null;
+        // A skipped occurrence must not hide a prior run that is still working.
+        const executionStatus = job.pendingLaunch ? 'launching' : job.lastOutcome === 'failed' ? 'failed' : flow?.status ?? null;
+        return { id: job.id, enabled: job.enabled, revision: job.revision, nextRunAt: job.nextRunAt, executionStatus };
+    };
     if (input.operation === 'get-schedule') return { schedule: summary(current) };
     if (input.operation === 'upsert-schedule') {
         const definition = { workflowTypeId: input.workflowTypeId, objective: input.objective, privateContext: input.privateContext ?? '',
