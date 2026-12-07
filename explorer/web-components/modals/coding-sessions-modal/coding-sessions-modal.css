@@ -83,7 +83,12 @@ coding-sessions-modal .coding-session-config .coding-robot-picker input.form-inp
 
 .coding-session-running { color: var(--success); }
 
-coding-sessions-modal .coding-session-content { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 10px 14px; min-width: 0; }
+coding-sessions-modal .has-actions .coding-session-choice { min-height: 88px; box-sizing: border-box; }
+coding-sessions-modal .coding-session-content { --coding-session-timer-width: 72px; position: relative; display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; box-sizing: border-box; }
+coding-sessions-modal .coding-session-content:has(.coding-session-timer) { padding-right: calc(var(--coding-session-timer-width) + 14px); }
+coding-sessions-modal .coding-session-copy { display: flex; flex: 1; flex-direction: column; gap: 8px; min-width: 0; }
+coding-sessions-modal .coding-session-primary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; min-width: 0; }
+coding-sessions-modal .coding-session-users { display: flex; flex-wrap: wrap; gap: 6px 24px; min-width: 0; }
 coding-sessions-modal .coding-session-metadata { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 coding-sessions-modal .coding-session-role { font-weight: 600; margin-right: 4px; }
 coding-sessions-modal .coding-session-pill { display: inline-block; max-width: 100%; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -107,5 +112,7 @@ coding-sessions-modal .coding-timer-interval > * { flex: 1; min-width: 0; }
 coding-sessions-modal .coding-timer-form .coding-session-form-footer { gap: 12px; flex-wrap: wrap; margin-top: 0; }
 coding-sessions-modal .coding-session-actions .coding-timer-action { color: var(--text); }
 coding-sessions-modal .coding-timer-fields textarea { min-width: 0; max-width: 100%; resize: none; }
-coding-sessions-modal .coding-session-timer { display: inline-flex; align-items: center; justify-content: flex-start; flex-shrink: 0; width: 5.5em; gap: 5px; margin-left: auto; color: var(--text-soft); font-size: 13px; white-space: nowrap; }
+coding-sessions-modal .coding-session-timer { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: flex-start; width: var(--coding-session-timer-width); gap: 5px; color: var(--text-soft); font-size: 13px; white-space: nowrap; }
 coding-sessions-modal .coding-session-timer svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+coding-sessions-modal .coding-session-user { color: var(--text-soft); font-size: 12px; overflow-wrap: anywhere; }

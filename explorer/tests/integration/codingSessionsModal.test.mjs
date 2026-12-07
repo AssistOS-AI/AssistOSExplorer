@@ -18,6 +18,8 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const calls = [];
     const timerDefaults = { enabled: true, intervalMinutes: 30, prompt: 'Have you finished the current task?' };
     const timers = new Map();
+    const archived = new Map();
+    let archivedPair = false;
     const running = new Set([normal]);
     let pair = false;
     let stopped = false;
@@ -61,7 +63,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
                 }
                 if (input.action === 'overview') {
                     if (failHistory) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
-                    payload.running = running.has(normal) ? [{ id: normal, title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get(normal) || timerDefaults }] : [];
+                    payload.running = running.has(normal) ? [{ id: normal, title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', lastUsedBy: 'Ana Popescu', timer: timers.get(normal) || timerDefaults }] : [];
                     payload.refreshing = holdHistory;
                     payload.sessions = holdHistory ? [] : [{ id: 'saved', title: 'Saved conversation' }, ...Array.from({ length: 35 }, (_, i) => ({ id: `saved-${i}`, title: `History ${i}` }))].map(entry => ({ ...entry, robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get(entry.id) || timerDefaults }));
                 }
@@ -71,10 +73,25 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
                 if (input.action === 'overview' && stopped) payload.sessions.push({ id: 'stopped-native', title: 'Stopped conversation', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get('stopped-native') || timerDefaults });
                 if (input.action === 'launch' || input.action === 'open-role') payload.attach = attach;
                 if (input.action === 'create-pair') { pair = true; timers.set('pair', input.timer); running.add(supervisor); running.add(worker); payload.attach = attach; payload.worker = { terminalId: worker, attach: workerAttach }; }
-                if (input.action === 'pairs') payload.pairs = pair ? [{ id: 'pair', createdAt: 1000, timer: timers.get('pair') || timerDefaults, roles: [
+                if (input.action === 'pairs') payload.pairs = pair && !archivedPair ? [{ id: 'pair', createdAt: 1000, timer: timers.get('pair') || timerDefaults, roles: [
                     { role: 'supervisor', robotId: 'default', codingAgent: 'vibe', terminalId: supervisor, running: running.has(supervisor) },
                     { role: 'worker', robotId: 'default', codingAgent: 'claude', terminalId: worker, running: running.has(worker) },
                 ] }] : [];
+                if (input.action === 'archive') {
+                    archived.set(input.id, { id: input.id, archiveId: input.id, kind: 'session', title: input.id === normal ? 'Current work' : 'Saved conversation',
+                        robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', lastUsedBy: 'Ana Popescu', archivedAt: Date.now() });
+                    running.delete(input.id);
+                }
+                if (input.action === 'archive-pair') {
+                    archivedPair = true; running.delete(supervisor); running.delete(worker);
+                    archived.set('pair', { id: 'pair', archiveId: 'pair', kind: 'pair', archivedAt: Date.now(), roles: [
+                        { role: 'supervisor', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe' },
+                        { role: 'worker', robotId: 'default', robotName: 'Default robot', codingAgent: 'claude' },
+                    ] });
+                }
+                if (input.action === 'restore') { archived.delete(input.id); if (input.id === 'pair') archivedPair = false; }
+                if (input.action === 'archived') payload.sessions = [...archived.values()];
+                if (input.action === 'overview') payload.sessions = payload.sessions.filter(entry => !archived.has(entry.id));
             } else if (req.method === 'DELETE') running.delete(url.pathname.split('/').at(-1));
             else if (url.pathname.endsWith('/attach-tokens')) { payload.attach = attach; payload.expiresAt = Date.now() + 10000; }
             else { res.setHeader('content-type', 'text/html'); res.end('WebTTY handoff'); return; }
@@ -95,7 +112,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.goto(`${origin}/fixture`);
     page.setDefaultTimeout(10000);
-    const click = name => page.getByRole(['Coding sessions', 'Supervised sessions'].includes(name) ? 'tab' : 'button', { name, exact: true }).click();
+    const click = name => page.getByRole(['Coding sessions', 'Supervised sessions', 'Archived'].includes(name) ? 'tab' : 'button', { name, exact: true }).click();
     const opened = async action => { const next = page.waitForEvent('popup'); await action(); const tab = await next;
         await tab.waitForURL(`**/webtty/#attach=${attach}`); assert.equal(await tab.evaluate(() => window.opener), null); await tab.close(); };
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
@@ -151,6 +168,9 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await codingTab.focus(); await page.keyboard.press('ArrowRight');
     await page.waitForFunction(() => document.activeElement?.id === 'supervisedTab');
     assert.equal(await page.locator('#supervisedTab').getAttribute('aria-selected'), 'true');
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => document.activeElement?.id === 'archivedTab');
+    assert.equal(await page.locator('#archivedTab').getAttribute('aria-selected'), 'true');
     await page.keyboard.press('Home');
     await page.waitForFunction(() => document.activeElement?.id === 'codingTab');
     assert.equal(await codingTab.getAttribute('aria-selected'), 'true');
@@ -220,6 +240,29 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     const alignment = await normalRow.evaluate(row => ({ badge: row.querySelector('.coding-session-timer').getBoundingClientRect().right,
         menu: row.querySelector('summary').getBoundingClientRect().left }));
     assert.ok(alignment.menu > alignment.badge && alignment.menu - alignment.badge < 50);
+    const checkSessionLayout = async () => {
+        const layout = await normalRow.evaluate(row => {
+            const rect = selector => {
+                const { left, right, top, bottom, height } = row.querySelector(selector).getBoundingClientRect();
+                return { left, right, top, bottom, center: top + height / 2 };
+            };
+            return { robot: rect('.is-robot'), user: rect('.coding-session-user'), timer: rect('.coding-session-timer'), menu: rect('summary') };
+        });
+        assert.ok(layout.user.top >= layout.robot.bottom, 'last user is on the second line');
+        assert.ok(Math.abs(layout.user.left - layout.robot.left) < 2, 'last user starts below the robot');
+        assert.ok(Math.abs(layout.timer.center - layout.menu.center) < 2, 'timer and menu are vertically centered');
+        assert.ok(layout.menu.left > layout.timer.right && layout.menu.left - layout.timer.right < 50, 'timer stays at the right edge beside the menu');
+    };
+    await checkSessionLayout();
+    // An open Explorer tab can still hold the previous presenter while styles are updated.
+    await normalRow.evaluate(row => {
+        const content = row.querySelector('.coding-session-content');
+        const primary = row.querySelector('.coding-session-primary');
+        const users = row.querySelector('.coding-session-users');
+        primary.append(row.querySelector('.coding-session-timer'));
+        content.replaceChildren(primary, users);
+    });
+    await checkSessionLayout();
     if (process.env.CODING_TIMER_BADGES_SCREENSHOT) await page.screenshot({ path: process.env.CODING_TIMER_BADGES_SCREENSHOT });
     await page.locator('summary').first().click(); await click('Configure timer');
     assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '120');
@@ -385,6 +428,49 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await click('Refresh');
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Rebuild index' }).count(), 0);
+    // Archive a saved conversation, then a running one, using the same three-dot menu.
+    const savedToArchive = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }) });
+    await savedToArchive.locator('summary').click();
+    await savedToArchive.getByRole('button', { name: 'Archive', exact: true }).click();
+    await savedToArchive.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(await savedToArchive.count(), 0);
+    running.add(normal);
+    await click('Refresh');
+    const currentRow = page.locator('.coding-session-row').filter({ hasText: '<img src=x> Current' });
+    await currentRow.getByText('Last used by Ana Popescu').waitFor();
+    await currentRow.locator('summary').click();
+    await currentRow.getByRole('button', { name: 'Archive', exact: true }).click();
+    await currentRow.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(running.has(normal), false);
+    await click('Archived');
+    await page.getByRole('button', { name: 'Restore Saved conversation', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Restore Current work', exact: true }).waitFor();
+    assert.equal(await page.locator('.coding-session-running').count(), 0);
+    if (process.env.CODING_ARCHIVED_SCREENSHOT) await page.screenshot({ path: process.env.CODING_ARCHIVED_SCREENSHOT });
+    const archivedRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: 'Restore Saved conversation', exact: true }) });
+    await archivedRow.locator('summary').click();
+    await archivedRow.getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(archived.has('saved'), false);
+    assert.equal(running.has(normal), false);
+    pair = true; running.add(supervisor); running.add(worker);
+    await click('Supervised sessions');
+    const pairToArchive = page.locator('.coding-session-row.has-actions').first();
+    await pairToArchive.locator('summary').click();
+    await pairToArchive.getByRole('button', { name: 'Archive', exact: true }).click();
+    await pairToArchive.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(running.has(supervisor), false); assert.equal(running.has(worker), false);
+    assert.equal(await page.locator('.coding-session-row.has-actions').count(), 0);
+    await click('Archived');
+    await page.getByRole('button', { name: /Restore supervisor:/ }).click();
+    await page.waitForFunction(() => !window.presenter.busy);
+    assert.equal(archivedPair, false);
+    assert.equal(running.has(supervisor), false); assert.equal(running.has(worker), false);
+    await click('Coding sessions');
+    await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
     await page.evaluate(() => { window.assistOS.user = { roles: ['user'] }; });
     await click('Refresh');
     assert.match(await page.locator('#codingStatus').textContent(), /Administrator access/u);
