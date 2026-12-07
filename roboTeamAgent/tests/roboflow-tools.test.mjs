@@ -4,14 +4,17 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 const entry = fileURLToPath(new URL('../tools/roboflow.mjs', import.meta.url));
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { resolve, promise }; }
-async function fixture(t, operation, handler, extra = {}, metadata = {}) {
+async function fixture(t, operation, handler, extra = {}, metadata = {}, env = {}) {
     const server = http.createServer(handler);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const child = spawn(process.execPath, [entry, operation], { env: { ...process.env,
-        ROBOTEAM_SERVICE_PORT: String(server.address().port), ROBOTEAM_INTERNAL_TOKEN: 'test', ROBOTEAM_TASK_POLL_INTERVAL_MS: '50' }, stdio: ['pipe', 'pipe', 'pipe'] });
+        ROBOTEAM_SERVICE_PORT: String(server.address().port), ROBOTEAM_INTERNAL_TOKEN: 'test', ROBOTEAM_TASK_POLL_INTERVAL_MS: '50', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     const exited = once(child, 'exit');
     child.stdin.end(JSON.stringify({ input: { workflowTypeId: 'example', objective: 'Work', description: 'Generate', ...extra }, metadata }));
     t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
@@ -29,6 +32,44 @@ test('cancelling the MCP start tool stops its flow despite aborted polling', { t
     });
     await polled.promise; f.child.kill('SIGTERM');
     await paused.promise; const [code] = await f.exited; assert.equal(code, 143);
+});
+
+test('container shutdown detaches the MCP waiter without pausing its workflow', { timeout: 10000 }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flow-shutdown-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const marker = path.join(root, 'lifecycle');
+    await fs.writeFile(marker, '');
+    const polled = deferred(); let pauses = 0;
+    const id = 'flow_123456789012345678901234';
+    const f = await fixture(t, 'start-flow', (req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url.endsWith('/pause')) pauses++;
+        if (req.url.includes('?logs=')) polled.resolve();
+        res.end(JSON.stringify({ flow: { id, status: 'running' } }));
+    }, {}, {}, { ROBOTEAM_LIFECYCLE_FILE: marker });
+    await polled.promise;
+    await fs.writeFile(marker, 'stopping\n');
+    f.child.kill('SIGTERM');
+    const [code] = await f.exited;
+    assert.equal(code, 143); assert.equal(pauses, 0);
+});
+
+test('the MCP waiter stays attached while a workflow automatically recovers', { timeout: 10000 }, async t => {
+    let polls = 0;
+    const id = 'flow_123456789012345678901234';
+    const f = await fixture(t, 'start-flow', (req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (!req.url.includes('?logs=')) return res.end(JSON.stringify({ flow: { id, status: 'running' } }));
+        polls++;
+        const flow = polls < 3 ? { id, status: 'paused', instances: [{ state: 'paused', systemRecovery: true }] }
+            : { id, status: 'completed', result: 'Recovered result' };
+        res.end(JSON.stringify({ flow }));
+    });
+    let output = '';
+    f.child.stdout.on('data', chunk => { output += chunk; });
+    const [code] = await f.exited;
+    assert.equal(code, 0); assert.equal(polls, 3);
+    assert.equal(JSON.parse(output).status, 'completed');
 });
 
 test('cancelling MCP generation closes the HTTP request that owns its robot task', { timeout: 10000 }, async t => {

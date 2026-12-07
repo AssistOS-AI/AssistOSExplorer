@@ -29,6 +29,11 @@ case "$startup_wait_seconds" in
         exit 1 ;;
 esac
 
+# Tool cancellation and container shutdown both use TERM. Share the lifecycle
+# state before signalling children so MCP launchers can distinguish them.
+ROBOTEAM_LIFECYCLE_FILE=$(mktemp)
+export ROBOTEAM_LIFECYCLE_FILE
+
 PORT="$ROBOTEAM_MCP_PORT" sh "$agent_server_script" &
 MCP_PID="$!"
 
@@ -36,9 +41,11 @@ node "$service_main" &
 SERVICE_PID="$!"
 
 cleanup() {
+    echo stopping > "$ROBOTEAM_LIFECYCLE_FILE"
     kill "$SERVICE_PID" "$MCP_PID" 2>/dev/null || true
     wait "$SERVICE_PID" 2>/dev/null || true
     wait "$MCP_PID" 2>/dev/null || true
+    rm -f "$ROBOTEAM_LIFECYCLE_FILE"
 }
 
 # Ploinky's targeted restart sends TERM and accepts only exit 0 as the
@@ -51,6 +58,7 @@ drain() {
     set +e
     trap '' HUP INT TERM
     echo "RoboTeam received TERM; stopping service and AgentServer" >&2
+    echo stopping > "$ROBOTEAM_LIFECYCLE_FILE"
     kill -TERM "$SERVICE_PID" "$MCP_PID" 2>/dev/null
     drain_status=0
     for child_pid in "$SERVICE_PID" "$MCP_PID"; do
@@ -65,6 +73,7 @@ drain() {
     fi
     # Both children are reaped; cleanup must not signal their recycled PIDs.
     trap - EXIT
+    rm -f "$ROBOTEAM_LIFECYCLE_FILE"
     exit "$drain_status"
 }
 trap 'exit 130' INT

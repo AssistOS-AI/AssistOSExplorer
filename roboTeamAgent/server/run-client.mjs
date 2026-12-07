@@ -35,6 +35,12 @@ function unavailable(error) {
     return false;
 }
 
+export function isRoboWorkUnavailable(error) {
+    if (error?.roboWorkToolFailure) return error.code === 'SERVICE_UNAVAILABLE';
+    return unavailable(error) || STARTUP_TRANSIENT_STATUSES.has(error?.statusCode ?? error?.status)
+        || ['ROBOWORK_UNAVAILABLE', 'SERVICE_UNAVAILABLE'].includes(error?.code);
+}
+
 export async function loadAgentClient(env = process.env) {
     const root = String(env.PLOINKY_AGENT_LIB_DIR || '/Agent');
     const file = path.join(root, 'client/AgentMcpClient.mjs');
@@ -53,7 +59,7 @@ function toolFailure(result) {
 function toolError(result) {
     const failure = { ...toolFailure(result), ...result };
     return Object.assign(new Error(failure.message || failure.error || 'RoboWork request failed'), {
-        code: failure.code || 'ROBOWORK_FAILED', statusCode: failure.statusCode || 502,
+        code: failure.code || 'ROBOWORK_FAILED', statusCode: failure.statusCode || 502, roboWorkToolFailure: true,
     });
 }
 
@@ -146,7 +152,7 @@ const TERMINAL = new Set(['completed', 'failed', 'stopped', 'interrupted', 'exit
 // Owns only the observation of a resident RoboWork run. Disconnecting this
 // handle leaves the run alive; explicit kill is the only remote stop path.
 export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, attach = false,
-    onCallback, wait = delay } = {}) {
+    onCallback, wait = delay, waitForService = false } = {}) {
     if (!input?.runId) throw new Error('A RoboWork run id is required');
     if (!attach) await client.call('run_start', input);
     const runId = input.runId;
@@ -154,6 +160,7 @@ export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, a
     Object.assign(child, { remote: { runId, replayed: attach }, stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null });
     let finished = false;
     let disconnected = false;
+    let pendingStop = null;
     let inputs = Promise.resolve();
     const callbacks = new Map();
     const finish = (code, signal, error) => {
@@ -176,7 +183,10 @@ export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, a
     });
     child.kill = (signal = 'SIGTERM') => {
         if (finished || disconnected) return false;
-        void client.call('run_stop', { runId, signal }).catch(error => child.emit('stop-error', error));
+        pendingStop = signal;
+        void client.call('run_stop', { runId, signal }).then(() => {
+            if (pendingStop === signal) pendingStop = null;
+        }).catch(error => child.emit('stop-error', error));
         child.killed = true;
         return true;
     };
@@ -196,6 +206,11 @@ export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, a
             try {
                 const result = await client.call('run_read', { runId, after, waitMs: 100, maxBytes: 1024 * 1024 });
                 failures = 0;
+                if (pendingStop && !TERMINAL.has(result.state)) {
+                    const signal = pendingStop;
+                    await client.call('run_stop', { runId, signal });
+                    if (pendingStop === signal) pendingStop = null;
+                }
                 const records = result.records || [];
                 for (const record of records) {
                     if (!Number.isSafeInteger(record.seq) || record.seq <= after) continue;
@@ -219,6 +234,12 @@ export async function spawnRoboWorkRun({ client = new RoboWorkClient(), input, a
                 await wait(idleMs);
             } catch (error) {
                 if (disconnected) return;
+                // A controller/router outage is not evidence that the resident run ended.
+                // Keep observing the same run; never replay run_start on a transport error.
+                if (waitForService && isRoboWorkUnavailable(error)) {
+                    await wait(2000);
+                    continue;
+                }
                 if (error.code === 'UNKNOWN_RUN' || ++failures >= 6) return finish(null, null, error);
                 await wait(Math.min(2000, 250 * 2 ** failures));
             }

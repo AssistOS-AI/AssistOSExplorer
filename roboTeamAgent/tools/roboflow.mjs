@@ -1,4 +1,5 @@
 import process from 'node:process';
+import fs from 'node:fs';
 
 const TASK_POLL_INTERVAL_MS = Math.max(50, Math.min(5000, Number(process.env.ROBOTEAM_TASK_POLL_INTERVAL_MS) || 500));
 const FLOW_TERMINAL = new Set(['completed', 'failed', 'paused', 'terminated']);
@@ -74,6 +75,13 @@ async function startFlowUntilTerminal({ body, user }) {
     const cancelFlow = () => {
         if (terminating) return;
         terminating = true;
+        // The workflow belongs to the resident service. Losing its MCP waiter
+        // during a container lifecycle operation must not become a user pause.
+        if (process.env.ROBOTEAM_LIFECYCLE_FILE) {
+            try {
+                if (fs.readFileSync(process.env.ROBOTEAM_LIFECYCLE_FILE, 'utf8').trim() === 'stopping') process.exit(143);
+            } catch { /* An ordinary tool cancellation still pauses its workflow. */ }
+        }
         void request(`/api/roboflow/flows/${flowId}/pause`, { method: 'POST', user, ignoreCancellation: true })
             .catch((error) => process.stderr.write(`Could not pause RoboFlow flow: ${error?.message || error}\n`))
             .finally(() => process.exit(143));
@@ -88,7 +96,9 @@ async function startFlowUntilTerminal({ body, user }) {
             process.stderr.write(`RoboFlow task flow status: ${flow.status}.\n`);
             previousStatus = flow.status;
         }
-        if (FLOW_TERMINAL.has(flow.status)) {
+        const recovering = !flow.pauseRequested && flow.humanInput?.status !== 'pending'
+            && flow.instances?.some(phase => phase.state === 'paused' && phase.systemRecovery);
+        if (FLOW_TERMINAL.has(flow.status) && !recovering) {
             if (flow.status === 'failed') {
                 throw new Error(String(flow.error || '').trim() || `RoboFlow task flow ended ${flow.status}`);
             }

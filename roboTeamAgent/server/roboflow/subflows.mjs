@@ -95,10 +95,14 @@ export class Subflows {
                 const active = children.some(child => ['queued', 'starting', 'running', 'pausing'].includes(child.status));
                 const failed = children.find(child => ['failed', 'terminated'].includes(child.status));
                 const state = active ? 'running' : children.some(child => paused(child.status)) ? 'paused' : failed ? 'failed' : 'running';
+                const systemRecovery = state === 'paused' && children.some(child => !child.pauseRequested && child.humanInput?.status !== 'pending'
+                    && child.instances.some(phase => phase.state === 'paused' && phase.systemRecovery));
                 const error = state === 'failed' ? `Sub-workflow ${failed.id} failed: ${failed.error || 'Execution failed'}` : null;
-                if (visit.state !== state || visit.error !== error) await store.update(id, current => {
+                if (visit.state !== state || visit.error !== error || Boolean(visit.systemRecovery) !== systemRecovery) await store.update(id, current => {
                     const phase = current.instances.find(item => item.id === visit.id);
                     phase.state = state; phase.error = error;
+                    if (systemRecovery) phase.systemRecovery = true;
+                    else delete phase.systemRecovery;
                     phase.endedAt = state === 'running' ? null : new Date().toISOString();
                     this.service._derive(current);
                     if (current.status === 'failed') current.error = error;

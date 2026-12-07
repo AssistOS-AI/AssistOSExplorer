@@ -11,7 +11,7 @@ import { emailInstructions } from '../server/robot-email.mjs';
 import { normalizeWorkflow } from '../server/roboflow/graph.mjs';
 
 // A manager whose RoboWork and ALA wrapper are recorded. Every wrapper exits cleanly after reading its prompt.
-async function fixture(t, { environments = {} } = {}) {
+async function fixture(t, { environments = {}, wrapperEvent = null, wrapperExitCode = 0 } = {}) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'roboteam-task-launch-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const workspace = path.join(root, 'workspace');
@@ -31,7 +31,11 @@ async function fixture(t, { environments = {} } = {}) {
         child.stdin.on('data', chunk => { text += chunk; });
         const record = { args, env: options.env };
         spawns.push(record);
-        setImmediate(() => { record.prompt = JSON.parse(text.split('\n')[0]); child.emit('close', 0, null); });
+        setImmediate(() => {
+            record.prompt = JSON.parse(text.split('\n')[0]);
+            if (wrapperEvent) child.stderr.write(`@@ALA_EVENT@@${JSON.stringify(wrapperEvent)}\n`);
+            child.emit('close', wrapperExitCode, null);
+        });
         return child;
     };
     const agentEnvironments = { require: async ref => { required.push(ref); return { ref }; } };
@@ -39,7 +43,7 @@ async function fixture(t, { environments = {} } = {}) {
     t.after(() => manager.stopAll());
     const run = async (robot, type, request) => {
         const accepted = manager.startTask(robot, type, { cwd: workspace, task: 'Do it', ...request });
-        const finished = ['completed', 'failed'];
+        const finished = ['completed', 'failed', 'paused'];
         while (!finished.includes(manager.taskStatus(robot.id, accepted.taskId).state)) await new Promise(resolve => setTimeout(resolve, 5));
         return { accepted, status: manager.taskStatus(robot.id, accepted.taskId) };
     };
@@ -48,15 +52,28 @@ async function fixture(t, { environments = {} } = {}) {
 
 const value = (args, flag) => args[args.indexOf(flag) + 1];
 
-test('continuing a workflow sends only the current phase attempt ID to the model', async t => {
+test('only a typed service interruption marks a paused workflow task for automatic recovery', async t => {
+    for (const system of [false, true]) {
+        const f = await fixture(t, { wrapperEvent: system ? { type: 'service-interrupted' } : null, wrapperExitCode: 130 });
+        const terminals = [];
+        f.manager.setTaskObserver(event => { if (event.kind === 'terminal') terminals.push(event); });
+        const robot = { id: 'restart-a1b2c3', name: 'Restart', codingAgents: ['codex'] };
+        const { status } = await f.run(robot, 'simple', { workflowRunId: 'flow-one' });
+        assert.equal(status.state, 'paused');
+        while (!terminals.length) await new Promise(setImmediate);
+        assert.equal(terminals[0].systemInterruption === true, system);
+    }
+});
+
+test('continuing a workflow preserves its instructions and sends the continuation prompt unchanged', async t => {
     const f = await fixture(t);
     const robot = { id: 'resume-a1b2c3', name: 'Resume', codingAgents: ['codex'] };
     const { accepted } = await f.run(robot, 'simple', {
-        ca: 'codex', workflowCompletionStep: 'summary', systemPrompt: 'Keep the workflow context.',
+        ca: 'codex', systemPrompt: 'Keep the workflow context.',
     });
     const originalId = accepted.taskId;
     const runtimeTaskId = '128b86c2-34dc-4b03-8bd5-337ed14474c1';
-    assert.match(f.spawns[0].prompt.systemPrompt, new RegExp('completionId=' + originalId));
+    assert.equal(f.spawns[0].prompt.systemPrompt, 'Keep the workflow context.');
     await f.manager.resumeTask(robot, originalId, 'Continue the summary.', {runtimeTaskId});
     while (f.manager.taskStatus(robot.id, runtimeTaskId).state !== 'completed') {
         assert.notEqual(f.manager.taskStatus(robot.id, runtimeTaskId).state, 'failed');
@@ -64,8 +81,7 @@ test('continuing a workflow sends only the current phase attempt ID to the model
     }
     const {systemPrompt, prompt} = f.spawns.at(-1).prompt;
     assert.equal(systemPrompt, 'Keep the workflow context.');
-    assert.match(prompt, /^Continue the summary\./);
-    assert.deepEqual(prompt.match(/completionId=[a-f0-9-]+/g), ['completionId=' + runtimeTaskId]);
+    assert.equal(prompt, 'Continue the summary.');
 });
 
 test('an explicit task agent overrides the robot default without changing its saved selection', async t => {

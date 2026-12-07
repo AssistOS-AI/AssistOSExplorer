@@ -12,7 +12,7 @@ import test from 'node:test';
 import { RuntimeManager as RemoteRuntimeManager, runtimeManagerInternals } from '../server/runtime-manager.mjs';
 import { DESKTOP_TASK_INSTRUCTIONS } from '../copilot/src/lib/prompts.mjs';
 import { emailInstructions } from '../server/robot-email.mjs';
-import { RoboWorkClient, spawnRoboWorkRun } from '../server/run-client.mjs';
+import { RoboWorkClient, spawnRoboWorkRun, isRoboWorkUnavailable } from '../server/run-client.mjs';
 import { createPloinkyTaskContext } from '../copilot/src/lib/ploinky/ploinkyTaskContext.mjs';
 
 const preparedToolCache = {
@@ -77,12 +77,58 @@ test('attached runs replay without starting or sending prompt and disconnect nev
     assert.equal(child.kill(), false);
 });
 
+test('workflow observation survives a long service outage without starting another resident run', async () => {
+    let reads = 0, starts = 0;
+    const child = await spawnRoboWorkRun({ input: { runId: 'existing' }, attach: true, waitForService: true,
+        wait: async () => {}, client: { call: async tool => {
+            if (tool === 'run_start') starts++;
+            if (++reads <= 12) throw Object.assign(new Error('Route draining'), { statusCode: 401 });
+            return { state: 'interrupted', records: [], exit: { code: 130, signal: 'SERVICE_RESTART' } };
+        } } });
+    const outcome = await new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+    assert.deepEqual(outcome, { code: 130, signal: 'SERVICE_RESTART' });
+    assert.equal(starts, 0); assert.equal(reads, 13);
+});
+
+test('workflow observation does not retry unknown runs or authorization refusals', async () => {
+    for (const error of [Object.assign(new Error('Unknown run'), { code: 'UNKNOWN_RUN' }), Object.assign(new Error('Forbidden'), { statusCode: 403 })]) {
+        let reads = 0;
+        const child = await spawnRoboWorkRun({ input: { runId: 'existing' }, attach: true, waitForService: true,
+            wait: async () => {}, client: { call: async () => { reads++; throw error; } } });
+        child.on('error', () => {});
+        await new Promise(resolve => child.once('close', resolve));
+        assert.ok(reads <= 6);
+    }
+});
+
+test('a user stop during an outage is delivered when the same resident run becomes reachable', async () => {
+    let available = false, stopped = false, reads = 0;
+    const calls = [];
+    const child = await spawnRoboWorkRun({ input: { runId: 'existing' }, attach: true, waitForService: true,
+        wait: async () => { available = true; }, client: { call: async (tool, input) => {
+            calls.push([tool, input]);
+            if (!available) throw Object.assign(new Error('Unavailable'), { code: 'ROBOWORK_UNAVAILABLE' });
+            if (tool === 'run_stop') { stopped = true; return {}; }
+            reads++;
+            return { state: stopped ? 'exited' : 'running', records: [], ...(stopped ? { exit: { code: 130 } } : {}) };
+        } } });
+    child.kill('SIGINT');
+    assert.equal(await new Promise(resolve => child.once('close', resolve)), 130);
+    assert.equal(stopped, true); assert.equal(reads, 2);
+    assert.equal(calls.filter(([tool]) => tool === 'run_start').length, 0);
+    assert.deepEqual(calls.filter(([tool]) => tool === 'run_stop').at(-1)[1], { runId: 'existing', signal: 'SIGINT' });
+});
+
 test('MCP client never falls back locally when RoboWork refuses a call', async () => {
     const calls = [];
     const client = new RoboWorkClient({ createClient: async agent => ({ callTool: async (...args) => {
         calls.push({ agent, args }); return { isError: true, code: 'RUN_UNKNOWN', message: 'Unknown run' };
     } }) });
-    await assert.rejects(client.call('run_read', { runId: 'absent' }, { timeoutMs: 123 }), { code: 'RUN_UNKNOWN' });
+    await assert.rejects(client.call('run_read', { runId: 'absent' }, { timeoutMs: 123 }), error => {
+        assert.equal(error.code, 'RUN_UNKNOWN');
+        assert.equal(isRoboWorkUnavailable(error), false, 'a tool refusal with a default 502 is not a transport outage');
+        return true;
+    });
     assert.deepEqual(calls, [{ agent: 'roboWorkAgent', args: ['run_read', { runId: 'absent' }, { timeoutMs: 123 }] }]);
 });
 

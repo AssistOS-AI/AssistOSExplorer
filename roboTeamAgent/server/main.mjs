@@ -103,6 +103,7 @@ server.listen(port, host, () => {
     roboflow.scheduler.start();
     // Downloads must not delay service readiness; requests share this cache's pending preparations.
     runtimeManager.resumeAttachedTasks();
+    roboflow.startRecovery();
 });
 
 let shuttingDown = false;

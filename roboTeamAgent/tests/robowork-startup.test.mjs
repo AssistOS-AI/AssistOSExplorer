@@ -313,8 +313,9 @@ test('persisted flow interruption scan waits for the first successful run snapsh
     const runtime = new RuntimeManager({ workspaceRoot: os.tmpdir(), roboWork: client, robotStore: { get: async () => ({ id: 'robot-abc', name: 'A' }) } });
     const service = Object.create(RoboFlowService.prototype);
     Object.assign(service, { presets: [], bindings: new Map(), runtimeManager: runtime,
+        robotStore: {},
         registry: { initialize: async () => {} }, scheduler: { initialize() {} }, _loadPresets: async () => {},
-        store: { initialize: async () => {}, list: async () => { scans++; return [flow]; }, update: async (_id, update) => { update(flow); } } });
+        store: { initialize: async () => {}, subscribe() {}, list: async () => { scans++; return [flow]; }, update: async (_id, update) => { update(flow); } } });
     const startup = runtime.initialize().then(() => service.initialize());
     await retrying;
     assert.equal(scans, 0);

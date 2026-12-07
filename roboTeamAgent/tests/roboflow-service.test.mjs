@@ -1,6 +1,5 @@
 import { RobotExecutionHistory } from '../server/robot-execution-history.mjs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,93 +41,19 @@ async function fixture(t, options = {}) {
     return { service, robots, started, stopped, messages, resumed, root, finish };
 }
 
-test('required evidence gates linear and final phases per attempt', async t => {
+test('successful phases advance and finish using their native results without auxiliary files', async t => {
     const f = await fixture(t);
-    const gated = id => task(id, { requiresCompletionEvidence: true, effort: 'high' });
-    await f.service.createWorkflow({ ...graph(), tasks: [gated('a'), gated('b')], edges: [edge('a', 'b')] });
-    const run = () => f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
-    const writeReceipt = async (index, step, outputs = []) => {
-        const completionId = typeof index === 'number' ? f.started[index].taskId : index;
-        const file = 'artifact.json', bytes = JSON.stringify({context: 'x'.repeat(128*1024)});
-        await fs.writeFile(path.join(f.root, file), bytes);
-        await fs.mkdir(path.join(f.root, '.workflow-completion'), { recursive: true });
-        await fs.writeFile(path.join(f.root, '.workflow-completion', completionId + '.json'), JSON.stringify({
-            step, completionId, artifact: { path: file, sha256: createHash('sha256').update(bytes).digest('hex') }, outputs,
-        }));
-    };
-    const incomplete = await run();
-    assert.equal(f.started[0].request.workflowCompletionStep, 'a');
-    assert.equal(f.started[0].request.effort, 'high');
-    await f.service.store.update(incomplete.id, flow => { flow.instances[0].startedAt = new Date().toISOString(); });
-    await f.finish(0, humanReport('The work is unfinished'));
-    const continuing = await f.service.getFlow(incomplete.id);
-    const resumed = f.resumed[0].nextTaskId;
-    assert.equal(continuing.instances.length, 1);
-    assert.equal(continuing.instances[0].state, 'running');
-    assert.equal(continuing.instances[0].runtimeTaskId, resumed);
-    assert.match(f.resumed[0].prompt, /missing completion receipt/);
-    await writeReceipt(resumed, 'a');
-    await f.finish(resumed);
-    assert.equal((await f.service.getFlow(incomplete.id)).instances.length, 2);
-    const output = 'summary.html', verifiedBytes = 'Summary';
-    await fs.writeFile(path.join(f.root, output), verifiedBytes);
-    await writeReceipt(1, 'b', [{ path: output, size: verifiedBytes.length,
-        sha256: createHash('sha256').update(verifiedBytes).digest('hex') }]);
-    await fs.writeFile(path.join(f.root, output), 'Changed');
-    await f.service.store.update(incomplete.id, flow => { flow.instances[1].startedAt = new Date().toISOString(); });
-    await f.finish(1);
-    assert.match(f.resumed[1].prompt, /changed after verification/);
-    await f.finish(f.resumed[1].nextTaskId);
-    await f.finish(f.resumed[2].nextTaskId);
-    const paused = await f.service.getFlow(incomplete.id);
-    assert.equal(paused.status, 'paused');
-    assert.equal(paused.instances.length, 2);
-    assert.match(paused.instances[1].error, /missing completion receipt/);
-});
-
-test('early replies stay in the log and a phase keeps advancing while it saves progress', async t => {
-    const f = await fixture(t);
-    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { requiresCompletionEvidence: true })], edges: [] });
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { effort: 'high' }), task('b')], edges: [edge('a', 'b')] });
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
-    const evidenceDirectory = path.join(f.root, '.workflow-completion');
-    await fs.mkdir(evidenceDirectory);
-    let attempt = f.started[0].taskId;
-    for (const completedUnits of [3, 32, 66, 80]) {
-        await fs.writeFile(path.join(evidenceDirectory, attempt + '.progress.json'),
-            JSON.stringify({ step: 'a', completionId: attempt, completedUnits }));
-        await f.finish(attempt, humanReport('Work is still pending'));
-        const current = await f.service.store.get(flow.id);
-        assert.equal(current.status, 'running');
-        assert.equal(current.instances[0].completionProgress, completedUnits);
-        assert.equal(current.instances[0].latestResult, undefined);
-        attempt = current.instances[0].runtimeTaskId;
-    }
-    await fs.writeFile(path.join(f.root, 'artifact.json'), '{}');
-    await fs.writeFile(path.join(evidenceDirectory, attempt + '.json'), JSON.stringify({
-        step: 'a', completionId: attempt,
-        artifact: { path: 'artifact.json', sha256: createHash('sha256').update('{}').digest('hex') },
-    }));
-    await f.finish(attempt, humanReport('Finished'));
-    const finished = await f.service.getFlow(flow.id);
-    assert.equal(finished.status, 'completed');
-    assert.equal(await f.service.store.readOutput(flow.id, finished.instances[0].id, 'result'), humanReport('Finished'));
-});
-
-test('a verified completion route advances without a routing decision in the model response', async t => {
-    const f = await fixture(t);
-    const definition = graph();
-    definition.tasks[0].requiresCompletionEvidence = true;
-    await f.service.createWorkflow(definition);
-    const flow = await f.service.startFlow({ workflowTypeId: definition.id, folder: f.root, objective: 'Work' });
-    const completionId = f.started[0].taskId;
-    await fs.writeFile(path.join(f.root, 'artifact.json'), '{}');
-    await fs.mkdir(path.join(f.root, '.workflow-completion'));
-    await fs.writeFile(path.join(f.root, '.workflow-completion', completionId + '.json'), JSON.stringify({
-        step: 'a', completionId, nextEdgeId: 'a-c',
-        artifact: { path: 'artifact.json', sha256: createHash('sha256').update('{}').digest('hex') },
-    }));
-    await f.finish(0, humanReport('Saved the required work'));
-    assert.deepEqual((await f.service.getFlow(flow.id)).instances.map(instance => instance.taskId), ['a', 'c']);
+    assert.equal(f.started[0].request.effort, 'high');
+    await f.finish(0, humanReport('First phase finished'));
+    const progressing = await f.service.getFlow(flow.id);
+    assert.deepEqual(progressing.instances.map(instance => instance.state), ['completed', 'queued']);
+    await f.finish(1, humanReport('All work finished'));
+    const completed = await f.service.getFlow(flow.id);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.result, humanReport('All work finished'));
+    assert.equal(f.resumed.length, 0);
 });
 
 test('flow observers see committed phase changes even when overall status is unchanged, but never failed transactions', async t => {
@@ -468,8 +393,112 @@ test('restart pauses unfinished runs without replay and keeps saved workflow fil
     await f.service.initialize();
     const recovered = await f.service.getFlow(flow.id);
     assert.equal(recovered.status, 'paused'); assert.equal(recovered.instances[0].state, 'paused');
+    assert.equal(recovered.instances[0].systemRecovery, true);
     assert.equal(f.started.length, 1);
     assert.deepEqual((await f.service.registry.list()).map(workflow => workflow.id).sort(), ['code-development', 'default', 'example']);
+});
+
+test('restart recovery resumes only system-interrupted phases and does not repeat completed work', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ ...graph(), edges: [edge('a', 'b')] });
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.finish(0, 'First phase complete');
+    // The second phase reached a native execution before the service stopped.
+    await f.service.store.update(flow.id, current => { current.instances[1].startedAt = new Date().toISOString(); });
+    const manual = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Manual pause' });
+    await f.service.pauseFlow(manual.id);
+    await f.service.close(); await f.service.initialize();
+    await f.service.recoverInterruptedFlows();
+    await f.service.recoverInterruptedFlows();
+    const restored = await f.service.getFlow(flow.id);
+    assert.equal(restored.status, 'running');
+    assert.equal(restored.instances[0].state, 'completed');
+    assert.equal(restored.instances[1].systemRecovery, undefined);
+    assert.equal(f.resumed.length, 1);
+    assert.equal(f.resumed[0].taskId, f.started[1].taskId);
+    assert.equal((await f.service.getFlow(manual.id)).status, 'paused');
+});
+
+test('RoboWork interruption resumes the same phase while a bare 130 pause waits for the user', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.service.store.update(flow.id, current => { current.instances[0].startedAt = new Date().toISOString(); });
+    const old = f.started[0].taskId;
+    f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: old, state: 'paused', systemInterruption: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    assert.equal((await f.service.getFlow(flow.id)).instances[0].systemRecovery, true);
+    f.service.startRecovery();
+    const deadline = Date.now() + 3000;
+    while (!f.resumed.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(f.resumed.length, 1);
+    assert.equal((await f.service.getFlow(flow.id)).status, 'running');
+    // A terminal from the previous attempt cannot pause the replacement.
+    await f.finish(old, '', 'paused');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'running');
+    await f.finish(f.resumed[0].nextTaskId, '', 'paused');
+    await f.service.recoverInterruptedFlows();
+    assert.equal(f.resumed.length, 1);
+    assert.equal((await f.service.getFlow(flow.id)).status, 'paused');
+});
+
+test('automatic continuation waits for the old observer and retries admission after an outage', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.service.store.update(flow.id, current => {
+        Object.assign(current.instances[0], { state: 'paused', systemRecovery: true, startedAt: new Date().toISOString() });
+        current.status = 'paused';
+    });
+    f.service.runtimeManager.taskStatus = () => ({ state: 'running' });
+    await f.service.recoverInterruptedFlows(); assert.equal(f.resumed.length, 0);
+    f.service.runtimeManager.taskStatus = () => ({ state: 'paused' });
+    const resume = f.service.runtimeManager.resumeTask;
+    f.service.runtimeManager.resumeTask = () => { throw new Error('RoboWork unavailable'); };
+    await f.service.recoverInterruptedFlows();
+    assert.equal((await f.service.getFlow(flow.id)).instances[0].systemRecovery, true);
+    f.service.runtimeManager.resumeTask = resume;
+    await f.service.recoverInterruptedFlows();
+    assert.equal(f.resumed.length, 1);
+    assert.equal((await f.service.getFlow(flow.id)).status, 'running');
+});
+
+test('manual pause cancels pending automatic recovery, including after another restart', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.service.close(); await f.service.initialize();
+    await f.service.pauseFlow(flow.id);
+    await f.service.close(); await f.service.initialize();
+    await f.service.recoverInterruptedFlows();
+    assert.equal(f.resumed.length, 0); assert.equal(f.started.length, 1);
+    assert.equal((await f.service.getFlow(flow.id)).instances[0].systemRecovery, undefined);
+});
+
+test('restart resumes an interrupted child and its parent without launching the pending next child', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ id: 'child', name: 'Child', description: 'Child work', entryTaskId: 'work', tasks: [task('work')], edges: [] });
+    await f.service.createWorkflow({ id: 'parent', name: 'Parent', description: 'Parent work', entryTaskId: 'creator',
+        tasks: [task('creator', { creator: true }), task('end')],
+        edges: [{ id: 'delegate', sourceTaskId: 'creator', targetTaskId: 'run-workflows' },
+            { id: 'after', sourceTaskId: 'run-workflows', targetTaskId: 'end' }] });
+    const parent = await f.service.startFlow({ workflowTypeId: 'parent', objective: 'Work' });
+    await f.finish(0, '# nextEdgeId\ndelegate\n# afterWorkflowsEdgeId\nafter\n# workflow\nchild\n# prompt\nOne\n# workflow\nchild\n# prompt\nTwo');
+    const [one, two] = (await f.service.getFlow(parent.id)).instances[0].childFlowIds;
+    await f.service.store.update(one, current => { current.instances[0].startedAt = new Date().toISOString(); });
+    await f.service.close(); await f.service.initialize();
+    await f.service.recoverInterruptedFlows();
+    assert.equal((await f.service.getFlow(one)).status, 'running');
+    assert.equal((await f.service.getFlow(two)).status, 'pending');
+    assert.equal((await f.service.getFlow(parent.id)).status, 'running');
+    assert.equal(f.resumed.length, 1); assert.equal(f.started.length, 2);
+    // A real user pause still blocks the sequence through another restart.
+    await f.service.pauseFlow(one);
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    await f.service.close(); await f.service.initialize(); await f.service.recoverInterruptedFlows();
+    assert.equal((await f.service.getFlow(parent.id)).status, 'paused');
+    assert.equal((await f.service.getFlow(two)).status, 'pending');
+    assert.equal(f.resumed.length, 1);
 });
 
 test('generation rejects malformed and unknown skillset output and cancellation stops only its runtime task', async t => {

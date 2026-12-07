@@ -14,9 +14,8 @@ import { DESKTOP_TASK_INSTRUCTIONS } from '../copilot/src/lib/prompts.mjs';
 import { emailInstructions, robotEmailAddress } from './robot-email.mjs';
 import { RESUME_REOBSERVE_INSTRUCTION } from './workstation-control-adapter.mjs';
 import { CODING_AGENT_NAMES, robotCodingAgents } from './coding-agents.mjs';
-import { RoboWorkClient } from './run-client.mjs';
+import { RoboWorkClient, isRoboWorkUnavailable } from './run-client.mjs';
 import { readRegularFile } from './skill-files.mjs';
-import { completionInstruction } from './roboflow/phase-completion.mjs';
 import { availabilityFailure } from './availability-failure.mjs';
 import { recordRobotAlaFailure } from './robot-ala-failures.mjs';
 import { retryUnavailableTask } from './task-failover.mjs';
@@ -539,11 +538,9 @@ export class RuntimeManager {
             child.stdin?.on('error', () => {});
             // The task prompt is the first control record. The copilot engine adds
             // the caller's system instructions when it opens the native session.
-            const completion = completionInstruction(task.request.workflowCompletionStep, task.taskId);
-            // A resumed native session can retain its original system instructions.
-            const prompt = [task.request.task, task.request.resumeSession ? completion : ''].filter(Boolean).join('\n\n');
+            const prompt = task.request.task;
             const systemPrompt = [task.type === 'desktop' ? DESKTOP_TASK_INSTRUCTIONS : '', emailAddress ? emailInstructions(emailAddress) : '',
-                task.request.systemPrompt, task.request.resumeSession ? '' : completion].filter(Boolean).join('\n\n');
+                task.request.systemPrompt].filter(Boolean).join('\n\n');
             child.stdin?.write(`${JSON.stringify({ type: 'prompt', prompt,
                 ...(systemPrompt ? { systemPrompt } : {}) })}\n`);
             const resultDecoder = new StringDecoder('utf8');
@@ -562,6 +559,7 @@ export class RuntimeManager {
                     task.codingAgent = { agent: event.agent, model: text(event.model), effort: text(event.effort) };
                     this._emitTaskEvent({ kind: 'agent', robotId: robot.id, taskId: task.taskId, ...task.codingAgent });
                 }
+                if (event.type === 'service-interrupted') task.systemInterruption = true;
                 if (event.type === 'skill-catalog') task.skillExecution = { revision: event.revision, policyVersion: event.policyVersion };
                 // Only the identifiers of the first turn are kept, never the event body.
                 if (event.type === 'turn-started' && !task.transcriptRef
@@ -598,6 +596,10 @@ export class RuntimeManager {
             if (!task.cancelRequested) task.state = 'completed';
             task.completedAt = new Date().toISOString();
         } catch (error) {
+            if (!task.child && !task.cancelRequested && !forcedFailure && task.request.workflowRunId && isRoboWorkUnavailable(error)) {
+                task.systemInterruption = true;
+                task.state = 'paused'; task.completedAt = new Date().toISOString();
+            }
             if (forcedFailure || task.state !== 'paused') {
                 error = forcedFailure || error;
                 task.state = 'failed'; task.error = String(error?.message || error); task.completedAt = new Date().toISOString();
@@ -628,6 +630,7 @@ export class RuntimeManager {
                     state: task.state,
                     result: task.result, error: task.error || (task.resultOverflow ? 'Final response exceeds the 1 MiB limit' : null),
                     ...(forcedFailure ? { forcedFailure: true } : {}),
+                    ...(!forcedFailure && !task.cancelRequested && task.systemInterruption ? { systemInterruption: true } : {}),
                     ...(task.availabilityFailure ? { availabilityFailure: task.availabilityFailure } : {}),
                     ...(task.replacement ? { replacement: task.replacement } : {}),
                 });

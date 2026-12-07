@@ -308,7 +308,7 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
                 ...(env.ROBOTEAM_TASK_TAG ? JSON.parse(env.ROBOTEAM_TASK_TAG) : {}),
                 ...(context.ownerPrincipal ? { ownerPrincipal: context.ownerPrincipal } : {}),
                 ...(producer ? { producer } : {}) };
-            child = await spawnRoboWorkRun({ client: roboWork, attach: Boolean(savedRun), input: {
+            child = await spawnRoboWorkRun({ client: roboWork, attach: Boolean(savedRun), waitForService: execution.workflowExecution === true, input: {
                 runId: remoteRun.runId, robotId: config.robotId, cwd,
                 ala: { sessionId, turnId, permissions: permissionMode, ca: backend, resume: config.resume,
                     ...(config.session.modelOverride || execution.model || config.taskEffortApplied
@@ -387,6 +387,7 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             const error = forcedFailure || (cancelled ? interrupted() : new Error(sanitize(cause?.message || String(cause)), { cause }));
             if (!cancelled && !forcedFailure && cause?.exitCode !== undefined) error.exitCode = cause.exitCode;
             if (!cancelled && !forcedFailure && cause?.availabilityFailure) error.availabilityFailure = cause.availabilityFailure;
+            if (!controller.signal.aborted && !forcedFailure && cause?.systemInterruption === true) error.systemInterruption = true;
             liveResult = cancelled ? { status: 'stopped', reason: 'stopped' }
                 : { status: 'failed', reason: error.message, ...(Number.isSafeInteger(error.exitCode) ? { code: error.exitCode } : {}) };
             if (turn) {
@@ -544,8 +545,8 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
         }
         if (controller.signal.aborted) throw controller.signal.reason || interrupted();
         if (protocolError) throw protocolError;
+        if (outcome.signal === 'SERVICE_RESTART') throw Object.assign(interrupted(), { systemInterruption: true });
         if (outcome.code === 130) throw interrupted();
-        if (outcome.signal === 'SERVICE_RESTART') throw interrupted();
         if (outcome.code !== 0) throw Object.assign(new Error(alaFailureText(outcome.code ?? outcome.signal, diagnostics)), {
             exitCode: outcome.code, ...(!outcome.signal && child.remote?.availabilityFailure ? { availabilityFailure: child.remote.availabilityFailure } : {}),
         });

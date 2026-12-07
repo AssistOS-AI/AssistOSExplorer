@@ -13,7 +13,6 @@ import { WorkflowScheduler } from './workflow-scheduler.mjs';
 import { normalizeWorkflow, invalid, textField, graphDiagnostics, isCoordinator, resolveWorkflowObjective, assertRunnable } from './graph.mjs';
 import { coverage, matchRobot, robotSelections, discoverWorkflowSkillsets } from './skill-matching.mjs';
 import { parseRoute, parseWorkflowResponse, workflowResponseContext } from './result-parser.mjs';
-import { readPhaseProgress, verifyPhaseCompletion } from './phase-completion.mjs';
 import { generationPrompt, routingPrompt, buildWorkflowTaskPrompt, creatorPrompt } from '../../copilot/src/lib/prompts.mjs';
 import { presetGraph, readPresets } from './workflow-presets.mjs';
 import { requiredDocumentationRepository } from '../required-skills.mjs';
@@ -87,6 +86,7 @@ export class RoboFlowService {
         this.generationTasks = new Map();
     }
     async initialize() {
+        this.closed = false;
         await this.registry.initialize();
         await this.store.initialize();
         for (const preset of this.presets) if (!preset.repositories.length) this.registry.addPreset(presetGraph(preset));
@@ -108,12 +108,17 @@ export class RoboFlowService {
                 for (const instance of current.instances) {
                     if (['completed', 'failed', 'terminated'].includes(instance.state)) continue;
                     const task = recovered.get(instance.id);
-                    if (task && ['starting', 'running', 'stopping'].includes(task.remoteState)) {
+                    if (task && ['starting', 'running', 'stopping', 'exited'].includes(task.remoteState) && !current.pauseRequested
+                        && (instance.state !== 'paused' || instance.systemRecovery)) {
                         if (current.humanInput?.status !== 'pending' || current.humanInput.runtimeTaskId !== task.taskId) instance.state = 'running';
                         instance.error = null;
+                        delete instance.systemRecovery;
                     } else if (!terminal(instance.state)) {
                         instance.state = 'paused'; instance.error = 'interrupted by service restart'; instance.endedAt = new Date().toISOString();
+                        if (!current.pauseRequested && current.humanInput?.status !== 'pending') instance.systemRecovery = true;
                     }
+                    if (instance.state === 'paused' && instance.error === 'interrupted by service restart'
+                        && !current.pauseRequested && current.humanInput?.status !== 'pending') instance.systemRecovery = true;
                 }
                 this._derive(current);
             });
@@ -140,6 +145,52 @@ export class RoboFlowService {
             }
         });
         this.scheduler.initialize();
+    }
+
+    startRecovery() {
+        if (this.closed || this.recoveryTimer) return;
+        const tick = () => { void this.recoverInterruptedFlows().catch(error => console.error('[roboflow] recovery:', error.message)); };
+        this.recoveryTimer = setInterval(tick, 1000);
+        this.recoveryTimer.unref?.();
+        tick();
+    }
+
+    async recoverInterruptedFlows() {
+        if (this.closed) return;
+        if (this.recoveryPending) return this.recoveryPending;
+        this.recoveryPending = this._recoverInterruptedFlows();
+        try { await this.recoveryPending; } finally { this.recoveryPending = null; }
+    }
+
+    async _recoverInterruptedFlows() {
+        for (const snapshot of await this.store.list()) {
+            if (this.closed) return;
+            if (!snapshot.instances.some(phase => phase.state === 'paused' && (phase.systemRecovery || phase.creatorInstanceId))) continue;
+            await this._serialize(snapshot.id, async () => {
+                const flow = await this.store.get(snapshot.id);
+                if (this.closed || flow.pauseRequested || flow.status === 'terminated' || flow.humanInput?.status === 'pending') return;
+                if (flow.parentFlowId) {
+                    const parent = await this.store.get(flow.parentFlowId);
+                    if (!parent || parent.pauseRequested || parent.status === 'terminated' || parent.humanInput?.status === 'pending') return;
+                }
+                for (const instance of flow.instances.filter(item => item.systemRecovery && item.state === 'paused')) {
+                    if (isCoordinator(flow.graph.tasks.find(node => node.id === instance.taskId))) continue;
+                    // Replayed terminal output must finish before continuing the same native conversation.
+                    const task = instance.runtimeTaskId && this.runtimeManager.taskStatus?.(instance.robotId, instance.runtimeTaskId);
+                    if (task && ['queued', 'starting', 'running'].includes(task.state)) continue;
+                    try {
+                        await this._resumeInstance(flow.id, instance.id, CONTINUE_PROMPT);
+                    } catch (error) {
+                        await this.store.update(flow.id, current => {
+                            const phase = current.instances.find(item => item.id === instance.id);
+                            phase.error = `Waiting to resume after service interruption: ${error.message}`;
+                        });
+                    }
+                }
+                // Coordinators derive their state from children; they never launch another robot attempt.
+                if (!this.closed && flow.instances.some(item => item.creatorInstanceId)) await this.subflows.reconcile(flow.id);
+            });
+        }
     }
     async _repositoryRoots(preset) {
         const roots = {};
@@ -330,7 +381,6 @@ export class RoboFlowService {
             const started = await this._startTask(robot, { cwd: flow.folder, task, taskType: EXECUTION_TASK_TYPES[mode], runtimeTaskId, workflowRunId: id,
                 workflowInstanceId: instance.id, ownerPrincipal: ownerPrincipalOf(flow.ownerPrincipal), skillSets, skills,
                 ...(node.effort ? { effort: node.effort } : {}),
-                ...(node.requiresCompletionEvidence ? { workflowCompletionStep: node.id } : {}),
                 requiredWorkflowSkillsets: node.skillsets, workflowCreator: node.creator === true, allowsHumanInput: node.allowsHumanInput === true,
                 ...(mode === 'terminal' && node.environment ? { environment: node.environment } : {}),
                 systemPrompt: [node.creator ? creatorPrompt(flow.graph, node.id, await this.subflows.catalog()) : outgoing.length > 1 ? routingPrompt(flow.graph, node.id) : '',
@@ -354,7 +404,10 @@ export class RoboFlowService {
         const active = flow.instances.filter(instance => !terminal(instance.state));
         if (!active.length) return;
         if (!flow.pauseRequested && active.some(instance => instance.creatorInstanceId)) {
-            await this.store.update(id, current => { current.pauseRequested = true; });
+            await this.store.update(id, current => {
+                current.pauseRequested = true;
+                for (const phase of current.instances) delete phase.systemRecovery;
+            });
             await this.subflows.pauseChildren(flow);
         }
         const started = new Map();
@@ -380,7 +433,10 @@ export class RoboFlowService {
             const flow = await this.store.get(id);
             if (!flow) throw missing();
             if (['pending', 'completed', 'failed', 'terminated'].includes(flow.status)) return this.getFlow(id);
-            await this.store.update(id, current => { current.pauseRequested = true; });
+            await this.store.update(id, current => {
+                current.pauseRequested = true;
+                for (const phase of current.instances) delete phase.systemRecovery;
+            });
             await this.subflows.pauseChildren(flow);
             await this._fail(id, 'Paused by user', 'paused');
             return this.getFlow(id);
@@ -393,6 +449,7 @@ export class RoboFlowService {
             // Persist the irreversible gate before stopping processes or visiting children.
             await this.store.update(id, current => {
                 current.status = 'terminated'; current.pauseRequested = true;
+                for (const phase of current.instances) delete phase.systemRecovery;
                 current.terminatedAt ||= new Date().toISOString();
                 current.finishedAt = current.terminatedAt; current.error = null;
                 if (current.humanInput?.status === 'pending') current.humanInput.status = 'cancelled';
@@ -477,6 +534,7 @@ export class RoboFlowService {
             await this.store.update(id, current => {
                 const phase = current.instances.find(item => item.id === instanceId);
                 phase.state = 'queued'; phase.runtimeTaskId = null; phase.error = null; phase.endedAt = null;
+                delete phase.systemRecovery;
                 current.currentInstanceId = instanceId; current.pauseRequested = false; this._derive(current);
             });
             await this._dispatch(id, instanceId, message);
@@ -484,12 +542,13 @@ export class RoboFlowService {
         }
         const robot = await this.robotStore.get(instance.robotId);
         if (!robot) throw new Error('Robot is unavailable');
-        const previous = { runtimeTaskId: instance.runtimeTaskId, state: instance.state, error: instance.error, endedAt: instance.endedAt };
+        const previous = { runtimeTaskId: instance.runtimeTaskId, state: instance.state, error: instance.error, endedAt: instance.endedAt, systemRecovery: instance.systemRecovery };
         const runtimeTaskId = crypto.randomUUID();
         await this.store.update(id, current => {
             const visit = current.instances.find(item => item.id === instanceId);
             if (humanInputId) current.humanInput = { ...current.humanInput, status: 'answered', answer: message.slice('My answer to your question is: '.length), answeredAt: new Date().toISOString(), answeredBy };
             visit.runtimeTaskId = runtimeTaskId; visit.state = 'running'; visit.error = null; visit.endedAt = null;
+            delete visit.systemRecovery;
             current.status = deriveFlowStatus(current.instances); current.finishedAt = null; current.error = null; current.pauseRequested = false;
         });
         this.bindings.set(runtimeTaskId, { flowId: id, instanceId, manual: true });
@@ -501,6 +560,7 @@ export class RoboFlowService {
                 const visit = current.instances.find(item => item.id === instanceId);
                 if (humanInputId) current.humanInput = flow.humanInput;
                 visit.runtimeTaskId = previous.runtimeTaskId; visit.state = previous.state; visit.error = previous.error; visit.endedAt = previous.endedAt;
+                if (previous.systemRecovery) visit.systemRecovery = true;
                 current.status = deriveFlowStatus(current.instances);
                 if (current.status !== 'running') current.finishedAt = current.finishedAt || new Date().toISOString();
             }).catch(() => {});
@@ -526,57 +586,30 @@ export class RoboFlowService {
         }
         if (event.state === 'failed') await recordWorkflowAlaFailure(this, flow, instance, event, { replacementStatus: 'none' });
         if (flow.humanInput?.status === 'pending' || (terminal(flow.status) && !binding.manual)) return;
+        if (event.systemInterruption && !flow.pauseRequested) {
+            await this.store.update(flow.id, current => {
+                const visit = current.instances.find(item => item.id === instance.id);
+                visit.state = 'paused'; visit.systemRecovery = true;
+                visit.error = 'interrupted by service restart'; visit.endedAt = new Date().toISOString();
+                this._derive(current);
+            });
+            return;
+        }
         if (await retryUnavailablePhase(this, flow, instance, event)) return;
         if (event.state === 'paused') return this._fail(flow.id, event.error || `Task ${instance.taskId} paused`, 'paused');
         if (event.state !== 'completed' || event.error) return this._fail(flow.id, event.error || `Task ${instance.taskId} ${event.state}`, 'failed');
         const node = flow.graph.tasks.find(task => task.id === instance.taskId);
-        let completion;
-        try {
-            completion = await verifyPhaseCompletion(flow.folder, node, instance.runtimeTaskId);
-        } catch (error) {
-            if (error.code !== 'phase_evidence_incomplete') throw error;
-            if (event.result) await this.store.writeOutput(flow.id, instance.id, event.result, 'log');
-            const progress = await readPhaseProgress(flow.folder, node.id, instance.runtimeTaskId);
-            return this._continueIncompletePhase(flow.id, instance, error.message, progress);
-        }
         await this.store.writeOutput(flow.id, instance.id, event.result || '', 'result');
         const outgoing = flow.graph.edges.filter(edge => edge.sourceTaskId === instance.taskId);
         const plan = node.creator ? await this.subflows.plan(flow, instance, event.result) : null;
-        const verifiedEdge = completion?.nextEdgeId === undefined ? null : outgoing.find(edge => edge.id === completion.nextEdgeId);
-        if (completion?.nextEdgeId !== undefined && !verifiedEdge) throw new Error(`Phase ${node.id} verified an invalid outgoing route`);
-        const edge = plan?.edge || verifiedEdge || (outgoing.length > 1 ? parseRoute(event.result, flow.graph, instance.taskId).edge : outgoing[0]);
+        const edge = plan?.edge || (outgoing.length > 1 ? parseRoute(event.result, flow.graph, instance.taskId).edge : outgoing[0]);
         await this._advance(flow.id, instance.id, edge, plan);
-    }
-    async _continueIncompletePhase(id, instance, reason, progress) {
-        const advanced = progress > (instance.completionProgress || 0);
-        const attempts = advanced ? 0 : instance.completionContinuations || 0;
-        const canContinue = attempts < 2;
-        await this.store.update(id, current => {
-            const visit = current.instances.find(item => item.id === instance.id);
-            visit.state = 'paused';
-            visit.endedAt = new Date().toISOString();
-            visit.error = reason;
-            if (advanced) visit.completionProgress = progress;
-            if (canContinue) visit.completionContinuations = advanced ? 0 : attempts + 1;
-            this._derive(current);
-        });
-        if (canContinue) {
-            const prompt = `${reason}. Continue the same phase and execution from the saved handoff. Reuse completed work and finish the remaining outputs before checking completion again.`;
-            try {
-                await this._resumeInstance(id, instance.id, prompt);
-            } catch (error) {
-                return this.store.update(id, current => {
-                    const visit = current.instances.find(item => item.id === instance.id);
-                    visit.error = `${reason}. Could not resume: ${error.message}`;
-                    current.error = visit.error;
-                });
-            }
-        }
     }
     async _advance(id, instanceId, edge, plan = null) {
         await this.store.update(id, current => {
             const visit = current.instances.find(item => item.id === instanceId);
             visit.state = 'completed'; visit.endedAt = new Date().toISOString(); visit.nextEdgeId = edge?.id || null;
+            delete visit.systemRecovery;
             if (edge) {
                 const next = this._instance(edge.targetTaskId, current.instances.length);
                 current.instances.push(next); current.currentInstanceId = next.id;
@@ -808,5 +841,15 @@ export class RoboFlowService {
         this.generationTasks.delete(id);
         return info;
     }
-    async close() { this.closed = true; this.store.closeObservers(); await this.scheduler.close(); clearTimeout(this.presetTimer); this.presetWake?.(); await this.presetReady?.catch(() => {}); this.store.onStatusChange = null; for (const generation of this.generations.values()) generation.reject(new Error('Service stopped')); this.generations.clear(); this.generationTasks.clear(); await Promise.allSettled(this.chains.values()); this.bindings.clear(); this.database.close(); }
+    async close() {
+        this.closed = true;
+        clearInterval(this.recoveryTimer); this.recoveryTimer = null;
+        await this.recoveryPending?.catch(() => {});
+        this.store.closeObservers(); await this.scheduler.close();
+        clearTimeout(this.presetTimer); this.presetWake?.(); await this.presetReady?.catch(() => {});
+        this.store.onStatusChange = null;
+        for (const generation of this.generations.values()) generation.reject(new Error('Service stopped'));
+        this.generations.clear(); this.generationTasks.clear();
+        await Promise.allSettled(this.chains.values()); this.bindings.clear(); this.database.close();
+    }
 }

@@ -209,7 +209,7 @@ test('cancelling one owned child interrupts only its turn and releases its execu
     const other = await h.store.createSession();
     const controller = new AbortController();
     const first = h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'APPROVAL', signal: controller.signal });
-    const rejected = assert.rejects(first, (error) => error.exitCode === 130);
+    const rejected = assert.rejects(first, (error) => error.exitCode === 130 && error.systemInterruption !== true);
     await requested.promise;
     const second = h.engine.executeTurn({ sessionId: other.sessionId, prompt: 'Unaffected session' });
     controller.abort();
@@ -217,6 +217,16 @@ test('cancelling one owned child interrupts only its turn and releases its execu
     assert.equal(h.store.loadSession(h.sessionId).messages.at(-1).status, 'interrupted');
     assert.equal((await second).session.messages.at(-1).status, 'completed');
     assert.equal((await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Resume after interruption' })).session.messages.at(-1).status, 'completed');
+});
+
+test('RoboWork shutdown carries a typed system interruption through the native engine', { timeout: 15000 }, async t => {
+    const requested = deferred();
+    const h = await harness(t, { request() { requested.resolve(); return new Promise(() => {}); } }, { execution: { workflowExecution: true } });
+    const turn = h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'APPROVAL' });
+    const rejected = assert.rejects(turn, error => error.exitCode === 130 && error.systemInterruption === true);
+    await requested.promise;
+    await h.roboWork.manager.close();
+    await rejected;
 });
 
 for (const [prompt, expected] of [['MALFORMED', /Malformed mandatory ALA event JSON/], ['NONZERO', /ALA execution failed \(7\)/]]) {

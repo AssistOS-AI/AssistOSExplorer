@@ -93,8 +93,11 @@ async function waitForFiles(paths, timeoutMs = 5000) {
 async function drainFixture(directory) {
     const fixturePath = await storageInitFixture(directory);
     const childSource = (role, variablePrefix) => `
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 process.on('SIGTERM', () => {
+    if (process.env.ROBOTEAM_LIFECYCLE_FILE) {
+        writeFileSync(${JSON.stringify(join(directory, `${role}-lifecycle`))}, readFileSync(process.env.ROBOTEAM_LIFECYCLE_FILE));
+    }
     setTimeout(() => {
         writeFileSync(${JSON.stringify(join(directory, `${role}-exited`))}, '');
         process.exit(Number(process.env.${variablePrefix}_DRAIN_EXIT || 0));
@@ -417,6 +420,7 @@ test('TERM stops the service and AgentServer and acknowledges a clean drain with
     assert.equal(result.signal, null);
     for (const filePath of fixture.exited) await access(filePath);
     assert.match(result.stderr, /RoboTeam received TERM; stopping service and AgentServer/);
+    for (const role of ['service', 'agent-server']) assert.equal((await readFile(join(directory, `${role}-lifecycle`), 'utf8')).trim(), 'stopping');
     assert.doesNotMatch(result.stderr, /RoboTeam drain failed/);
 });
 
