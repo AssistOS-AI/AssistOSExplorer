@@ -89,19 +89,150 @@ test('Changing authentication method only submits a configured method different 
     presenter.status = { robot: { credentials: { activeMethod: 'github', methods: { github: true, token: true } } } };
     let saves = 0;
     presenter.run = () => { saves++; };
-    node('method').value = 'github';
+    presenter.selectedMethod = 'github';
     await presenter.saveMethod();
     assert.equal(saves, 0);
-    node('method').value = 'token';
+    presenter.selectedMethod = 'token';
     await presenter.saveMethod();
     assert.equal(saves, 1);
-    node('method').value = 'token';
+    presenter.selectedMethod = 'token';
     presenter.status.robot.credentials.methods.token = false;
     await presenter.saveMethod();
     assert.equal(saves, 1);
-    assert.equal(node('method').value, 'token');
-    assert.equal(node('message').textContent, 'Save a token to use it for Git operations.');
+    assert.equal(presenter.selectedMethod, 'token');
+    assert.equal(node('token-settings').hidden, false);
+    assert.equal(node('github-settings').hidden, true);
+    assert.equal(node('message').textContent, '');
 });
+
+test('selecting disconnected GitHub requests a code for the inspected robot only once', async t => {
+    const calls = [];
+    const disconnected = { ...status('robot-one'), robot: { id: 'robot-one', credentials: { activeMethod: 'token', methods: { token: true } } } };
+    const pending = { userCode: 'TEST-CODE', expiresAt: Date.now() + 60000 };
+    const { presenter, node } = fixture({
+        startGithubDeviceFlow: async args => { calls.push(args); return { ok: true }; },
+        githubAuthStatus: async () => ({ github: { ...disconnected, pending } }),
+    });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    t.after(() => presenter.setContext({ visible: false }));
+    presenter.project(disconnected);
+    presenter.selectedMethod = 'github';
+    await presenter.saveMethod();
+    assert.equal(node('pending').hidden, false);
+    assert.equal(node('code').value, pending.userCode);
+    assert.equal(node('github-status').textContent, 'Not connected');
+    assert.equal(presenter.status.robot.credentials.activeMethod, 'token');
+    await presenter.saveMethod();
+    assert.deepEqual(calls, [{ robotId: 'robot-one' }]);
+});
+
+test('a failed GitHub code request retries automatically without exposing an old code', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const calls = [];
+    const { presenter, node } = fixture({ startGithubDeviceFlow: async args => {
+        calls.push(args);
+        throw new Error('GitHub unavailable');
+    } });
+    presenter.status = { robot: { id: 'robot-one', credentials: { activeMethod: 'token', methods: { token: true } } } };
+    presenter.selectedMethod = 'github';
+    await presenter.saveMethod();
+    assert.equal(node('pending').hidden, true);
+    assert.equal(node('message').textContent, 'GitHub unavailable');
+    t.mock.timers.tick(30_000);
+    assert.deepEqual(calls, [{ robotId: 'robot-one' }, { robotId: 'robot-one' }]);
+    presenter.setContext({ visible: false });
+});
+
+test('disconnecting GitHub keeps its radio selected and generates a new code even with a stored token', async t => {
+    const connected = status('robot-one');
+    connected.robot.credentials = { activeMethod: 'github', methods: { github: true, token: true } };
+    const disconnected = { ...connected, robot: { id: 'robot-one', credentials: { activeMethod: 'token', methods: { token: true } } } };
+    const calls = [];
+    let github = connected;
+    const { presenter, node } = fixture({
+        disconnectGithubAuth: async args => {
+            calls.push(['disconnect', args]);
+            github = disconnected;
+        },
+        startGithubDeviceFlow: async args => {
+            calls.push(['start', args]);
+            github = { ...disconnected, pending: { userCode: 'NEW-CODE', expiresAt: Date.now() + 60_000 } };
+        },
+        githubAuthStatus: async () => ({ github }),
+    });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    t.after(() => presenter.setContext({ visible: false }));
+    presenter.project(connected);
+    node('name').value = 'Unsaved name';
+    await presenter.disconnectGithub();
+    assert.deepEqual(calls, [['disconnect', { robotId: 'robot-one', method: 'github' }], ['start', { robotId: 'robot-one' }]]);
+    assert.equal(presenter.selectedMethod, 'github');
+    assert.equal(presenter.status.robot.credentials.activeMethod, 'token');
+    assert.equal(node('github-status').textContent, 'Not connected');
+    assert.equal(node('code').value, 'NEW-CODE');
+    assert.equal(node('name').value, 'Unsaved name');
+});
+
+test('manual regeneration replaces a live code and an expired code is replaced automatically', async t => {
+    const disconnected = { ...status('robot-one'), robot: { id: 'robot-one', credentials: {} } };
+    let pending = { userCode: 'FIRST-CODE', expiresAt: Date.now() + 60_000 };
+    let requests = 0;
+    const { presenter, node } = fixture({
+        pollGithubDeviceFlow: async () => ({ github: { ...disconnected, pending: null } }),
+        startGithubDeviceFlow: async () => {
+            pending = { userCode: `NEW-CODE-${++requests}`, expiresAt: Date.now() + 60_000 };
+        },
+        githubAuthStatus: async () => ({ github: { ...disconnected, pending } }),
+    });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    t.after(() => presenter.setContext({ visible: false }));
+    presenter.project({ ...disconnected, pending });
+    await presenter.regenerateGithubCode();
+    assert.equal(node('code').value, 'NEW-CODE-1');
+    await presenter.poll('robot-one', presenter.version);
+    assert.equal(node('code').value, 'NEW-CODE-2');
+    presenter.selectedMethod = 'token';
+    await presenter.poll('robot-one', presenter.version);
+    assert.equal(requests, 2);
+    assert.equal(node('pending').hidden, true);
+});
+
+for (const connects of [false, true]) {
+    test(`regeneration stays enabled during polling when GitHub authorization ${connects ? 'completes' : 'is pending'}`, async t => {
+        const connected = status('robot-one');
+        const disconnected = { ...connected, robot: { id: 'robot-one', credentials: {} } };
+        const pending = { userCode: 'FIRST-CODE', expiresAt: Date.now() + 60_000 };
+        let github = { ...disconnected, pending };
+        let starts = 0;
+        const response = deferred();
+        const { presenter, node } = fixture({
+            pollGithubDeviceFlow: () => response.promise,
+            githubAuthStatus: async () => ({ github }),
+            startGithubDeviceFlow: async () => {
+                starts++;
+                github = { ...disconnected, pending: { ...pending, userCode: 'NEW-CODE' } };
+            },
+        });
+        presenter.project = GitRobotCredentials.prototype.project;
+        presenter.select.replaceChildren = () => {};
+        t.after(() => presenter.setContext({ visible: false }));
+        presenter.project(github);
+
+        const polling = presenter.poll('robot-one', presenter.version);
+        assert.equal(node('regenerateGithubCode').disabled, false);
+        const regenerating = presenter.regenerateGithubCode();
+        assert.equal(starts, 0);
+
+        if (connects) github = connected;
+        response.resolve({ github });
+        await Promise.all([polling, regenerating]);
+        assert.equal(starts, connects ? 0 : 1);
+        assert.equal(node('code').value, connects ? '' : 'NEW-CODE');
+    });
+}
 
 test('completed GitHub login fills untouched identity fields while preserving a typed name', async () => {
     const connected = status('robot-one');
@@ -127,12 +258,59 @@ test('completed GitHub login updates both untouched identity fields and leaves n
     presenter.project = GitRobotCredentials.prototype.project;
     presenter.select.replaceChildren = () => {};
     presenter.status = status('robot-one');
-    node('method').options = [{ value: 'github', disabled: true }, { value: 'token', disabled: true }];
     await presenter.poll('robot-one', presenter.version);
     assert.equal(node('name').value, 'GitHub Name');
     assert.equal(node('email').value, 'github@example.com');
     assert.equal(node('saveIdentity').disabled, true);
-    assert.ok(node('method').options.every(option => !option.disabled));
+});
+
+test('one selector follows the saved method after setup completes', async () => {
+    const { presenter, node } = fixture();
+    const connected = status('robot-one');
+    connected.robot.credentials.activeMethod = 'github';
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    presenter.project(connected);
+    assert.equal(presenter.selectedMethod, 'github');
+    assert.equal(node('github-settings').hidden, false);
+    assert.equal(node('token-settings').hidden, true);
+
+    presenter.selectedMethod = 'token';
+    await presenter.saveMethod();
+    presenter.project(connected);
+    assert.equal(node('github-settings').hidden, true);
+    assert.equal(node('token-settings').hidden, false);
+    assert.equal(presenter.selectedMethod, 'token');
+    assert.equal(node('token-hint').hidden, false);
+    assert.equal(presenter.status.robot.credentials.activeMethod, 'github');
+
+    presenter.project({ ...connected, robot: { id: 'robot-one', credentials: { activeMethod: 'token', methods: { github: true, token: true } } } });
+    assert.equal(presenter.selectedMethod, 'token');
+    assert.equal(presenter.status.robot.credentials.activeMethod, 'token');
+    assert.equal(node('token-hint').hidden, true);
+});
+
+test('opening an unconfigured robot defaults to GitHub without replacing a saved token', async () => {
+    const calls = [];
+    let credentials = { activeMethod: 'token', methods: {} };
+    const { presenter } = fixture({
+        startGithubDeviceFlow: async args => {
+            calls.push(args.robotId);
+            return { ok: true };
+        },
+        githubAuthStatus: async () => ({ github: { ...status('robot-one'), robot: { id: 'robot-one', credentials } } }),
+    });
+    presenter.project = GitRobotCredentials.prototype.project;
+    presenter.select.replaceChildren = () => {};
+    await presenter.inspectRobot();
+    assert.equal(presenter.selectedMethod, 'github');
+    assert.deepEqual(calls, ['robot-one']);
+
+    credentials = { activeMethod: 'token', methods: { token: true } };
+    await presenter.inspectRobot();
+    assert.equal(presenter.selectedMethod, 'token');
+    assert.deepEqual(calls, ['robot-one']);
+    presenter.setContext({ visible: false });
 });
 
 test('save buttons follow valid changes, reverted drafts, and busy state', () => {
@@ -166,10 +344,9 @@ test('save buttons follow valid changes, reverted drafts, and busy state', () =>
 });
 
 test('Copy and Open link opens verification before the clipboard promise settles', async t => {
-    const { presenter, node } = fixture();
+    const { presenter } = fixture();
     const clipboard = deferred();
     presenter.status.pending = { userCode: 'TEST-CODE' };
-    node('verification-link').href = 'https://github.com/login/device';
     const calls = [];
     presenter.copyGithubCode = () => { calls.push('copy'); return clipboard.promise; };
     const previousWindow = globalThis.window;

@@ -271,7 +271,7 @@ git-panel {
     font-size: 1rem;
     color: var(--text);
     border-radius: 10px;
-    padding: 6px 10px;
+    padding: 0px 10px;
 }
 
 .git-panel .icon-button:hover {
