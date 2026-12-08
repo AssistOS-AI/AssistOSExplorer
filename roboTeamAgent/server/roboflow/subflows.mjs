@@ -1,6 +1,7 @@
 import { parseWorkflowResponse, routeFromResponse, workflowResponseContext } from './result-parser.mjs';
 import { hasCreators, isCoordinator, invalid, textField, workflowCatalogEntry, runProblems, assertRunnable } from './graph.mjs';
 import { EXECUTION_TYPES } from './constants.mjs';
+import { responseError } from './markdown-response.mjs';
 
 const paused = state => state === 'paused';
 const finished = state => ['completed', 'failed', 'terminated'].includes(state);
@@ -18,19 +19,22 @@ export class Subflows {
         if (!isCoordinator(flow.graph.tasks.find(task => task.id === edge.targetTaskId))) return { edge };
         if (flow.parentFlowId) throw invalid('Sub-workflows cannot delegate workflows');
         const after = flow.graph.edges.find(item => item.id === response.afterWorkflowsEdgeId && item.sourceTaskId === edge.targetTaskId);
-        if (!after) throw invalid('afterWorkflowsEdgeId must leave Run workflows');
-        if (!Array.isArray(response.workflows) || response.workflows.length < 1 || response.workflows.length > 100) throw invalid('A task that allows sub-flows must choose 1 to 100 workflows');
+        if (!after) throw responseError(`afterWorkflowsEdgeId must leave Run workflows; choose one of: ${flow.graph.edges.filter(item => item.sourceTaskId === edge.targetTaskId).map(item => item.id).join(', ')}`);
+        if (!Array.isArray(response.workflows) || response.workflows.length < 1 || response.workflows.length > 100) throw responseError('workflows must contain 1 to 100 child records; start each record with # workflow followed by its workflowTypeId');
         const plans = [];
-        for (const item of response.workflows) {
-            if (!item || typeof item.workflowTypeId !== 'string') throw invalid('workflowTypeId is required');
+        for (const [index, item] of response.workflows.entries()) {
+            if (!item || typeof item.workflowTypeId !== 'string' || !item.workflowTypeId.trim()) throw responseError(`workflows[${index}].workflowTypeId is required and must be a nonempty string`);
             const graph = await this.service.registry.get(item.workflowTypeId);
             if (!graph || hasCreators(graph) || graph.tasks.some(isCoordinator)) throw invalid('Child workflow must exist and contain no tasks that allow sub-flows');
             assertRunnable(graph);
-            if (graph.kind === 'default' ? !EXECUTION_TYPES.includes(item.executionType) : item.executionType !== undefined) throw invalid('executionType is required only for default child workflows');
+            if (graph.kind === 'default' ? !EXECUTION_TYPES.includes(item.executionType) : item.executionType !== undefined) throw responseError(`workflows[${index}].executionType ${graph.kind === 'default' ? `must be one of: ${EXECUTION_TYPES.join(', ')}` : 'must be omitted for a non-default child workflow'}`);
+            let objective;
+            try { objective = textField(item.prompt, 'child prompt', 32768, true); }
+            catch { throw responseError(`workflows[${index}].prompt must be nonempty text of at most 32768 characters; place it after the # workflow heading`); }
             // Independent batches record an unavailable child at dispatch instead of failing the creator.
             // Dispatch still enforces the exact inherited robot restriction.
             if (!flow.graph.tasks.find(task => task.id === instance.taskId)?.continueOnChildFailure) await this.service.assertRestrictedRobot(graph, item.executionType, flow.restrictToRobot);
-            plans.push({ graph, objective: textField(item.prompt, 'child prompt', 32768, true),
+            plans.push({ graph, objective,
                 ...(graph.kind === 'default' ? { executionType: item.executionType } : {}) });
         }
         return { edge, afterEdgeId: after.id, plans };

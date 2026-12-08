@@ -1,6 +1,5 @@
 import { withoutSummaryBlocks, summaryRanges } from '../../shared/impact-summary.mjs';
-import { invalid } from './graph.mjs';
-import { parseJsonObject, parseStructuredResponse } from './markdown-response.mjs';
+import { parseJsonObject, parseStructuredResponse, responseError } from './markdown-response.mjs';
 
 const decisionSchema = {
     fields: {
@@ -44,14 +43,22 @@ export function extractJson(source) {
 
 export function parseWorkflowResponse(source, { generation = false } = {}) {
     const schema = generation ? generationSchema : decisionSchema;
-    return parseStructuredResponse(resultSource(source), schema);
+    try {
+        return parseStructuredResponse(resultSource(source), schema);
+    } catch (error) {
+        if (error.code === 'WORKFLOW_RESPONSE_INVALID' && error.message.includes('Expected Markdown fields')) {
+            throw responseError(`Expected Markdown fields with headings on separate lines, such as # ${generation ? 'name' : 'nextNodePrompt'} followed by its value; no recognized fields or valid JSON object were found`);
+        }
+        throw error;
+    }
 }
 
 export function routeFromResponse(response, graph, taskId) {
     const id = response.nextEdgeId;
-    if (typeof id !== 'string' || !id) throw invalid('Branching task must return one unambiguous nextEdgeId');
+    const choices = graph.edges.filter(entry => entry.sourceTaskId === taskId).map(entry => entry.id).join(', ');
+    if (typeof id !== 'string' || !id) throw responseError(`nextEdgeId is missing, empty or not a string; return # nextEdgeId followed by one outgoing edge ID: ${choices}`);
     const edge = graph.edges.find(entry => entry.id === id && entry.sourceTaskId === taskId);
-    if (!edge) throw invalid(`Selected edge is not outgoing from task ${taskId}: ${id}`);
+    if (!edge) throw responseError(`nextEdgeId is not outgoing from task ${taskId}; choose exactly one of: ${choices}`);
     return { nextNodePrompt: response.nextNodePrompt, nextEdgeId: edge.id, edge };
 }
 

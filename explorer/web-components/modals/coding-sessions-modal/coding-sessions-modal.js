@@ -31,10 +31,12 @@ export class CodingSessionsModal {
         this.onTabKey = async event => {
             if (this.busy || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
-            const coding = event.key === 'Home' || (event.key !== 'End' && this.state.mode !== 'coding');
-            await (coding ? this.codingMode() : this.supervisedMode());
+            const modes = ['coding', 'supervised', 'archived'];
+            const index = event.key === 'Home' ? 0 : event.key === 'End' ? 2
+                : (modes.indexOf(this.state.mode) + (event.key === 'ArrowLeft' ? 2 : 1)) % 3;
+            await this[`${modes[index]}Mode`]();
             if (this.closed) return;
-            this.element.querySelector(coding ? '#codingTab' : '#supervisedTab').focus();
+            this.element.querySelector(`#${modes[index]}Tab`).focus();
         };
         this.element.querySelector('[role="tablist"]').addEventListener('keydown', this.onTabKey);
         void this.refresh();
@@ -65,6 +67,8 @@ export class CodingSessionsModal {
     }
     sessionBadges(entries, { title = '', roles = false, running = false, timestamp, timer } = {}) {
         const content = document.createElement('span'); content.className = 'coding-session-content';
+        const primary = document.createElement('span'); primary.className = 'coding-session-primary';
+        const users = document.createElement('span'); users.className = 'coding-session-users';
         for (const entry of entries) {
             const group = document.createElement('span'); group.className = 'coding-session-metadata';
             if (roles) {
@@ -75,16 +79,25 @@ export class CodingSessionsModal {
                 const pill = document.createElement('span'); pill.className = `coding-session-pill is-${kind}`;
                 pill.textContent = value; pill.title = `${kind === 'robot' ? 'Robot' : 'Coding agent'}: ${value}`; group.append(pill);
             }
-            content.append(group);
+            if (entry.lastUsedBy) {
+                const user = document.createElement('span'); user.className = 'coding-session-user';
+                const role = roles ? `${entry.role === 'worker' ? 'Worker' : 'Supervisor'}: ` : '';
+                user.textContent = `${role}Last used by ${entry.lastUsedBy}`; users.append(user);
+            }
+            primary.append(group);
         }
-        if (title) { const caption = document.createElement('span'); caption.className = 'coding-session-caption'; caption.textContent = title; content.append(caption); }
-        if (running) { const status = document.createElement('span'); status.className = 'coding-session-running'; status.textContent = 'running'; content.append(status); }
+        if (title) { const caption = document.createElement('span'); caption.className = 'coding-session-caption'; caption.textContent = title; primary.append(caption); }
+        if (running) { const status = document.createElement('span'); status.className = 'coding-session-running'; status.textContent = 'running'; primary.append(status); }
         const age = sessionAge(timestamp);
         if (age) {
             const time = document.createElement('time'); time.className = 'coding-session-age';
             time.dateTime = new Date(timestamp).toISOString(); time.title = new Date(timestamp).toLocaleString();
-            time.textContent = age; content.append(time);
+            time.textContent = age; primary.append(time);
         }
+        const copy = document.createElement('span'); copy.className = 'coding-session-copy';
+        copy.append(primary);
+        if (users.childElementCount) copy.append(users);
+        content.append(copy);
         if (timer?.enabled && Number.isInteger(timer.intervalMinutes) && timer.intervalMinutes > 0) {
             const minutes = timer.intervalMinutes;
             const hours = minutes % 60 === 0;
@@ -102,41 +115,61 @@ export class CodingSessionsModal {
         }
         return content;
     }
-    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null) {
+    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null, archived = null, chatAction = null) {
         const timer = timerTarget || (pair || terminalId ? { id: pair?.id || terminalId } : null);
         const row = document.createElement('div'); row.className = `coding-session-row${label.startsWith('+ ') ? ' is-new' : ''}`;
         row.dataset.searchText = label.toLocaleLowerCase();
-        if (timer) row.classList.add('has-actions');
+        if (timer || archived) row.classList.add('has-actions');
         const button = document.createElement('button'); button.type = 'button'; button.className = 'coding-session-choice';
         const text = content || document.createElement('span'); if (!content) text.textContent = label; button.append(text);
         if (running && !content) {
             text.append(document.createTextNode(' · '));
             const status = document.createElement('span'); status.className = 'coding-session-running'; status.textContent = 'running'; text.append(status);
         }
-        button.setAttribute('aria-label', `${label}${running ? ' · running' : ''}`);
+        button.setAttribute('aria-label', `${archived ? 'Restore ' : ''}${label}${running ? ' · running' : ''}`);
         const description = [content?.querySelector('time')?.textContent, content?.querySelector('.coding-session-timer')?.title].filter(Boolean).join(' · ');
         if (description) button.setAttribute('aria-description', description);
         button.addEventListener('click', () => { if (!this.busy) action(); }); row.append(button);
-        if (timer) {
+        if (timer || archived) {
             const menu = document.createElement('details');
             const summary = document.createElement('summary'); summary.textContent = '⋮'; summary.setAttribute('aria-label', `Actions for ${label}`);
             const actions = document.createElement('div'); actions.className = 'coding-session-actions';
             menu.append(summary, actions);
-            const timerButton = document.createElement('button'); timerButton.type = 'button'; timerButton.className = 'gray-button coding-timer-action'; timerButton.textContent = 'Configure timer';
-            timerButton.addEventListener('click', () => { if (!this.busy) this.move({ step: 'timer', timerTarget: timer }); });
-            actions.append(timerButton);
-            const options = pair ? [
+            if (!archived) {
+                const chatOptions = pair ? pair.roles.map(role => ({
+                    label: `Open ${role.role} in WebChat`,
+                    open: async () => (await this.api('open-role', { id: pair.id, role: role.role })).attach,
+                })) : [{ label: 'Open in WebChat', open: chatAction || (terminalId
+                    ? () => mintLiveSessionAttach(terminalId)
+                    : timer?.robot ? async () => (await this.api('launch', { robot: timer.robot, codingAgent: timer.codingAgent, resume: timer.id })).attach : null) }];
+                for (const option of chatOptions.filter(option => option.open)) {
+                    const chat = document.createElement('button'); chat.type = 'button'; chat.className = 'gray-button'; chat.textContent = option.label;
+                    chat.addEventListener('click', () => { if (!this.busy) this.open(option.open, 'chat'); });
+                    actions.append(chat);
+                }
+                const timerButton = document.createElement('button'); timerButton.type = 'button'; timerButton.className = 'gray-button coding-timer-action'; timerButton.textContent = 'Configure timer';
+                timerButton.addEventListener('click', () => { if (!this.busy) this.move({ step: 'timer', timerTarget: timer }); });
+                actions.append(timerButton);
+            }
+            const options = archived ? [{ label: 'Restore', action: 'restore', values: { id: archived.archiveId } }] : pair ? [
                 ...(pair.roles.some(role => role.running) ? [{ label: 'Kill', action: 'kill-pair' }] : []),
+                { label: 'Archive', action: 'archive-pair' },
                 { label: 'Delete configuration', action: 'delete-pair' },
-            ] : terminalId ? [{ label: 'Kill', action: 'kill' }] : [];
+            ] : [
+                ...(terminalId ? [{ label: 'Kill', action: 'kill' }] : []),
+                ...(timer.robot || terminalId && timer.id === terminalId ? [{ label: 'Archive', action: 'archive', values: terminalId ? { id: terminalId } : timer }]
+                    : [{ label: 'Archive pair', action: 'archive-pair', values: timer }]),
+            ];
             for (const option of options) {
                 const button = document.createElement('button'); button.type = 'button'; button.className = 'gray-button'; button.textContent = option.label;
+                if (['kill', 'kill-pair', 'delete-pair'].includes(option.action)) button.classList.add('coding-destructive-action');
                 if (option.action === 'delete-pair') button.title = 'Remove this pair configuration; keep both sessions and their conversations.';
                 button.addEventListener('click', () => {
                     if (this.busy) return;
-                    if (button.dataset.confirm !== 'true') { button.dataset.confirm = 'true'; button.textContent = `Confirm ${option.label.toLowerCase()}`; return; }
+                    if (option.action !== 'restore' && button.dataset.confirm !== 'true') { button.dataset.confirm = 'true'; button.textContent = `Confirm ${option.label.toLowerCase()}`; return; }
                     void this.run(async () => {
-                        const result = await this.api(option.action, { id: pair?.id || terminalId });
+                        const result = await this.api(option.action, option.values || { id: pair?.id || terminalId });
+                        if (option.action === 'archive-pair' && this.state.step === 'roles') { this.stack = []; this.state = { mode: 'supervised', step: 'pairs' }; }
                         await this.render();
                         if (result.historySaved === false) this.notice = 'The process was stopped, but its latest history could not be read. Previously saved conversations are still shown.';
                     });
@@ -165,17 +198,26 @@ export class CodingSessionsModal {
     }
     codingMode() { if (this.busy) return; this.stack = []; this.state = { step: 'sessions', mode: 'coding', role: 'supervisor' }; return this.refresh(); }
     supervisedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'pairs', mode: 'supervised', role: 'supervisor' }; return this.refresh(); }
+    archivedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'archived', mode: 'archived' }; return this.refresh(); }
     async refresh() { await this.run(() => this.render()); }
-    open(action) {
+    navigateSession(popup, attach, surface) {
+        if (surface !== 'chat') return navigateTerminalWindow(popup, { attach });
+        if (!/^[A-Za-z0-9_-]{32}$/u.test(attach || '')) throw new Error('Invalid session handoff.');
+        popup.opener = null;
+        popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory })}#${new URLSearchParams({ attach })}`);
+        return true;
+    }
+    open(action, surface = 'terminal') {
         // Reserve synchronously during the click, before awaiting network requests.
         const popup = reserveTerminalWindow();
         if (!popup) { this.status.textContent = 'Allow popups to open the session in a new tab.'; return; }
         void this.run(async () => {
             let navigated = false;
             try {
+                this.status.textContent = 'Opening the coding session… Preparing its environment can take a moment after startup.';
                 const attach = await action();
                 if (this.closed) { popup.close(); return; }
-                if (!navigateTerminalWindow(popup, { attach })) throw new Error('Could not open the terminal tab. The session remains in Live Sessions.');
+                if (!this.navigateSession(popup, attach, surface)) throw new Error('Could not open the session tab. The session remains in Live Sessions.');
                 navigated = true;
                 if (this.state.step === 'new') {
                     this.stack = [];
@@ -185,7 +227,7 @@ export class CodingSessionsModal {
             } catch (error) { if (!navigated) popup.close(); throw error; }
         });
     }
-    openPair(choices) {
+    openPair(choices, surface = 'terminal') {
         if (this.busy || this.closed || !isAdminUser(globalThis.window?.assistOS?.user)) return;
         // Reserve only the Supervisor tab during the click. Pair creation still starts both roles.
         const supervisor = reserveTerminalWindow();
@@ -202,7 +244,7 @@ export class CodingSessionsModal {
                 if (this.closed) return;
                 this.stack = [];
                 this.state = { mode: 'supervised', step: 'pairs', role: 'supervisor' };
-                navigated = navigateTerminalWindow(supervisor, { attach: result.attach });
+                navigated = this.navigateSession(supervisor, result.attach, surface);
                 await this.render();
                 if (!navigated) throw new Error('Both processes are running, but the Supervisor tab could not open. Open Supervisor from the session list.');
                 supervisor.focus?.();
@@ -231,12 +273,12 @@ export class CodingSessionsModal {
         const scrollTop = key === this.screenKey ? this.list.scrollTop : 0;
         this.screenKey = key;
         this.list.replaceChildren();
-        for (const [id, active] of [['codingTab', mode === 'coding'], ['supervisedTab', mode === 'supervised']]) {
+        for (const [id, active] of [['codingTab', mode === 'coding'], ['supervisedTab', mode === 'supervised'], ['archivedTab', mode === 'archived']]) {
             const tab = this.element.querySelector(`#${id}`);
             tab.setAttribute('aria-selected', String(active));
             tab.tabIndex = active ? 0 : -1;
         }
-        this.element.querySelector('#codingPanel').setAttribute('aria-labelledby', mode === 'coding' ? 'codingTab' : 'supervisedTab');
+        this.element.querySelector('#codingPanel').setAttribute('aria-labelledby', `${mode}Tab`);
         if (step === 'timer') {
             this.heading.textContent = 'Configure session timer';
             const result = await this.api('get-timer', this.state.timerTarget);
@@ -256,9 +298,19 @@ export class CodingSessionsModal {
             if (this.closed) return;
             this.form = createSessionForm({ host: this.list, mode, robots, codingAgents, timerDefaults, draft: this.draft,
                 isBusy: () => this.busy,
-                submit: choices => mode === 'supervised' ? this.openPair(choices)
-                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null, timer: choices.timer })).attach),
+                submit: (choices, surface) => mode === 'supervised' ? this.openPair(choices, surface)
+                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null, timer: choices.timer })).attach, surface),
             });
+        } else if (step === 'archived') {
+            this.heading.textContent = 'Archived sessions';
+            const { sessions = [] } = await this.api('archived');
+            for (const entry of sessions) {
+                const pair = entry.kind === 'pair';
+                const label = pair ? entry.roles.map(role => `${role.role}: ${role.robotName || role.robotId} · ${role.codingAgent}`).join(' → ') : sessionTitle(entry);
+                this.row(label, () => this.run(async () => { await this.api('restore', { id: entry.archiveId }); await this.render(); }), null, false,
+                    this.sessionBadges(pair ? entry.roles : [entry], { title: pair ? '' : label, roles: pair, timestamp: entry.archivedAt }), null, null, entry);
+            }
+            if (!sessions.length) this.notice = 'No archived sessions in this folder.';
         } else if (step === 'sessions') {
             this.heading.textContent = 'Coding sessions';
             this.row('+ New coding session', () => { this.draft = {}; this.move({ step: 'new' }); });
@@ -278,7 +330,7 @@ export class CodingSessionsModal {
                 const pair = pairs.find(entry => entry.id === this.state.pairId);
                 if (!pair) throw new Error('This supervised session is no longer available. Go back and refresh.');
                 for (const entry of pair.roles) this.row(`${entry.running ? '● ' : ''}${entry.role === 'worker' ? 'Worker' : 'Supervisor'} · robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}`,
-                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id });
+                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
             }
         }
         this.list.scrollTop = scrollTop;

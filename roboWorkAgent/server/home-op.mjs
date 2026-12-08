@@ -120,6 +120,20 @@ export async function homeOperation(operation, input, home = process.env.HOME) {
         const { installCodingAgentSkill } = await import('./coding-agent-skill.mjs');
         return installCodingAgentSkill(home, input);
     }
+    if (operation === 'coding_models') {
+        const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
+        if (input.request?.action === 'status') {
+            const { readNativeModelState } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-model-state.mjs')).href);
+            return readNativeModelState({ home, id: input.observationId, agent: input.codingAgent });
+        }
+        const { requestNativeModels } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-models.mjs')).href);
+        try { return await requestNativeModels({ home, id: input.observationId, request: input.request }); }
+        catch (error) { return { ok: false, message: error.code ? 'Model controls are unavailable. Reopen this coding session.' : error.message }; }
+    }
+    if (operation === 'coding_chat') {
+        const { readCodingChat } = await import('./coding-chat.mjs');
+        return readCodingChat(home, input, { alaRoot: path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY)) });
+    }
     if (operation === 'coding_observation') {
         const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
         const { readNativeAnswer } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-observation.mjs')).href);

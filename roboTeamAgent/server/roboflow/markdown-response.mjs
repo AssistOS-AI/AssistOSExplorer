@@ -1,7 +1,7 @@
 import { invalid } from './graph.mjs';
 
-function responseError(detail) {
-    return invalid(`Error parsing response: "${detail}"`);
+export function responseError(detail) {
+    return Object.assign(invalid(`Error parsing response: "${detail}"`), { code: 'WORKFLOW_RESPONSE_INVALID' });
 }
 
 const keyOf = value => value.toLowerCase().replace(/[\s_-]+/g, '');
@@ -87,7 +87,7 @@ function sectionsOf(text, known) {
             if (current) current.body.push(line);
         }
     }
-    if (fence && sections.length) throw responseError('Unclosed code fence in structured response');
+    if (fence && sections.length) throw responseError(`Unclosed code fence in field ${current.key} starting at line ${current.line}; close it with a matching fence`);
     return sections.map(section => ({ ...section, body: section.body.join('\n') }));
 }
 
@@ -187,7 +187,7 @@ export function parseStructuredResponse(source, schema) {
         }
         const local = active?.fields.get(section.key);
         const field = local || fields.get(section.key);
-        if (!field) throw responseError(`Unexpected field at line ${section.line}; start its record first`);
+        if (!field) throw responseError(`Unexpected field ${section.key} at line ${section.line}; start its workflow, task, edge or position record first`);
         const value = readValue(section, field);
         const earlier = joinable.get(field.name);
         if (!local && field.joinRepeats && earlier?.key === section.key) {

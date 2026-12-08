@@ -89,6 +89,113 @@ test('branch parser tolerates aliases and formats but only authorizes outgoing e
     for (const source of ['#nextEdgeId\na-b', '# nextNodePrompt\nOK\n# Edge\na-b', '# NEXTEDGE\r\n```\r\na-b\r\n```', '{"nextEdge":"a-b"}', '```json\n{"Edge":"a-b"}\n```']) assert.equal(parseRoute(source, graph(), 'a').nextEdgeId, 'a-b');
     for (const source of ['Done', '#Edge\nb-a', '{"Edge":"a-b","nextEdge":"a-c"}', '#Edge\nunknown']) assert.throws(() => parseRoute(source, graph(), 'a'));
 });
+
+test('a malformed phase response continues the same robot once and passes only the corrected result downstream', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    const malformed = '# nextEdgeId\na-b\n# nextEdgeId\na-c';
+    await f.finish(0, malformed);
+    const retrying = await f.service.getFlow(flow.id);
+    assert.equal(retrying.status, 'running');
+    assert.equal(retrying.instances.length, 1);
+    assert.equal(f.started.length, 1);
+    assert.equal(f.resumed.length, 1);
+    assert.equal(f.resumed[0].taskId, f.started[0].taskId);
+    assert.equal(f.resumed[0].robot.id, f.started[0].robot.id);
+    assert.match(f.resumed[0].prompt, /Conflicting nextEdgeId in line 3/);
+    assert.match(f.resumed[0].prompt, /do not repeat tools/);
+    assert.equal(retrying.instances[0].responseRetry.runtimeTaskId, f.started[0].taskId);
+    const corrected = '# nextNodePrompt\nWork saved.\n# nextEdgeId\na-c';
+    await f.finish(f.resumed[0].nextTaskId, corrected);
+    assert.equal(f.started.length, 2);
+    const input = JSON.parse(f.started[1].request.task);
+    assert.equal(input.currentTaskId, 'c');
+    assert.equal(input.previousFinalResponses[0].response, corrected);
+    await f.finish(1);
+    assert.equal((await f.service.getFlow(flow.id)).status, 'completed');
+});
+
+test('response correction allowance survives stored phase reload and manual continuation, but each loop visit gets its own', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    f.service.onRuntimeTaskEvent({ kind: 'state', taskId: f.started[0].taskId, state: 'running' });
+    await f.finish(0, '# nextNodePrompt\nMissing route');
+    const stored = f.service.database.db.prepare('SELECT record FROM task_instances WHERE id = ?').get(flow.instances[0].id);
+    assert.ok(JSON.parse(stored.record).responseRetry);
+    await f.finish(f.resumed[0].nextTaskId, '# nextEdgeId\nb-a');
+    const failed = await f.service.getFlow(flow.id);
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error, /nextEdgeId.*outgoing.*a-b, a-c/);
+    assert.equal(f.resumed.length, 1);
+    await f.service.resumeInstance(flow.id, failed.instances[0].id, 'Correct the response');
+    const manual = (await f.service.getFlow(flow.id)).instances[0].runtimeTaskId;
+    await f.finish(manual, 'Still invalid');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'failed');
+    assert.equal(f.resumed.length, 2, 'manual continuation must not replenish the automatic allowance');
+    await f.service.resumeInstance(flow.id, failed.instances[0].id, 'Select b');
+    await f.finish((await f.service.getFlow(flow.id)).instances[0].runtimeTaskId, '# nextEdgeId\na-b');
+    await f.finish(f.started.at(-1).taskId, 'Back to a');
+    await f.finish(f.started.at(-1).taskId, 'Invalid on a new visit');
+    assert.equal(f.resumed.length, 4, 'the new visit to a has its own single correction');
+});
+
+test('runtime failures and errors outside response validation do not request response correction', async t => {
+    for (const infrastructure of [false, true]) {
+        const f = await fixture(t);
+        await f.service.createWorkflow(graph());
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+        if (infrastructure) f.service._advance = async () => { throw new Error('Storage unavailable'); };
+        await f.finish(0, '# nextEdgeId\na-c', infrastructure ? 'completed' : 'failed');
+        assert.equal((await f.service.getFlow(flow.id)).status, 'failed');
+        assert.equal(f.resumed.length, 0);
+    }
+});
+
+test('a failure to start response correction fails the phase without a second automatic attempt', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    f.service.runtimeManager.resumeTask = async () => { throw new Error('Native session unavailable'); };
+    await f.finish(0, 'Invalid response');
+    const failed = await f.service.getFlow(flow.id);
+    assert.equal(failed.status, 'failed');
+    assert.ok(failed.instances[0].responseRetry);
+    assert.match(failed.error, /response correction could not start: Native session unavailable/);
+    assert.equal(f.service.bindings.size, 0);
+});
+
+test('pause during response correction prevents a late corrected answer from advancing', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    await f.finish(0, 'Invalid response');
+    const continuation = f.resumed[0].nextTaskId;
+    await f.service.pauseFlow(flow.id);
+    assert.ok(f.stopped.includes(continuation));
+    await f.finish(continuation, '# nextEdgeId\na-c');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'paused');
+    assert.equal(f.started.length, 1);
+    assert.equal(f.resumed.length, 1);
+});
+
+test('a corrected creator response creates its child only after the whole plan is valid', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ id: 'parent', name: 'Parent', description: 'Delegate', entryTaskId: 'creator',
+        tasks: [task('creator', { creator: true }), task('end')],
+        edges: [{ id: 'delegate', sourceTaskId: 'creator', targetTaskId: 'run-workflows' },
+            { id: 'after', sourceTaskId: 'run-workflows', targetTaskId: 'end' }] });
+    const flow = await f.service.startFlow({ workflowTypeId: 'parent', folder: f.root, objective: 'Work' });
+    const plan = '# nextEdgeId\ndelegate\n# workflow\ndefault\n# executionType\nterminal\n# prompt\nDo the work';
+    await f.finish(0, plan);
+    assert.equal(f.started.length, 1);
+    assert.match(f.resumed[0].prompt, /afterWorkflowsEdgeId must leave Run workflows; choose one of: after/);
+    assert.ok(!(await f.service.listFlows()).some(child => child.parentFlowId === flow.id));
+    await f.finish(f.resumed[0].nextTaskId, '# afterWorkflowsEdgeId\nafter\n' + plan);
+    assert.equal((await f.service.listFlows()).filter(child => child.parentFlowId === flow.id).length, 1);
+    assert.equal(f.started.length, 2);
+});
 test('workflow defaults reuse saved requirements, descriptions or task prompts without inventing generic work', () => {
     assert.equal(normalizeWorkflow({ ...graph(), defaultObjective: 'Original request', description: 'Short summary' }).defaultObjective, 'Original request');
     assert.equal(normalizeWorkflow({ ...graph(), description: 'Write a report' }).defaultObjective, 'Write a report');
@@ -179,10 +286,13 @@ test('zero and one outgoing edge never require route output; repeated completion
     assert.equal((await f.service.getFlow(flow.id)).status, 'completed');
 });
 
-test('invalid route fails without dispatch; stop prevents late completion', async t => {
+test('invalid route fails after one correction without dispatch; stop prevents late completion', async t => {
     const f = await fixture(t); await f.service.createWorkflow(graph());
     const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
-    await f.finish(0, '#Edge\nb-a'); assert.equal((await f.service.getFlow(flow.id)).status, 'failed'); assert.equal(f.started.length, 1);
+    await f.finish(0, '#Edge\nb-a');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'running');
+    await f.finish(f.resumed[0].nextTaskId, '#Edge\nb-a');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'failed'); assert.equal(f.started.length, 1);
     const second = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
     await f.service.pauseFlow(second.id); await f.finish(1, '#Edge\na-b');
     assert.equal((await f.service.getFlow(second.id)).status, 'paused'); assert.equal(f.started.length, 2);
@@ -350,8 +460,11 @@ test('invalid Markdown delegation never creates or starts a partial child group'
     ];
     for (const source of invalid) {
         const index = f.started.length;
+        const resumes = f.resumed.length;
         const parent = await f.service.startFlow({ workflowTypeId: 'parent', objective: 'Work' });
         await f.finish(index, source);
+        assert.ok(!(await f.service.listFlows()).some(flow => flow.parentFlowId === parent.id));
+        if (f.resumed.length > resumes) await f.finish(f.resumed.at(-1).nextTaskId, source);
         assert.equal((await f.service.getFlow(parent.id)).status, 'failed');
         assert.equal(f.started.length, index + 1);
         assert.ok(!(await f.service.listFlows()).some(flow => flow.parentFlowId === parent.id));

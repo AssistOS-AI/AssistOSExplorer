@@ -20,6 +20,7 @@ import { EXECUTION_TASK_TYPES, EXECUTION_TYPES } from './constants.mjs';
 import { robotCodingAgents, GUI_CODING_AGENTS } from '../coding-agents.mjs';
 import { recordWorkflowAlaFailure } from '../robot-ala-failures.mjs';
 import { phaseRobots, retryUnavailablePhase } from './workflow-failover.mjs';
+import { retryWorkflowResponse } from './response-retry.mjs';
 
 const terminal = state => ['completed', 'failed', 'paused', 'terminated'].includes(state);
 // Live Sessions owner: the signed principal (user:<id>) of the user who started
@@ -601,8 +602,14 @@ export class RoboFlowService {
         const node = flow.graph.tasks.find(task => task.id === instance.taskId);
         await this.store.writeOutput(flow.id, instance.id, event.result || '', 'result');
         const outgoing = flow.graph.edges.filter(edge => edge.sourceTaskId === instance.taskId);
-        const plan = node.creator ? await this.subflows.plan(flow, instance, event.result) : null;
-        const edge = plan?.edge || (outgoing.length > 1 ? parseRoute(event.result, flow.graph, instance.taskId).edge : outgoing[0]);
+        let plan, edge;
+        try {
+            plan = node.creator ? await this.subflows.plan(flow, instance, event.result) : null;
+            edge = plan?.edge || (outgoing.length > 1 ? parseRoute(event.result, flow.graph, instance.taskId).edge : outgoing[0]);
+        } catch (error) {
+            if (await retryWorkflowResponse(this, flow, instance, error)) return;
+            throw error;
+        }
         await this._advance(flow.id, instance.id, edge, plan);
     }
     async _advance(id, instanceId, edge, plan = null) {
