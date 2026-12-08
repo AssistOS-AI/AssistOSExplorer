@@ -3,8 +3,8 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
-// Service-owned metadata only. Native histories remain authoritative and are read by
-// the confined home helper. No user credentials, prompts or terminal output are stored.
+// Service-owned launches and history metadata. Native transcripts remain in the
+// confined home. No user credentials, prompts or terminal output are stored here.
 export function createCodingSessionIndex({ root, ensureDirectory, robots, agents, history, now = Date.now, defer = (callback, ms) => { const timer = setTimeout(callback, ms); timer.unref?.(); return timer; } }) {
     const locks = new Map(), jobs = new Map(), launchTimers = new Map(), maintenance = new Map();
     const fullInterval = 15 * 60_000;
@@ -44,12 +44,24 @@ export function createCodingSessionIndex({ root, ensureDirectory, robots, agents
         void operation.finally(() => { if (locks.get(directory) === operation) locks.delete(directory); }).catch(() => {});
         return operation;
     }
-    async function record(directory, robot, codingAgent, sessions) {
+    async function record(directory, robot, codingAgent, sessions, bindings = []) {
         await transaction(directory, state => {
             const id = key(robot.id, codingAgent);
             const saved = new Map((state.sources[id]?.sessions || []).map(row => [row.id, row]));
-            for (const row of sessions) saved.set(row.id, { id: row.id, title: String(row.title || row.id).slice(0, 512),
-                createdAt: row.createdAt, updatedAt: row.updatedAt });
+            for (const draft of [...saved.values()].filter(row => row.nativePending)) {
+                const matches = new Set(bindings.filter(binding => draft.launchIds?.includes(binding.observationId)
+                    && sessions.some(row => row.id === binding.nativeSessionId)).map(binding => binding.nativeSessionId));
+                if (matches.size !== 1) continue;
+                const [nativeId] = matches;
+                saved.delete(draft.id);
+                const existing = saved.get(nativeId);
+                saved.set(nativeId, { ...draft, ...existing, id: nativeId, nativePending: false,
+                    launchIds: [...new Set([...(draft.launchIds || []), ...(existing?.launchIds || [])])],
+                    aliases: [...new Set([...(draft.aliases || []), ...(existing?.aliases || []), draft.id])].filter(id => id !== nativeId) });
+            }
+            for (const row of sessions) saved.set(row.id, { ...saved.get(row.id), id: row.id,
+                title: String(row.title || row.id).slice(0, 512), createdAt: row.createdAt, updatedAt: row.updatedAt,
+                ...(saved.get(row.id)?.nativePending ? { nativePending: false } : {}) });
             state.sources[id] = { ...state.sources[id], robotId: robot.id, robotName: robot.name || robot.id,
                 codingAgent, sessions: [...saved.values()], checkedAt: now(), error: null };
         });
@@ -65,7 +77,7 @@ export function createCodingSessionIndex({ root, ensureDirectory, robots, agents
             for (const codingAgent of agents) {
                 const source = state.sources[key(robot.id, codingAgent)];
                 if (!full && (!source || !(source.tracked || source.sessions?.length || source.error))) continue;
-                try { await record(directory, robot, codingAgent, await history(robot.id, codingAgent, directory)); }
+                try { await refresh(directory, robot, codingAgent); }
                 catch {
                     await transaction(directory, value => {
                         const id = key(robot.id, codingAgent);
@@ -116,11 +128,34 @@ export function createCodingSessionIndex({ root, ensureDirectory, robots, agents
             refreshing: jobs.has(directory), initialized: state.initialized,
             errors: [...(state.error ? [state.error] : []), ...sources.filter(source => source.error).map(source => `${source.robotName} / ${source.codingAgent}`)] };
     }
-    async function launched(directory, robot, codingAgent) {
+    async function lookup(directory, robotId, codingAgent, id) {
+        const state = await transaction(directory);
+        return state.sources[key(robotId, codingAgent)]?.sessions?.find(row => row.id === id || row.aliases?.includes(id)) || null;
+    }
+    async function refresh(directory, robot, codingAgent, all = true) {
+        const state = await transaction(directory);
+        const launches = (state.sources[key(robot.id, codingAgent)]?.sessions || [])
+            .filter(row => row.nativePending).flatMap(row => row.launchIds || []);
+        const result = await history(robot.id, codingAgent, directory, { all, launches });
+        const normalized = Array.isArray(result) ? { sessions: result } : result;
+        await record(directory, robot, codingAgent, normalized.sessions || [], normalized.bindings || []);
+        return normalized;
+    }
+    async function launched(directory, robot, codingAgent, launch = null) {
         await transaction(directory, state => {
             const id = key(robot.id, codingAgent);
             state.sources[id] = { ...state.sources[id], robotId: robot.id, robotName: robot.name || robot.id,
                 codingAgent, tracked: true };
+            if (launch) {
+                const rows = state.sources[id].sessions ||= [];
+                let row = rows.find(entry => entry.id === launch.id || entry.aliases?.includes(launch.id));
+                if (!row) {
+                    row = { id: launch.id, title: 'Untitled conversation', createdAt: now(), updatedAt: now(),
+                        nativePending: launch.pending };
+                    rows.push(row);
+                }
+                row.launchIds = [...new Set([...(row.launchIds || []), launch.observationId])];
+            }
             state.error = null;
         });
         for (const timer of launchTimers.get(directory) || []) clearTimeout(timer);
@@ -129,5 +164,5 @@ export function createCodingSessionIndex({ root, ensureDirectory, robots, agents
             if (delay === 120000) launchTimers.delete(directory);
         }, delay)));
     }
-    return { list, record, launched, idle: async () => { await queue; } };
+    return { list, record, launched, lookup, refresh, idle: async () => { await queue; } };
 }

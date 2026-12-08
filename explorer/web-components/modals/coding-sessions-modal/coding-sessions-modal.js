@@ -200,6 +200,13 @@ export class CodingSessionsModal {
     supervisedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'pairs', mode: 'supervised', role: 'supervisor' }; return this.refresh(); }
     archivedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'archived', mode: 'archived' }; return this.refresh(); }
     async refresh() { await this.run(() => this.render()); }
+    navigateSession(popup, attach, surface) {
+        if (surface !== 'chat') return navigateTerminalWindow(popup, { attach });
+        if (!/^[A-Za-z0-9_-]{32}$/u.test(attach || '')) throw new Error('Invalid session handoff.');
+        popup.opener = null;
+        popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory })}#${new URLSearchParams({ attach })}`);
+        return true;
+    }
     open(action, surface = 'terminal') {
         // Reserve synchronously during the click, before awaiting network requests.
         const popup = reserveTerminalWindow();
@@ -210,11 +217,7 @@ export class CodingSessionsModal {
                 this.status.textContent = 'Opening the coding session… Preparing its environment can take a moment after startup.';
                 const attach = await action();
                 if (this.closed) { popup.close(); return; }
-                if (surface === 'chat') {
-                    if (!/^[A-Za-z0-9_-]{32}$/u.test(attach || '')) throw new Error('Invalid session handoff.');
-                    popup.opener = null;
-                    popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory })}#${new URLSearchParams({ attach })}`);
-                } else if (!navigateTerminalWindow(popup, { attach })) throw new Error('Could not open the terminal tab. The session remains in Live Sessions.');
+                if (!this.navigateSession(popup, attach, surface)) throw new Error('Could not open the session tab. The session remains in Live Sessions.');
                 navigated = true;
                 if (this.state.step === 'new') {
                     this.stack = [];
@@ -224,7 +227,7 @@ export class CodingSessionsModal {
             } catch (error) { if (!navigated) popup.close(); throw error; }
         });
     }
-    openPair(choices) {
+    openPair(choices, surface = 'terminal') {
         if (this.busy || this.closed || !isAdminUser(globalThis.window?.assistOS?.user)) return;
         // Reserve only the Supervisor tab during the click. Pair creation still starts both roles.
         const supervisor = reserveTerminalWindow();
@@ -241,7 +244,7 @@ export class CodingSessionsModal {
                 if (this.closed) return;
                 this.stack = [];
                 this.state = { mode: 'supervised', step: 'pairs', role: 'supervisor' };
-                navigated = navigateTerminalWindow(supervisor, { attach: result.attach });
+                navigated = this.navigateSession(supervisor, result.attach, surface);
                 await this.render();
                 if (!navigated) throw new Error('Both processes are running, but the Supervisor tab could not open. Open Supervisor from the session list.');
                 supervisor.focus?.();
@@ -295,8 +298,8 @@ export class CodingSessionsModal {
             if (this.closed) return;
             this.form = createSessionForm({ host: this.list, mode, robots, codingAgents, timerDefaults, draft: this.draft,
                 isBusy: () => this.busy,
-                submit: choices => mode === 'supervised' ? this.openPair(choices)
-                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null, timer: choices.timer })).attach),
+                submit: (choices, surface) => mode === 'supervised' ? this.openPair(choices, surface)
+                    : this.open(async () => (await this.api('launch', { robot: choices.session.robotId, codingAgent: choices.session.codingAgent, resume: null, timer: choices.timer })).attach, surface),
             });
         } else if (step === 'archived') {
             this.heading.textContent = 'Archived sessions';

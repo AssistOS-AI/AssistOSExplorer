@@ -27,7 +27,18 @@ export async function listCodingSessions(home, input, { alaRoot }) {
     const catalog = await loadSessionCatalog(alaRoot, codingAgent);
     if (!catalog) return { sessions: [] };
     const sessions = await catalog.listInteractiveSessions({ home, cwd, limit: SESSION_LIST_LIMIT, ...(input.all === true ? { all: true } : {}) });
-    return { sessions: sessions.filter(session => NATIVE_SESSION_ID.test(session.id)),
+    const listed = sessions.filter(session => NATIVE_SESSION_ID.test(session.id));
+    const bindings = [];
+    if (input.launches?.length) {
+        const { readNativeObservations } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-observation.mjs')).href);
+        for (const observationId of input.launches) {
+            const observed = await readNativeObservations({ home, id: observationId, cursor: 0 });
+            const ids = new Set((observed?.events || []).filter(event => event.type === 'prompt'
+                && listed.some(row => row.id === event.sessionId)).map(event => event.sessionId));
+            if (ids.size === 1) bindings.push({ observationId, nativeSessionId: [...ids][0] });
+        }
+    }
+    return { sessions: listed, ...(input.launches?.length ? { bindings } : {}),
         ...(catalog.sessionBindingSupported ? { sessionBindingSupported: true } : {}) };
 }
 

@@ -161,7 +161,8 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await click('+ New coding session');
     const search = page.getByRole('combobox', { name: 'Coding session robot', exact: true });
     await chooseAgent('Coding session', 'vibe');
-    assert.equal(await page.getByRole('button', { name: 'Start coding session', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in WebChat', exact: true }).isDisabled(), true);
     assert.equal(await page.locator('.coding-session-configs > .coding-session-config').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
     await search.click();
     assert.equal(await page.getByRole('listbox').evaluate(list => list.scrollHeight > list.clientHeight), true);
@@ -171,13 +172,16 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.equal(await page.getByRole('listbox').getByRole('option').count(), 1);
     await search.fill('no matching robot');
     await page.getByText('No robots found', { exact: true }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Start coding session', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in WebChat', exact: true }).isDisabled(), true);
     await search.fill('Default');
     await search.press('ArrowDown'); await search.press('Enter');
     await chooseAgent('Coding session', 'vibe');
-    assert.equal(await page.getByRole('button', { name: 'Start coding session', exact: true }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in WebChat', exact: true }).isEnabled(), true);
     await search.fill('Robot 1');
-    assert.equal(await page.getByRole('button', { name: 'Start coding session', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in WebChat', exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole('combobox', { name: 'Coding session coding agent', exact: true }).inputValue(), 'vibe');
     await chooseRobot('Coding session', 'Robot 1');
     await chooseRobot('Coding session');
@@ -226,7 +230,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await page.getByLabel('Interval unit', { exact: true }).selectOption('60');
     await page.getByLabel('Custom prompt', { exact: true }).fill('Is the implementation complete?');
     if (process.env.CODING_NORMAL_TIMER_SCREENSHOT) await page.screenshot({ path: process.env.CODING_NORMAL_TIMER_SCREENSHOT });
-    await opened(() => click('Start coding session'));
+    await opened(() => click('Launch in terminal'));
     assert.deepEqual(calls.find(call => call.body.action === 'launch').body.timer,
         { enabled: true, intervalMinutes: 120, prompt: 'Is the implementation complete?' });
     assert.equal(calls.find(call => call.body.action === 'launch').body.resume, null);
@@ -333,7 +337,8 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.deepEqual(calls.filter(call => call.body.action === 'launch').at(-1).body, { action: 'launch', dir: 'folder with spaces', robot: 'default', codingAgent: 'vibe', resume: 'stopped-native' });
     await click('Supervised sessions'); await click('+ New supervised session');
     await chooseAgent('Supervisor', 'vibe'); await chooseRobot('Supervisor');
-    assert.equal(await page.getByRole('button', { name: 'Start and open Supervisor', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Launch in WebChat', exact: true }).isDisabled(), true);
     await chooseAgent('Worker', 'claude'); await chooseRobot('Worker');
     assert.equal(await page.getByLabel('Check interval', { exact: true }).inputValue(), '30');
     assert.equal(await page.getByLabel('Custom prompt', { exact: true }).inputValue(), timerDefaults.prompt);
@@ -355,7 +360,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
         window.open = (...args) => ++window.pairOpenCount === 1 ? window.pairOriginalOpen(...args) : null;
     });
     const supervisorTab = page.waitForEvent('popup');
-    await click('Start and open Supervisor');
+    await click('Launch in terminal');
     const tab = await supervisorTab;
     await tab.waitForURL(`**/webtty/#attach=${attach}`);
     assert.equal(await tab.evaluate(() => window.opener), null);
@@ -422,7 +427,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await click('Coding sessions'); await click('+ New coding session'); await chooseRobot('Coding session'); await chooseAgent('Coding session', 'vibe');
     const launches = calls.filter(call => call.body.action === 'launch').length;
     await page.evaluate(() => { window.originalOpen = window.open; window.open = () => null; });
-    await click('Start coding session');
+    await click('Launch in terminal');
     assert.match(await page.locator('#codingStatus').textContent(), /Allow popups/u);
     assert.equal(calls.filter(call => call.body.action === 'launch').length, launches);
     await page.evaluate(() => { window.open = window.originalOpen; });
@@ -492,6 +497,49 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await click('Coding sessions');
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
     await openChat('Saved conversation');
+    // New conversations use the chosen surface directly, with one launch and one popup.
+    for (const mode of ['coding', 'supervised']) {
+        await click(mode === 'coding' ? 'Coding sessions' : 'Supervised sessions');
+        await click(mode === 'coding' ? '+ New coding session' : '+ New supervised session');
+        for (const role of mode === 'coding' ? ['Coding session'] : ['Supervisor', 'Worker']) {
+            await chooseRobot(role); await chooseAgent(role, role === 'Worker' ? 'claude' : 'vibe');
+        }
+        await page.getByLabel('Custom prompt', { exact: true }).fill('Finished this new conversation?');
+        await page.setViewportSize({ width: 390, height: 844 });
+        for (const label of ['Launch in terminal', 'Launch in WebChat']) {
+            const button = page.getByRole('button', { name: label, exact: true });
+            await button.scrollIntoViewIfNeeded();
+            const bounds = await button.boundingBox();
+            assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390, JSON.stringify(bounds));
+        }
+        if (process.env.CODING_LAUNCH_SCREENSHOT) await page.screenshot({ path: `${process.env.CODING_LAUNCH_SCREENSHOT}-${mode}.png` });
+        await page.setViewportSize({ width: 1280, height: 720 });
+        const action = mode === 'coding' ? 'launch' : 'create-pair';
+        const before = calls.filter(call => call.body.action === action).length;
+        await page.evaluate(() => {
+            window.launchOriginalOpen = window.open; window.launchOpenCount = 0;
+            window.open = (...args) => { window.launchOpenCount += 1; return window.launchOriginalOpen(...args); };
+        });
+        const popup = page.waitForEvent('popup');
+        await click('Launch in WebChat');
+        const chat = await popup;
+        await chat.waitForURL('**/webchat?**');
+        const url = new URL(chat.url());
+        assert.equal(url.searchParams.get('mode'), 'coding');
+        assert.equal(url.searchParams.get('dir'), 'folder with spaces');
+        assert.equal(new URLSearchParams(url.hash.slice(1)).get('attach'), attach, 'the supervised handoff opens Supervisor, not Worker');
+        assert.equal(await chat.evaluate(() => window.opener), null);
+        assert.equal(await page.evaluate(() => window.launchOpenCount), 1);
+        assert.equal(calls.filter(call => call.body.action === action).length, before + 1);
+        const request = calls.filter(call => call.body.action === action).at(-1).body;
+        assert.equal(request.timer.prompt, 'Finished this new conversation?');
+        assert.equal(request.surface, undefined, 'the destination stays a UI choice');
+        if (mode === 'coding') assert.equal(request.resume, null);
+        else { assert.equal(running.has(supervisor), true); assert.equal(running.has(worker), true); }
+        await chat.close();
+        await page.evaluate(() => { window.open = window.launchOriginalOpen; });
+        await page.waitForFunction(() => !window.presenter.busy);
+    }
     await page.evaluate(() => { window.assistOS.user = { roles: ['user'] }; });
     await click('Refresh');
     assert.match(await page.locator('#codingStatus').textContent(), /Administrator access/u);

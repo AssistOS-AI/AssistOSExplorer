@@ -69,7 +69,7 @@ coding-sessions-modal .coding-robot-options [role="option"] { padding: 10px; bor
 coding-sessions-modal .coding-robot-options [role="option"]:hover,
 coding-sessions-modal .coding-robot-options [aria-selected="true"] { background: var(--surface-soft); color: var(--accent); }
 coding-sessions-modal .coding-robot-options p { padding: 8px; color: var(--text-soft); font-size: 13px; }
-coding-sessions-modal .coding-session-form-footer { display: flex; justify-content: flex-end; margin-top: 24px; }
+coding-sessions-modal .coding-session-form-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 coding-sessions-modal .coding-session-form-footer button { padding: 12px 20px; font: inherit; font-size: 14px; cursor: pointer; }
 coding-sessions-modal .coding-session-form-footer button:disabled { opacity: .45; cursor: default; }
 coding-sessions-modal .coding-session-field-error { margin: 10px 0 0; color: var(--danger, #b42318); font-size: 13px; }

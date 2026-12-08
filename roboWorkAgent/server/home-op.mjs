@@ -122,6 +122,10 @@ export async function homeOperation(operation, input, home = process.env.HOME) {
     }
     if (operation === 'coding_models') {
         const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
+        if (input.request?.action === 'status') {
+            const { readNativeModelState } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-model-state.mjs')).href);
+            return readNativeModelState({ home, id: input.observationId, agent: input.codingAgent });
+        }
         const { requestNativeModels } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-models.mjs')).href);
         try { return await requestNativeModels({ home, id: input.observationId, request: input.request }); }
         catch (error) { return { ok: false, message: error.code ? 'Model controls are unavailable. Reopen this coding session.' : error.message }; }

@@ -9,14 +9,20 @@ export function createSessionForm({ host, mode, robots, codingAgents, timerDefau
     const form = document.createElement('form'); form.className = 'coding-session-form';
     const grid = document.createElement('div'); grid.className = `coding-session-configs ${mode}`;
     const footer = document.createElement('div'); footer.className = 'coding-session-form-footer';
-    const start = document.createElement('button'); start.type = 'submit'; start.className = 'general-button';
-    start.textContent = mode === 'supervised' ? 'Start and open Supervisor' : 'Start coding session';
-    footer.append(start); form.append(grid, footer); host.append(form);
+    const launchButtons = ['terminal', 'chat'].map(surface => {
+        const button = document.createElement('button'); button.type = 'submit'; button.className = 'general-button';
+        button.value = surface;
+        button.textContent = surface === 'chat' ? 'Launch in WebChat' : 'Launch in terminal';
+        if (mode === 'supervised') button.title = 'Start both agents and open the Supervisor';
+        return button;
+    });
+    footer.append(...launchButtons); form.append(grid, footer); host.append(form);
     const update = () => {
         timerFields?.update();
         for (const section of sections) section.fieldset.disabled = isBusy();
-        start.disabled = isBusy() || sections.length !== roles.length || sections.some(section =>
+        const disabled = isBusy() || sections.length !== roles.length || sections.some(section =>
             !draft[section.role]?.robotId || !draft[section.role]?.codingAgent);
+        launchButtons.forEach(button => { button.disabled = disabled; });
     };
     for (const role of roles) {
         const title = role === 'session' ? 'Coding session' : role === 'worker' ? 'Worker' : 'Supervisor';
@@ -101,10 +107,11 @@ export function createSessionForm({ host, mode, robots, codingAgents, timerDefau
         onChange: timer => { draft.timer = timer; timerError.textContent = ''; } });
     timerSection.append(legend, timerFields.element, timerError); form.insertBefore(timerSection, footer);
     form.addEventListener('submit', event => {
-        event.preventDefault(); update(); if (start.disabled) return;
+        event.preventDefault(); update(); if (launchButtons[0].disabled) return;
         timerError.textContent = timerFields?.validationError() || '';
         if (timerError.textContent) return;
-        submit({ ...Object.fromEntries(roles.map(role => [role, { ...draft[role] }])), ...(timerFields ? { timer: timerFields.read() } : {}) });
+        submit({ ...Object.fromEntries(roles.map(role => [role, { ...draft[role] }])), ...(timerFields ? { timer: timerFields.read() } : {}) },
+            event.submitter?.value === 'chat' ? 'chat' : 'terminal');
     });
     update();
     return { update };

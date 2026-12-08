@@ -140,3 +140,28 @@ test('opening an old index reads saved rows without starting a native scan', asy
     await restarted.idle();
     assert.equal(f.calls.length, 0);
 });
+
+test('empty launches survive empty catalogs and service restart, then bind only to their observed native history', async t => {
+    const f = await fixture(t);
+    await f.index.list('project'); await f.index.idle();
+    const launch = { id: 'pending-launch-a', observationId: 'launch-a', pending: true };
+    await f.index.launched('project', f.robots[0], 'omp', launch);
+    await f.index.launched('project', f.robots[0], 'omp', { ...launch, observationId: 'launch-reopened' });
+    await f.index.record('project', f.robots[0], 'omp', []);
+    const restarted = createCodingSessionIndex(f.config);
+    assert.deepEqual((await restarted.list('project')).sessions.map(row => row.id), [launch.id]);
+    assert.deepEqual((await restarted.lookup('project', 'a', 'omp', launch.id)).launchIds, ['launch-a', 'launch-reopened']);
+    assert.equal(await restarted.lookup('elsewhere', 'a', 'omp', launch.id), null);
+    assert.equal(await restarted.lookup('project', 'b', 'omp', launch.id), null);
+    assert.equal(await restarted.lookup('project', 'a', 'vibe', launch.id), null);
+    const native = { id: 'native-a', title: 'The saved task', createdAt: 123, updatedAt: 456 };
+    await restarted.record('project', f.robots[0], 'omp', [native]);
+    assert.equal((await restarted.list('project')).sessions.length, 2, 'catalog recency alone cannot bind a launch');
+    await restarted.record('project', f.robots[0], 'omp', [native], [{ observationId: 'launch-reopened', nativeSessionId: native.id }]);
+    const rows = (await restarted.list('project')).sessions;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, native.id);
+    assert.equal(rows[0].nativePending, false);
+    assert.equal(rows[0].title, native.title);
+    assert.equal((await restarted.lookup('project', 'a', 'omp', launch.id)).id, native.id, 'old saved links still resolve');
+});

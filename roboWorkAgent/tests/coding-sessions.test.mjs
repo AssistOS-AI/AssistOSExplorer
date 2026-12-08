@@ -54,3 +54,27 @@ test('native observation helper reads answers using the linked ALA implementatio
     assert.deepEqual(await homeOperation('coding_observation', { id, agent: 'codex', cursor: 0, prompt: 'Question' }, home),
         { answer: 'YES', nativeSessionId: 'native' });
 });
+
+test('pending OMP launches bind through ALA observations only to catalog IDs in the same folder', { skip: !alaPresent }, async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'rw-empty-omp-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const directory = path.join(home, '.omp/agent/sessions/project');
+    const observations = path.join(home, '.ala-observations');
+    await fs.mkdir(directory, { recursive: true }); await fs.mkdir(observations);
+    for (const [id, cwd] of [['omp-native', '/work/project'], ['other-folder', '/work/other']]) {
+        await fs.writeFile(path.join(directory, id + '.jsonl'), [
+            { type: 'session', id, cwd, timestamp: '2026-01-01T00:00:00Z' },
+            { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Task' }] } },
+        ].map(row => JSON.stringify(row) + '\n').join(''));
+    }
+    const launched = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const wrongFolder = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const empty = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    for (const [id, sessionId] of [[launched, 'omp-native'], [wrongFolder, 'other-folder']]) {
+        await fs.writeFile(path.join(observations, id + '.jsonl'), JSON.stringify({ type: 'prompt', sessionId, turnId: 'turn', text: 'Task' }) + '\n');
+    }
+    const result = await listCodingSessions(home, { codingAgent: 'omp', cwd: '/work/project', all: true,
+        launches: [launched, wrongFolder, empty] }, { alaRoot });
+    assert.deepEqual(result.sessions.map(row => row.id), ['omp-native']);
+    assert.deepEqual(result.bindings, [{ observationId: launched, nativeSessionId: 'omp-native' }]);
+});

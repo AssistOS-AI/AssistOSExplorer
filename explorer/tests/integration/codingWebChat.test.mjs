@@ -23,9 +23,10 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
         { id: 'history:user-1', role: 'user', text: 'Can you explain this project?' },
         { id: 'history:answer-1', role: 'assistant', text: '## Project overview\n\nA conversation uses the **same running session**.\n\n| Action | Result |\n| --- | --- |\n| Send | Native prompt |\n| Stop | Interrupt request |\n\n```js\nconst answer = 42;\n```\n\n<script>window.injected = true</script>' },
     ];
-    let busy = false, rejectSend = false, currentModel = 'model-00';
+    let busy = false, rejectSend = false, rejectModel = false, canControl = true, currentModel = 'model-00';
     let activeSession = session, running = true, nativeLaunches = 0, readinessChecks = 0;
     let termination = null;
+    let modelState = 'loading', modelStatusReads = 0, rejectLogin = null;
     const savedLink = { conversation: 'saved-native-id', robot: 'default', agent: 'vibe', dir: 'project' };
     transcript[1].text += '\n\n[Preview page](https://preview.example.test/)';
     transcript[1].text += '\n\n[project/](/#file-exp/project) and [README.md](/workspace-files/project/README.md)';
@@ -72,14 +73,32 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
                 if (!running) { nativeLaunches += 1; running = true; activeSession = 'r'.repeat(32); }
                 result.attach = attach;
             } else assert.equal(body.id, activeSession);
-            if (body.action === 'chat-state') Object.assign(result, { messages: transcript, codingAgent: 'vibe', busy,
+            if (body.action === 'chat-state') Object.assign(result, { messages: transcript, codingAgent: 'vibe', busy, canControl,
                 ...(termination ? { termination } : {}), link: savedLink, historyStatus: 'loaded', capabilities: { responseMode: 'streaming', commands: [{ name: 'model', nativeCommand: '/model', transport: 'terminal' }] } });
+            if (body.action === 'chat-model-state') {
+                modelStatusReads += 1;
+                if (modelStatusReads > 1 && modelState === 'loading') modelState = 'ready';
+                Object.assign(result, { modelState, current: modelState === 'ready' ? currentModel : null });
+            }
+            if (body.action === 'chat-login') {
+                if (rejectLogin) {
+                    res.writeHead(409, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, ...rejectLogin })); return;
+                }
+                Object.assign(result, { attach, terminalId: 'l'.repeat(32) });
+            }
             if (body.action === 'chat-models') {
                 const matching = models.filter(model => `${model.id} ${model.label}`.toLowerCase().includes(body.query.toLowerCase()));
                 Object.assign(result, { models: matching.slice(body.offset, body.offset + 24),
                     nextOffset: body.offset + 24 < matching.length ? body.offset + 24 : null, current: currentModel });
             }
-            if (body.action === 'chat-model-set') { currentModel = body.model; result.model = body.model; }
+            if (body.action === 'chat-model-set') {
+                if (rejectModel) {
+                    res.writeHead(409, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, message: 'Model selection rejected by the agent.' })); return;
+                }
+                currentModel = body.model; result.model = body.model;
+            }
             if (body.action === 'chat-send') {
                 if (rejectSend) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
                 transcript.push({ id: String(transcript.length + 1), role: 'user', text: body.text }); busy = true;
@@ -172,12 +191,89 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     await page.locator('.wa-message.out .wa-message-bubble').hover();
     await page.locator('.wa-message.out').getByRole('button', { name: 'Insert', exact: true }).click();
     assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    const modelButton = page.locator('#codingModelButton');
+    await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('model-00'));
+    await modelButton.click();
+    const picker = page.locator('#codingModelPicker');
+    const modelSearch = picker.getByRole('combobox', { name: 'Search models' });
+    const modelOptions = picker.getByRole('option');
+    await modelOptions.filter({ hasText: 'model-23' }).waitFor();
+    assert.equal(await modelOptions.count(), 24);
+    if (process.env.WEBCHAT_PICKER_SCREENSHOT) await page.screenshot({ path: process.env.WEBCHAT_PICKER_SCREENSHOT });
+    assert.equal(await modelOptions.first().getAttribute('aria-selected'), 'true');
+    await picker.getByRole('listbox').evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await modelOptions.filter({ hasText: 'model-47' }).waitFor();
+    assert.equal(await modelOptions.count(), 48);
+    await modelSearch.fill('model-01');
+    await modelOptions.filter({ hasText: 'model-01' }).waitFor();
+    assert.equal(await modelOptions.count(), 1);
+    await modelSearch.press('ArrowDown'); await modelSearch.press('Enter');
+    await page.getByText('Model changed to model-01.', { exact: true }).waitFor();
+    assert.equal(await picker.isVisible(), false);
+    assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    assert.equal(currentModel, 'model-01');
+    assert.ok((await modelButton.textContent()).includes('model-01'));
+    assert.equal(calls.some(call => call.body.action === 'chat-send'), false);
+    await modelButton.click();
+    await modelSearch.press('Escape');
+    assert.equal(await picker.isVisible(), false);
+    rejectModel = true;
+    await modelButton.click();
+    await modelSearch.fill('model-02');
+    await modelOptions.filter({ hasText: 'model-02' }).click();
+    await page.getByText('Model selection rejected by the agent.', { exact: true }).waitFor();
+    assert.equal(currentModel, 'model-01');
+    assert.ok((await modelButton.textContent()).includes('model-01'));
+    assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    rejectModel = false;
+    await modelSearch.press('Escape');
+    await modelButton.click();
+    await page.locator('#cmd').click();
+    assert.equal(await picker.isVisible(), false, 'clicking the draft closes the picker');
+    const slashCallsStart = calls.filter(call => call.body.action === 'chat-models').length;
+    modelState = 'agent-default';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('Agent default'));
+    assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    modelState = 'unavailable';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('Model unavailable'));
+    modelState = 'authentication-required';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('Sign in required'));
+    for (const failure of [{ error: 'terminal_profile_unavailable' },
+        { error: 'CODING_SESSIONS_LOGIN', message: 'No unique sign-in terminal is available for this robot. Try again.' }]) {
+        rejectLogin = failure;
+        const failedPopup = page.waitForEvent('popup');
+        await modelButton.click();
+        const failedLogin = await failedPopup;
+        await page.getByText(failure.message || 'Could not open the sign-in terminal. Try Sign in required again.', { exact: true }).waitFor();
+        if (!failedLogin.isClosed()) await failedLogin.waitForEvent('close');
+        assert.equal(await page.locator('#cmd').isDisabled(), false);
+        assert.equal(await page.locator('#statusText').textContent(), 'Connected');
+        assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    }
+    rejectLogin = null;
+    const loginTab = page.waitForEvent('popup');
+    await modelButton.click();
+    const login = await loginTab;
+    await login.waitForURL(`**/webtty/#attach=${attach}`);
+    assert.equal(await login.evaluate(() => window.opener), null);
+    assert.deepEqual(calls.filter(call => call.body.action === 'chat-login').at(-1).body,
+        { action: 'chat-login', dir: 'project', id: activeSession });
+    assert.equal(await picker.isVisible(), false);
+    assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
+    assert.equal(calls.some(call => call.body.action === 'chat-send'), false);
+    await login.close();
+    modelState = 'ready';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('model-01'));
     await page.locator('#cmd').fill('/model');
     const menu = page.getByRole('listbox', { name: 'Composer suggestions' });
     await menu.getByRole('option').filter({ hasText: 'model-23' }).waitFor();
     assert.equal(await menu.getByRole('option').count(), 24);
     if (process.env.WEBCHAT_MODELS_SCREENSHOT) await page.screenshot({ path: process.env.WEBCHAT_MODELS_SCREENSHOT });
-    assert.deepEqual(calls.filter(call => call.body.action === 'chat-models').map(call => call.body.offset), [0]);
+    assert.deepEqual(calls.filter(call => call.body.action === 'chat-models').slice(slashCallsStart).map(call => call.body.offset), [0]);
     await menu.evaluate(node => { node.scrollTop = node.scrollHeight; });
     await menu.getByRole('option').filter({ hasText: 'model-47' }).waitFor();
     assert.equal(await menu.getByRole('option').count(), 48);
@@ -193,6 +289,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(calls.some(call => call.body.action === 'chat-send'), false);
     await page.locator('#cmd').fill('Review the code'); await page.keyboard.press('Enter');
     await page.locator('.wa-message.out').filter({ hasText: 'Review the code' }).waitFor();
+    assert.equal(await modelButton.isDisabled(), true);
     await page.locator('#cancelBtn').click();
     await page.getByText(/Stop requested/).waitFor();
     assert.equal(calls.filter(call => call.body.action === 'chat-interrupt').length, 1);
@@ -216,6 +313,11 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(await page.locator('.wa-message.out').count(), 2);
     assert.equal(await page.locator('[data-message-id="history:answer-1"]').count(), 1);
     assert.doesNotMatch(await page.locator('.coding-chat-notice').textContent(), /History shown here starts/);
+    canControl = false;
+    await page.getByText('Read-only session. Only its owner can send messages.').waitFor();
+    assert.equal(await modelButton.isDisabled(), true);
+    canControl = true;
+    await page.locator('#codingModelButton:not([disabled])').waitFor();
     rejectSend = true;
     await page.locator('#cmd').fill('Keep this draft'); await page.keyboard.press('Enter');
     await page.getByText(/Check the terminal before sending again/).waitFor();
@@ -238,6 +340,22 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
         assert.ok(mobile.composer.left >= 0 && mobile.composer.right <= width && mobile.width <= width, JSON.stringify(mobile));
         assert.ok(mobile.title.right <= mobile.actions.left && mobile.folder.bottom < mobile.header.bottom, JSON.stringify(mobile));
         assert.equal(await page.locator('#settingsActionSlot #sessionsBtn').count(), width <= 640 ? 1 : 0);
+        await modelButton.click();
+        await modelOptions.filter({ hasText: 'model-23' }).waitFor();
+        if (width === 390 && process.env.WEBCHAT_PICKER_MOBILE_SCREENSHOT) {
+            await page.screenshot({ path: process.env.WEBCHAT_PICKER_MOBILE_SCREENSHOT });
+        }
+        const pickerBounds = await picker.boundingBox();
+        assert.ok(pickerBounds.x >= 0 && pickerBounds.x + pickerBounds.width <= width
+            && pickerBounds.y >= 0 && pickerBounds.y + pickerBounds.height <= mobile.composer.top, JSON.stringify(pickerBounds));
+        const modelBounds = await modelButton.boundingBox();
+        assert.ok(modelBounds.x >= mobile.composer.left && modelBounds.x + modelBounds.width <= mobile.composer.right);
+        if (width <= 640) {
+            const inputBounds = await page.locator('#cmd').boundingBox();
+            assert.ok(modelBounds.y >= inputBounds.y + inputBounds.height);
+        }
+        await modelSearch.press('Escape');
+        assert.equal(await page.locator('#cmd').inputValue(), 'Keep this draft');
         await page.locator('#settingsBtn').click();
         const panel = await page.locator('#settingsPanel').boundingBox();
         assert.ok(panel.x >= 0 && panel.x + panel.width <= width && panel.y + panel.height <= 844, JSON.stringify(panel));
@@ -276,6 +394,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(await reopened.locator('#connBanner').evaluate(node => node.classList.contains('show') || node.classList.contains('error')), false);
     assert.equal(await reopened.locator('#cmd').isDisabled(), true);
     assert.equal(await reopened.locator('#sessionsBtn').isDisabled(), true);
+    assert.equal(await reopened.locator('#codingModelButton').isDisabled(), true);
     assert.equal(await reopened.locator('#cancelBtn').isVisible(), false);
     assert.equal(await reopened.locator('[data-message-id]').count(), visibleMessages);
     const completedReads = calls.filter(call => call.body.action === 'chat-state').length;

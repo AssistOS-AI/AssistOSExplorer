@@ -47,7 +47,7 @@ async function fixture(t, options = {}) {
     } };
     const runtimeBundle = { prepare: async () => { calls.runtime++; return { ala: { entry: '/opt/ala/bin/ala.mjs' }, bwrap: { bin: '/opt/bwrap' } }; },
         prepareAla: async () => { calls.ala++; return { entry: '/opt/ala/bin/ala.mjs' }; } };
-    const homeSessions = [];
+    const homeSessions = [], homeBindings = [];
     const sessionCatalogs = {
         presetsSessionId: async (alaRoot, agent) => { calls.catalog = alaRoot; return agent === 'claude'; },
         argumentsFor: async (_alaRoot, agent, { resume, sessionId }) => resume ? [`resume-${agent}`, resume] : ['--session-id', sessionId],
@@ -55,11 +55,11 @@ async function fixture(t, options = {}) {
     const api = createTerminalProfiles({ ...options, paths, toolCache, runtimeBundle, environment, sessionCatalogs,
         robots: { require: async id => { if (id !== robot.id) throw new Error('Unknown robot'); return robot; },
             status: async ({ robotIds }) => ({ robots: robotIds.map(id => ({ id, activeAgent: robot.activeAgent })) }) },
-        homeOperation: async (...args) => args[1] === 'coding_sessions' ? (calls.home.push(args), calls.historyError ? Promise.reject(calls.historyError) : { sessions: homeSessions })
+        homeOperation: async (...args) => args[1] === 'coding_sessions' ? (calls.home.push(args), calls.historyError ? Promise.reject(calls.historyError) : { sessions: homeSessions, bindings: homeBindings })
             : args[1] === 'coding_observation' ? (calls.home.push(args), { cursor: 0 })
             : args[1] === 'coding_agent_skill' ? (calls.home.push(args), { installed: args[2].codingAgent === 'claude' })
                 : calls.home.push(args) });
-    return { root, paths, stub, calls, api, environment, runtimeBundle, robot, homeSessions };
+    return { root, paths, stub, calls, api, environment, runtimeBundle, robot, homeSessions, homeBindings };
 }
 
 test('catalog and resolve are readonly, even before first preparation; compound environment identity is required', async t => {
@@ -885,4 +885,50 @@ test('chat history derives resumption arguments and cutoff only from its immutab
     assert.equal(res.status, 200);
     assert.deepEqual(f.calls.home.at(-1), ['robot-a', 'coding_chat', { ...input,
         launchHistory: { args: ['--resume', 'saved'], before: 1000000, cwd: f.paths.workspaceRoot } }]);
+});
+
+test('login prepares the same plain coding-agent profile as RoboTeam, without observation or session history', async t => {
+    const f = await fixture(t);
+    const input = { robot: 'robot-a', codingAgent: 'omp', directory: '' };
+    const request = async (body, access = ADMIN) => {
+        const res = { writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
+        await f.api.handle({ method: 'POST' }, res, new URL('/api/coding-sessions/login', 'http://fixture'),
+            { ...access, body: Buffer.from(JSON.stringify(body)) });
+        return res;
+    };
+    assert.equal((await request(input, { ...ADMIN, canAdmin: false })).status, 403);
+    assert.equal((await request({ ...input, root: '/other' })).status, 400);
+    const response = await request(input);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.id, 'robot-a.default.omp');
+    assert.equal(response.body.root, '.data/robots/robot-a/terminal');
+    assert.equal(f.calls.home.some(([, operation]) => operation === 'coding_sessions'), false);
+    const descriptor = JSON.parse(await fs.readFile(path.join(f.paths.dataDir, 'server-state', 'terminal', response.body.id + '.json'), 'utf8'));
+    assert.equal(descriptor.observationId, undefined);
+    assert.deepEqual(descriptor.codingAgentArgs, []);
+});
+
+test('new empty sessions of all seven agents are saved immediately and reopen before native history exists', async t => {
+    const f = await fixture(t);
+    await f.api.indexedSessions({ directory: '' }); await f.api.sessionIndex.idle();
+    for (const codingAgent of CODING_AGENT_NAMES) {
+        const input = { robot: f.robot.id, codingAgent, directory: '', resume: null };
+        const first = await f.api.launch(input);
+        const listed = (await f.api.indexedSessions({ directory: '' })).sessions.filter(row => row.codingAgent === codingAgent);
+        assert.equal(listed.length, 1, codingAgent);
+        assert.equal(listed[0].nativePending, true, codingAgent);
+        const reopened = await f.api.launch({ ...input, resume: listed[0].id });
+        assert.notEqual(reopened.profile, first.profile);
+        const descriptor = JSON.parse(await fs.readFile(path.join(f.paths.dataDir, 'server-state/terminal', reopened.profile + '.json'), 'utf8'));
+        assert.deepEqual(descriptor.codingAgentArgs, codingAgent === 'claude' ? ['--session-id', first.nativeSessionId] : [], codingAgent);
+        assert.equal((await f.api.indexedSessions({ directory: '' })).sessions.filter(row => row.codingAgent === codingAgent).length, 1);
+    }
+    const pending = (await f.api.indexedSessions({ directory: '' })).sessions.find(row => row.codingAgent === 'omp');
+    f.homeSessions.push({ id: 'omp-native', title: 'Actual task' });
+    f.homeBindings.push({ observationId: pending.launchIds.at(-1), nativeSessionId: 'omp-native' });
+    const resumed = await f.api.launch({ robot: f.robot.id, codingAgent: 'omp', directory: '', resume: pending.id });
+    assert.equal(resumed.nativeSessionId, 'omp-native');
+    const descriptor = JSON.parse(await fs.readFile(path.join(f.paths.dataDir, 'server-state/terminal', resumed.profile + '.json'), 'utf8'));
+    assert.deepEqual(descriptor.codingAgentArgs, ['resume-omp', 'omp-native']);
+    assert.equal((await f.api.indexedSessions({ directory: '' })).sessions.filter(row => row.codingAgent === 'omp').length, 1);
 });
