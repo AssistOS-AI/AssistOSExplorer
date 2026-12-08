@@ -80,6 +80,12 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
                 if (modelStatusReads > 1 && modelState === 'loading') modelState = 'ready';
                 Object.assign(result, { modelState, current: modelState === 'ready' ? currentModel : null });
             }
+            if (body.action === 'chat-usage') Object.assign(result, { usageState: 'ready', fetchedAt: Date.now(), limits: [
+                { id: 'week', label: 'Weekly', period: 'weekly', headerEligible: true,
+                    remainingPercent: 52, remaining: null, resetsAt: Date.now() + 86400000 },
+                { id: 'short', label: '5 hours', period: 'other', headerEligible: true,
+                    remainingPercent: 6, remaining: null, resetsAt: Date.now() + 3600000 },
+            ] });
             if (body.action === 'chat-login') {
                 if (rejectLogin) {
                     res.writeHead(409, { 'content-type': 'application/json' });
@@ -193,6 +199,23 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
     const modelButton = page.locator('#codingModelButton');
     await page.waitForFunction(() => document.querySelector('#codingModelButton').textContent.includes('model-00'));
+    await page.locator('#codingWeeklyUsage:not([hidden])').waitFor();
+    assert.match(await page.locator('#codingWeeklyUsage').textContent(), /52% left/);
+    assert.ok(!(await page.locator('#codingWeeklyUsage').textContent()).includes('6%'));
+    const beforeStatus = transcript.length;
+    const beforeStatusSend = calls.filter(call => call.body?.action === 'chat-send').length;
+    await page.locator('#cmd').fill('/sta');
+    await page.locator('.wa-slash-menu-item').filter({ hasText: '/status' }).click();
+    await page.locator('.wa-slash-menu').getByText('Weekly · 52% left', { exact: true }).waitFor();
+    await page.locator('.wa-slash-menu').getByText('5 hours · 6% left', { exact: true }).waitFor();
+    await page.locator('#cmd').press('Enter');
+    assert.equal(await page.locator('#cmd').inputValue(), '/status');
+    assert.equal(await page.locator('.wa-slash-menu').isVisible(), true);
+    assert.equal(transcript.length, beforeStatus);
+    assert.equal(calls.filter(call => call.body?.action === 'chat-send').length, beforeStatusSend);
+    await page.locator('#cmd').press('Escape');
+    assert.equal(await page.locator('.wa-slash-menu').isVisible(), false);
+    await page.locator('#cmd').fill('Can you explain this project?');
     await modelButton.click();
     const picker = page.locator('#codingModelPicker');
     const modelSearch = picker.getByRole('combobox', { name: 'Search models' });

@@ -58,7 +58,7 @@ export function codingSessionInput(route, body) {
     if (route === 'models') {
         const request = body?.request;
         const model = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\s\u0000-\u001f\u007f]/u.test(value);
-        const valid = request?.action === 'status' ? plainBody(request, ['action'])
+        const valid = ['status', 'usage'].includes(request?.action) ? plainBody(request, ['action'])
             : request?.action === 'set' ? plainBody(request, ['action', 'model']) && model(request.model)
             : request?.action === 'list' && plainBody(request, ['action', 'query', 'offset'])
                 && typeof request.query === 'string' && request.query.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(request.query)

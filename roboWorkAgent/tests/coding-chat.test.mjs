@@ -59,6 +59,8 @@ test('model control has a bounded schema and cannot select another home or nativ
     const request = { ...identity, request: { action: 'list', query: '', offset: 0 } };
     assert.deepEqual(codingSessionInput('models', request), request);
     assert.ok(codingSessionInput('models', { ...identity, request: { action: 'set', model: 'vendor/model' } }));
+    assert.ok(codingSessionInput('models', { ...identity, request: { action: 'usage' } }));
+    assert.equal(codingSessionInput('models', { ...identity, request: { action: 'usage', provider: 'foreign' } }), null);
     for (const extra of [{ home: '/private' }, { observationId: '../private' }, { directory: '../other' },
         { request: { action: 'set', model: 'model\rnext' } }, { request: { action: 'list', query: '', offset: 10001 } }]) {
         assert.equal(codingSessionInput('models', { ...request, ...extra }), null);
