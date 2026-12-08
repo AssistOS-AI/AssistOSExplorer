@@ -122,7 +122,13 @@ The review passed.
 review-to-publish
 ```
 
-The shared structured-response parser returns an object for routing, child delegation and graph generation. Prompts require a self-contained nextNodePrompt handoff and nextEdgeId for routing; the parser still accepts a missing nextNodePrompt for compatibility, with nextEdge and Edge as routing aliases. JSON objects remain a fallback, including a single fenced JSON object. An edge choice is required and must identify an outgoing edge of the current node. Missing, conflicting or invalid choices fail the run. An incoming edge never authorizes reverse traversal. Automatic transitions and terminal nodes do not require route parsing, but their prompts still request a separate technical # nextNodePrompt after the human report.
+The shared structured-response parser returns an object for routing, child delegation and graph generation. Prompts require a self-contained nextNodePrompt handoff and nextEdgeId for routing; the parser still accepts a missing nextNodePrompt for compatibility, with nextEdge and Edge as routing aliases. JSON objects remain a fallback, including a single fenced JSON object. An edge choice is required and must identify an outgoing edge of the current node. Missing, conflicting or invalid choices request one response correction before failing the run. An incoming edge never authorizes reverse traversal. Automatic transitions and terminal nodes do not require route parsing, but their prompts still request a separate technical # nextNodePrompt after the human report.
+
+### Response correction
+
+When a successfully completed phase returns an invalid routing or delegation response, RoboFlow resumes the same robot conversation once with the parser diagnostic and instructions to return the complete corrected Markdown payload. Diagnostics identify the offending field, the reason and, where available, its line or allowed values. The correction prompt asks the robot to reuse completed results and avoid repeating tools or external effects. RoboFlow keeps the same phase visit and records the original runtime task ID, error and attempt time in its durable responseRetry field before launching the continuation.
+
+A second invalid response fails the phase with the new diagnostic. Manual continuation, robot replacement and service restart preserve the consumed allowance; a new visit through a graph loop has its own allowance. Pending human input, user pause, termination and shutdown prevent automatic correction. Native execution failures, storage failures, unavailable child graphs and execution restrictions do not trigger this response retry. A corrected creator plan creates children only after the entire plan passes validation. Stored response history retains both attempts, while downstream context uses only the latest final response. Graph generation and phases whose responses do not need parsing retain their existing behavior.
 
 ### Structured Markdown responses
 

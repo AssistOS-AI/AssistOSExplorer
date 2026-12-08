@@ -9,6 +9,21 @@ const report = text => `<<human-report>>\n${text}\n<<human-report>>`;
 const parseGraph = text => parseWorkflowResponse(text, { generation: true });
 const draft = '# name\nExample\n# description\nA draft\n# entryTaskId\na\n# task\na\n# name\nFirst\n# executionType\nterminal\n# skillsets\n# prompt\nDo the work.';
 
+test('correctable response errors identify the invalid field and the expected value', () => {
+    for (const [source, detail] of [
+        ['Done', /headings on separate lines.*nextNodePrompt.*no recognized fields/],
+        ['# nextNodePrompt\nDone', /nextEdgeId is missing.*Go/],
+        ['# nextEdgeId\nUnknown', /nextEdgeId is not outgoing.*Go/],
+        ['# nextEdgeId\nGo\nExtra prose', /nextEdgeId must have one value at line 1/],
+        ['# prompt\nOrphaned', /Unexpected field prompt at line 1.*record first/],
+        ['# nextNodePrompt\n```text\nunclosed', /Unclosed code fence in field nextnodeprompt.*line 1/],
+    ]) assert.throws(() => parseRoute(source, graph, 'a'), error => {
+        assert.equal(error.code, 'WORKFLOW_RESPONSE_INVALID');
+        assert.match(error.message, detail);
+        return true;
+    });
+});
+
 test('routing accepts header depth, casing, separators, closing hashes and quoted IDs', () => {
     for (let depth = 1; depth <= 6; depth++) {
         for (const key of ['nextEdgeId', 'NEXTEDGE', 'Edge', 'next_edge_id', 'Next-Edge-Id', 'Next Edge Id']) {
