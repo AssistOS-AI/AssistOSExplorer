@@ -919,12 +919,16 @@ export function createRoboTeamServer(options) {
                     const cwd = body.cwd || (operation === 'start-simple-task'
                         ? ensureAchillesWorkingDirectory(path.join(runtimeManager.workspaceRoot, 'achilles-cli'),
                             { ...process.env, PLOINKY_WORKSPACE_ROOT: runtimeManager.workspaceRoot }) : body.cwd);
+                    // Checked again when the task starts, before RoboTeam writes to the folder or RoboWork mounts it.
+                    const expectedCwdIdentity = body.expectedCwdIdentity ?? null;
+                    if (expectedCwdIdentity !== null) await runtimeManager.assertCwdIdentity(cwd, expectedCwdIdentity);
                     const task = await skillsets.start(robot, body, (current, skillSelection) => runtimeManager.startTask(current, startTypes[operation], {
                         cwd,
                         task: String(body.task || ''), skillPolicyRef: skillSelection.policyId, alaSessionId: skillSelection.policyId,
                         model: body.model || null, ca: body.ca || 'auto', ownerPrincipal: signedOwner(req),
                         ...(body.effort ? { effort: body.effort } : {}),
                         ...(body.systemPrompt ? { systemPrompt: body.systemPrompt } : {}),
+                        ...(expectedCwdIdentity !== null ? { expectedCwdIdentity } : {}),
                     }));
                     return sendJson(res, 202, {
                         ok: true,
