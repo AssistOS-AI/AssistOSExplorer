@@ -17,6 +17,7 @@ import { DATA_DIR, PUBLIC_BASE_PATH } from './constants.mjs';
 import { GuiManager, proxySessionHttp, proxySessionWebSocket } from './gui-manager.mjs';
 import { ProxyAgentClient } from './proxy-pool/proxy-client.mjs';
 import { createTerminalProfiles } from './terminal-profiles.mjs';
+import { createCodingReadiness, prepareCodingEnvironment } from './coding-readiness.mjs';
 import { refreshImages } from './image-refresh.mjs';
 import { createOpenCodeMigration } from './opencode-migration.mjs';
 import { MIGRATION_ID } from './opencode-home-migration.mjs';
@@ -79,8 +80,11 @@ const collection = await toolCache.collectGarbage({ terminalStateDir: path.join(
     return { cleanup: async () => {} };
 });
 const workerControl = createWorkerControl({ root: path.join(paths.dataDir, 'server-state', 'worker-control') });
-const terminal = createTerminalProfiles({ workerControl, paths, robots, toolCache, homeOperation, environment, runtimeBundle });
 const migrationReady = migration.start();
+const codingReadiness = createCodingReadiness({ prepare: () => prepareCodingEnvironment({
+    migrationReady, migration, robots, toolCache, runtimeBundle,
+}) });
+const terminal = createTerminalProfiles({ workerControl, paths, robots, toolCache, homeOperation, environment, runtimeBundle, codingReadiness });
 const server = createRoboWorkServer({ robots, runs, environment, gui, terminal, internalToken, publicBasePath: PUBLIC_BASE_PATH,
     proxyHttp: proxySessionHttp, proxyWebSocket: proxySessionWebSocket });
 server.listen(Number(process.env.ROBOWORK_SERVICE_PORT || 3001), process.env.ROBOWORK_SERVICE_HOST || '0.0.0.0', () => {
@@ -97,26 +101,18 @@ server.listen(Number(process.env.ROBOWORK_SERVICE_PORT || 3001), process.env.ROB
         await refreshImages(Object.values(gui.images), { podmanCommand: gui.podmanCommand });
         await environment.refreshImages();
     })().catch(error => console.error(`[image-refresh] startup refresh failed: ${error.code || 'FAILED'}`));
-    void migrationReady.then(async () => {
-        // RoboTeam can finish startup while migration is running; restore the preparation it deferred.
-        for (const { id } of (await robots.status()).robots) {
-            if (migration.status(id).state !== 'complete') continue;
-            try {
-                const record = await robots.require(id);
-                await robots.ensure({ robotId: id, name: record.name, codingAgents: record.codingAgents, seed: false });
-            } catch (error) {
-                console.error(`[robot-preparation] robot=${id} failed: ${error.code || 'FAILED'}`);
-            }
-        }
-        await toolCache.warmup();
-    }).catch(error => {
-        console.error(`[tool-cache] startup preparation failed: ${error.message}`);
-    });
+    void codingReadiness.start();
+    // GUI downloads are independent of coding-session readiness.
+    for (const mode of ['desktop', 'browser']) {
+        void toolCache.prepareMode(mode).then(() => console.log(`[tool-cache] startup ${mode} tools ready`),
+            () => console.error(`[tool-cache] startup ${mode} preparation failed; will retry on demand`));
+    }
 });
 let closing;
 async function close() {
     if (closing) return closing;
     closing = (async () => {
+        codingReadiness.close();
         csvMailGit?.close();
         csvMailGit?.closeAllConnections();
         server.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();

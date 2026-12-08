@@ -43,7 +43,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
                 window.presenter=presenter; presenter.afterRender();
                 </script>`); return;
         }
-        if (url.pathname.startsWith('/webtty')) {
+        if (url.pathname.startsWith('/webtty') || url.pathname === '/webchat') {
             let body = ''; for await (const chunk of req) body += chunk;
             const input = body ? JSON.parse(body) : {};
             calls.push({ path: url.pathname, method: req.method, body: input });
@@ -117,6 +117,26 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
         await tab.waitForURL(`**/webtty/#attach=${attach}`); assert.equal(await tab.evaluate(() => window.opener), null); await tab.close(); };
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
     assert.equal(calls.some(call => ['robots', 'agents', 'sessions'].includes(call.body.action)), false, 'initial listing only reads the index');
+    const openChat = async name => {
+        const choice = page.getByRole('button', { name: new RegExp(name === 'Saved conversation' ? 'Saved conversation$' : 'Current.*running') });
+        const target = choice.locator('..');
+        await target.locator('summary').click();
+        for (const label of ['Open in WebChat', 'Archive']) {
+            assert.equal(await target.getByRole('button', { name: label, exact: true }).evaluate(button => getComputedStyle(button).color),
+                await target.locator('.coding-session-choice').evaluate(button => getComputedStyle(button).color));
+        }
+        const popup = page.waitForEvent('popup');
+        await target.getByRole('button', { name: 'Open in WebChat', exact: true }).click();
+        const chat = await popup;
+        await chat.waitForURL('**/webchat?**');
+        const fragment = new URLSearchParams(new URL(chat.url()).hash.slice(1));
+        assert.equal(fragment.get('attach'), attach);
+        assert.equal(new URL(chat.url()).searchParams.get('dir'), 'folder with spaces');
+        assert.equal(new URL(chat.url()).searchParams.get('mode'), 'coding');
+        assert.equal(await chat.evaluate(() => window.opener), null);
+        await chat.close();
+    };
+    await openChat('<img src=x> Current');
     const chooseRobot = async (role, name = 'Default robot') => {
         await page.getByRole('combobox', { name: `${role} robot`, exact: true }).fill(name);
         await page.getByRole('option', { name, exact: true }).click();
@@ -471,6 +491,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.equal(running.has(supervisor), false); assert.equal(running.has(worker), false);
     await click('Coding sessions');
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
+    await openChat('Saved conversation');
     await page.evaluate(() => { window.assistOS.user = { roles: ['user'] }; });
     await click('Refresh');
     assert.match(await page.locator('#codingStatus').textContent(), /Administrator access/u);

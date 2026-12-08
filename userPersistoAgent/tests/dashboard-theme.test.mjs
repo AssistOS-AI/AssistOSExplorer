@@ -14,10 +14,11 @@ function browser({ storage = {}, dark = false, blocked = false } = {}) {
     return { root, listeners, storage, system };
 }
 
-test('dashboard inherits the Explorer preference before falling back to webchat or system appearance', () => {
+test('dashboard inherits the Explorer preference or system appearance independently of WebChat', () => {
     assert.equal(browser({ storage: { assistosExplorerTheme: 'dark' } }).root.dataset.theme, 'dark');
     assert.equal(browser({ storage: { assistosExplorerTheme: 'light', webchat_theme: 'dark' }, dark: true }).root.dataset.theme, 'light');
-    assert.equal(browser({ storage: { webchat_theme: 'obsidian' } }).root.dataset.theme, 'dark');
+    assert.equal(browser({ storage: { webchat_theme: 'obsidian' } }).root.dataset.theme, 'light');
+    assert.equal(browser({ storage: { webchat_theme: 'light' }, dark: true }).root.dataset.theme, 'dark');
     assert.equal(browser({ dark: true }).root.dataset.theme, 'dark');
     assert.equal(browser().root.dataset.theme, 'light');
     assert.equal(browser({ blocked: true, dark: true }).root.dataset.theme, 'dark');
@@ -25,6 +26,9 @@ test('dashboard inherits the Explorer preference before falling back to webchat 
 
 test('existing account tabs follow theme changes from another tab and OS changes only without a preference', () => {
     const fixture = browser();
+    fixture.storage.webchat_theme = 'obsidian';
+    fixture.listeners.get('storage')({ key: 'webchat_theme' });
+    assert.equal(fixture.root.dataset.theme, 'light');
     fixture.system.matches = true;
     fixture.listeners.get('system')();
     assert.equal(fixture.root.dataset.theme, 'dark');

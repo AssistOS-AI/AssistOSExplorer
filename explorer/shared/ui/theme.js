@@ -1,5 +1,4 @@
 const EXPLORER_THEME_STORAGE_KEY = "assistosExplorerTheme";
-const WEBCHAT_THEME_STORAGE_KEY = "webchat_theme";
 export const EXPLORER_THEME_CHANGE_EVENT = "explorer-theme-change";
 
 function normalizeTheme(rawTheme) {
@@ -65,9 +64,9 @@ export function detectBrowserTheme() {
     return query && query.matches ? "dark" : "light";
 }
 
-// True when the user (or webchat) has an explicit, stored theme choice that must win over the OS.
+// Only an explicit Explorer preference overrides the browser/OS theme.
 export function hasStoredThemePreference() {
-    return Boolean(readStorage(EXPLORER_THEME_STORAGE_KEY) || readStorage(WEBCHAT_THEME_STORAGE_KEY));
+    return Boolean(readStorage(EXPLORER_THEME_STORAGE_KEY));
 }
 
 export function resolveInitialTheme() {
@@ -78,11 +77,7 @@ export function resolveInitialTheme() {
     if (explorerTheme) {
         return normalizeTheme(explorerTheme);
     }
-    const webchatTheme = readStorage(WEBCHAT_THEME_STORAGE_KEY);
-    if (webchatTheme) {
-        return normalizeTheme(webchatTheme);
-    }
-    // No stored preference anywhere: follow the browser/OS theme as the default.
+    // No Explorer preference: follow the browser/OS theme as the default.
     return detectBrowserTheme();
 }
 

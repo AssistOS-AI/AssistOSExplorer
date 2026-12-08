@@ -4,7 +4,7 @@
     const view = parameters.get('view');
     if (view === 'account' || view === 'administration') document.documentElement.dataset.accountView = view;
     if (parameters.get('showSignOut') === '0') document.documentElement.dataset.hideSignOut = 'true';
-    const keys = ['assistosExplorerTheme', 'webchat_theme'];
+    const keys = ['assistosExplorerTheme'];
     const system = window.matchMedia?.('(prefers-color-scheme: dark)');
     function storedTheme() {
         try {

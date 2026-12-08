@@ -115,7 +115,7 @@ export class CodingSessionsModal {
         }
         return content;
     }
-    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null, archived = null) {
+    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null, archived = null, chatAction = null) {
         const timer = timerTarget || (pair || terminalId ? { id: pair?.id || terminalId } : null);
         const row = document.createElement('div'); row.className = `coding-session-row${label.startsWith('+ ') ? ' is-new' : ''}`;
         row.dataset.searchText = label.toLocaleLowerCase();
@@ -136,6 +136,17 @@ export class CodingSessionsModal {
             const actions = document.createElement('div'); actions.className = 'coding-session-actions';
             menu.append(summary, actions);
             if (!archived) {
+                const chatOptions = pair ? pair.roles.map(role => ({
+                    label: `Open ${role.role} in WebChat`,
+                    open: async () => (await this.api('open-role', { id: pair.id, role: role.role })).attach,
+                })) : [{ label: 'Open in WebChat', open: chatAction || (terminalId
+                    ? () => mintLiveSessionAttach(terminalId)
+                    : timer?.robot ? async () => (await this.api('launch', { robot: timer.robot, codingAgent: timer.codingAgent, resume: timer.id })).attach : null) }];
+                for (const option of chatOptions.filter(option => option.open)) {
+                    const chat = document.createElement('button'); chat.type = 'button'; chat.className = 'gray-button'; chat.textContent = option.label;
+                    chat.addEventListener('click', () => { if (!this.busy) this.open(option.open, 'chat'); });
+                    actions.append(chat);
+                }
                 const timerButton = document.createElement('button'); timerButton.type = 'button'; timerButton.className = 'gray-button coding-timer-action'; timerButton.textContent = 'Configure timer';
                 timerButton.addEventListener('click', () => { if (!this.busy) this.move({ step: 'timer', timerTarget: timer }); });
                 actions.append(timerButton);
@@ -151,6 +162,7 @@ export class CodingSessionsModal {
             ];
             for (const option of options) {
                 const button = document.createElement('button'); button.type = 'button'; button.className = 'gray-button'; button.textContent = option.label;
+                if (['kill', 'kill-pair', 'delete-pair'].includes(option.action)) button.classList.add('coding-destructive-action');
                 if (option.action === 'delete-pair') button.title = 'Remove this pair configuration; keep both sessions and their conversations.';
                 button.addEventListener('click', () => {
                     if (this.busy) return;
@@ -188,16 +200,21 @@ export class CodingSessionsModal {
     supervisedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'pairs', mode: 'supervised', role: 'supervisor' }; return this.refresh(); }
     archivedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'archived', mode: 'archived' }; return this.refresh(); }
     async refresh() { await this.run(() => this.render()); }
-    open(action) {
+    open(action, surface = 'terminal') {
         // Reserve synchronously during the click, before awaiting network requests.
         const popup = reserveTerminalWindow();
         if (!popup) { this.status.textContent = 'Allow popups to open the session in a new tab.'; return; }
         void this.run(async () => {
             let navigated = false;
             try {
+                this.status.textContent = 'Opening the coding session… Preparing its environment can take a moment after startup.';
                 const attach = await action();
                 if (this.closed) { popup.close(); return; }
-                if (!navigateTerminalWindow(popup, { attach })) throw new Error('Could not open the terminal tab. The session remains in Live Sessions.');
+                if (surface === 'chat') {
+                    if (!/^[A-Za-z0-9_-]{32}$/u.test(attach || '')) throw new Error('Invalid session handoff.');
+                    popup.opener = null;
+                    popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory })}#${new URLSearchParams({ attach })}`);
+                } else if (!navigateTerminalWindow(popup, { attach })) throw new Error('Could not open the terminal tab. The session remains in Live Sessions.');
                 navigated = true;
                 if (this.state.step === 'new') {
                     this.stack = [];
@@ -310,7 +327,7 @@ export class CodingSessionsModal {
                 const pair = pairs.find(entry => entry.id === this.state.pairId);
                 if (!pair) throw new Error('This supervised session is no longer available. Go back and refresh.');
                 for (const entry of pair.roles) this.row(`${entry.running ? '● ' : ''}${entry.role === 'worker' ? 'Worker' : 'Supervisor'} · robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}`,
-                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id });
+                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
             }
         }
         this.list.scrollTop = scrollTop;
