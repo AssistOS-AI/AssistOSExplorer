@@ -59,7 +59,9 @@ export function codingSessionInput(route, body) {
         const request = body?.request;
         const model = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\s\u0000-\u001f\u007f]/u.test(value);
         const valid = ['status', 'usage'].includes(request?.action) ? plainBody(request, ['action'])
-            : request?.action === 'set' ? plainBody(request, ['action', 'model']) && model(request.model)
+            : request?.action === 'set' ? plainBody(request, ['action', 'model', ...(Object.hasOwn(request, 'effort') ? ['effort'] : [])])
+                && model(request.model) && (!Object.hasOwn(request, 'effort') || request.effort === null
+                    || typeof request.effort === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(request.effort))
             : request?.action === 'list' && plainBody(request, ['action', 'query', 'offset'])
                 && typeof request.query === 'string' && request.query.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(request.query)
                 && Number.isSafeInteger(request.offset) && request.offset >= 0 && request.offset <= 10000;
