@@ -6,6 +6,7 @@ import { sourceManifest } from './qaCopyManifest.mjs';
 
 const fixed = {
     PromotionScoutV2: ['AssistOS-AI/PromotionScoutV2', '.qa-promotionscout-source'],
+    'deep-proof': ['AssistOS-AI/deep-proof', '.qa-deepproof-source'],
     ScriptaHubAgent: ['Axiologic/ScriptaHubAgent', '.qa-scriptahub-source'],
     AchillesIDE: ['AssistOS-AI/AssistOSExplorer'],
     ploinky: ['AssistOS-AI/ploinky'],
