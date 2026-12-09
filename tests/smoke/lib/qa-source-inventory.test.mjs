@@ -118,6 +118,39 @@ test('scopes manifest the correct copies and collect independent layout errors',
     assert.deepEqual(full.errors.map(item => item.name).sort(), ['DocumentationSkills', 'ScriptaHubAgent']);
 });
 
+test('Deep Proof is inventoried like PromotionScoutV2 at its fixed origin, registered or not, and under its managed location', t => {
+    const { workspace, tooling, repo } = fixture(t);
+    const origin = 'https://github.com/AssistOS-AI/deep-proof.git';
+    const place = (target, url) => {
+        repo(target, url);
+        fs.mkdirSync(path.join(target, 'deep-proof-agent'));
+        fs.writeFileSync(path.join(target, 'deep-proof-agent', 'manifest.json'), '{}');
+        git(target, 'add', '.'); git(target, 'commit', '-qm', 'agent');
+    };
+    // A private source that is not registered as an agent repository: only the special names are kept in that case.
+    fs.mkdirSync(path.join(workspace, '.ploinky'));
+    fs.writeFileSync(path.join(workspace, '.ploinky', 'unregistered_agent_repos.json'), JSON.stringify(['deep-proof', 'other-agent']));
+    place(path.join(workspace, 'deep-proof'), origin);
+    place(path.join(workspace, 'other-agent'), 'https://example.invalid/other.git');
+    fs.writeFileSync(path.join(workspace, 'deep-proof', 'edited'), 'local');
+    let result = inspectSources({ scope: 'full', workspace, tooling });
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.repos.map(item => item.name), ['deep-proof'], 'the unregistered ordinary repository is skipped, Deep Proof is not');
+    assert.deepEqual(result.repos[0].files, [{ status: '??', path: 'edited' }]);
+    assert.equal(result.repos[0].origin, origin);
+    // Its fixed origin is enforced: a checkout of another origin under that name is reported, not inventoried quietly.
+    git(path.join(workspace, 'deep-proof'), 'remote', 'set-url', 'origin', 'https://example.invalid/other.git');
+    result = inspectSources({ scope: 'full', workspace, tooling });
+    assert.deepEqual(result.repos.map(item => item.name), []);
+    assert.deepEqual(result.errors.map(item => item.name), ['deep-proof']);
+    // A copy still in the managed location is inventoried through its alias, whatever the registration says.
+    fs.rmSync(path.join(workspace, 'deep-proof'), { recursive: true, force: true });
+    place(path.join(workspace, '.ploinky', 'repos', 'deep-proof'), origin);
+    result = inspectSources({ scope: 'full', workspace, tooling });
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.repos.map(item => item.name), ['.ploinky/repos/deep-proof']);
+});
+
 test('inventories managed repositories and blocks a registered branch mismatch', t => {
     const { workspace, tooling, repo } = fixture(t);
     const managed = path.join(workspace, '.ploinky', 'repos', 'managed');

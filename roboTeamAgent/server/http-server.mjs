@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isAdminActor, requestActor } from './request-identity.mjs';
 import { ROBOFLOW_ENTITLEMENT_ERROR, ROBOTEAM_ENTITLEMENT_ERROR, authorizeRobotListing, authorizeWorkspaceRequest, liveSessionsAccess } from './listing-access.mjs';
+import { ROBOTEAM_FEATURES } from './features.mjs';
 import { projectRobotView } from './robot-projection.mjs';
 import { DEFAULT_ROBOT_NAME, defaultRobotProtectedError } from './robot-store.mjs';
 import { importEmailRobots } from './robot-import.mjs';
@@ -671,7 +672,7 @@ export function createRoboTeamServer(options) {
                         ...(viewer ? { executionHistory: robotStore.executionHistory?.summary(robot.id, listing.principal) || { total: 0, unseenCount: 0 } } : {}),
                         ...(credentials ? { gitCredentials: credentials } : {}) };
                 }));
-                return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin, robots: views });
+                return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin, robots: views, features: [...ROBOTEAM_FEATURES] });
             }
             // Every other route needs an internal token or a verified, Explorer-entitled user.
             const access = await authorizeWorkspaceRequest(req, url, {
@@ -916,15 +917,21 @@ export function createRoboTeamServer(options) {
                     if (body.systemPrompt != null && (typeof body.systemPrompt !== 'string' || body.systemPrompt.length > 30000)) {
                         return sendError(res, 400, 'Invalid system prompt');
                     }
+                    if (body.pinRobot !== undefined && typeof body.pinRobot !== 'boolean') return sendError(res, 400, 'Invalid pinRobot');
                     const cwd = body.cwd || (operation === 'start-simple-task'
                         ? ensureAchillesWorkingDirectory(path.join(runtimeManager.workspaceRoot, 'achilles-cli'),
                             { ...process.env, PLOINKY_WORKSPACE_ROOT: runtimeManager.workspaceRoot }) : body.cwd);
+                    // Checked again when the task starts, before RoboTeam writes to the folder or RoboWork mounts it.
+                    const expectedCwdIdentity = body.expectedCwdIdentity ?? null;
+                    if (expectedCwdIdentity !== null) await runtimeManager.assertCwdIdentity(cwd, expectedCwdIdentity);
                     const task = await skillsets.start(robot, body, (current, skillSelection) => runtimeManager.startTask(current, startTypes[operation], {
                         cwd,
                         task: String(body.task || ''), skillPolicyRef: skillSelection.policyId, alaSessionId: skillSelection.policyId,
                         model: body.model || null, ca: body.ca || 'auto', ownerPrincipal: signedOwner(req),
                         ...(body.effort ? { effort: body.effort } : {}),
                         ...(body.systemPrompt ? { systemPrompt: body.systemPrompt } : {}),
+                        ...(body.pinRobot === true ? { pinRobot: true } : {}),
+                        ...(expectedCwdIdentity !== null ? { expectedCwdIdentity } : {}),
                     }));
                     return sendJson(res, 202, {
                         ok: true,

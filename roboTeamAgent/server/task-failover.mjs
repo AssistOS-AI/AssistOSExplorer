@@ -3,9 +3,11 @@ import { availabilityFailure, FAILOVER_INSTRUCTION } from './availability-failur
 import { robotCodingAgents, GUI_CODING_AGENTS } from './coding-agents.mjs';
 
 // Workflow retries belong to RoboFlow, which also owns phase binding and pause/termination rules.
+// A caller can pin a direct task to its robot. A pinned task, and any continuation of it, is never moved: on a native
+// availability failure it stays failed.
 export async function retryUnavailableTask(manager, robot, task) {
     if (!availabilityFailure(task.availabilityFailure) || task.request.workflowRunId || task.replacement
-        || task.request.failoverPromptUnavailable) return false;
+        || task.request.failoverPromptUnavailable || task.request.pinRobot === true) return false;
     const allowed = () => task.state === 'failed' && !task.cancelRequested && !manager.shuttingDown
         && !manager.deletedRobots.has(robot.id) && !manager.manualControl.has(robot.id);
     if (!allowed() || !manager.robotStore || !manager.skillsets?.policies.copyForFailover) return false;

@@ -475,7 +475,7 @@ jobs:
           # ScriptaHub). An image with a tag, such as scriptahub-agent:runtime, is never a candidate, because a later start
           # resolves that tag; nor is any other digest-pinned image, such as Ploinky's Router authority helper
           # (library/node@sha256:...), which has no container between probes but must stay present.
-          PRUNE_DIGEST_REPOS='docker.io/assistos/scriptahub-agent docker.io/assistos/roboteam-agent docker.io/assistos/bizanso-agent'
+          PRUNE_DIGEST_REPOS='docker.io/assistos/scriptahub-agent docker.io/assistos/roboteam-agent docker.io/assistos/bizanso-agent docker.io/assistos/deep-proof-agent'
           prune_scope() {
             local scope="$1" phase="$2" listing filter id containers dangling refs names line is_box_image ref repo product keep removed=0
             local -a ref_list

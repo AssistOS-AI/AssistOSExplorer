@@ -266,7 +266,7 @@ export function inspectSources({ scope, workspace, tooling }) {
         for (const name of entries(workspace)) {
             if (name.startsWith('.') || name === 'node_modules' || reserved.has(name)) continue;
             const source = path.join(workspace, name);
-            const special = ['AdvancedLanguageAgent', 'DocumentationSkills', 'PromotionScoutV2', 'ScriptaHubAgent'].includes(name);
+            const special = ['AdvancedLanguageAgent', 'DocumentationSkills', 'PromotionScoutV2', 'ScriptaHubAgent', 'deep-proof'].includes(name);
             let agents = false;
             try {
                 const info = fs.lstatSync(source);
@@ -292,7 +292,7 @@ export function inspectSources({ scope, workspace, tooling }) {
     } catch { error('.ploinky/repos', 'Cannot enumerate managed sources'); }
     for (const candidate of candidates) {
         let config = sources[candidate.alias || candidate.name];
-        const expected = { AdvancedLanguageAgent: 'https://github.com/AssistOS-AI/AdvancedLanguageAgent.git', DocumentationSkills: 'https://github.com/AssistOS-AI/DocumentationSkills.git', PromotionScoutV2: 'https://github.com/AssistOS-AI/PromotionScoutV2.git', ScriptaHubAgent: 'https://github.com/Axiologic/ScriptaHubAgent.git' };
+        const expected = { AdvancedLanguageAgent: 'https://github.com/AssistOS-AI/AdvancedLanguageAgent.git', DocumentationSkills: 'https://github.com/AssistOS-AI/DocumentationSkills.git', PromotionScoutV2: 'https://github.com/AssistOS-AI/PromotionScoutV2.git', ScriptaHubAgent: 'https://github.com/Axiologic/ScriptaHubAgent.git', 'deep-proof': 'https://github.com/AssistOS-AI/deep-proof.git' };
         if (!candidate.alias && expected[candidate.name]) config = { ...config, url: expected[candidate.name] };
         if (!candidate.alias && !Object.hasOwn(expected, candidate.name)) {
             try {
@@ -307,7 +307,7 @@ export function inspectSources({ scope, workspace, tooling }) {
                 continue;
             }
         }
-        const special = ['AdvancedLanguageAgent', 'DocumentationSkills', 'PromotionScoutV2', 'ScriptaHubAgent', 'bizanso', 'simpleCSVMailSend'].includes(candidate.alias || candidate.name);
+        const special = ['AdvancedLanguageAgent', 'DocumentationSkills', 'PromotionScoutV2', 'ScriptaHubAgent', 'bizanso', 'simpleCSVMailSend', 'deep-proof'].includes(candidate.alias || candidate.name);
         if (!special && unregistered.has(candidate.alias || candidate.name)) continue;
         addRepo(candidate.name, candidate.source, config);
     }

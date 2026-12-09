@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentEnvironments } from './agent-environments.mjs';
@@ -31,6 +32,12 @@ const MESSAGE_TIMEOUT_MS = 35000;
 const PREDECESSOR_TIMEOUT_MS = 35000;
 const TASK_PREVIEW_LIMIT = 1024;
 const REATTACHED_TASK_PROMPT = 'Reattached task';
+// RoboWork run states in which the robot's process may still be alive.
+const LIVE_RUN_STATES = new Set(['starting', 'running', 'stopping']);
+const RUN_EXIT_POLL_MAX_MS = 5000;
+// A folder identity is `<device>:<inode>` as a bigint stat prints them, the form Explorer and RoboWork use: decimal
+// without leading zeros, so one folder has exactly one accepted spelling.
+const CWD_IDENTITY = /^(?:0|[1-9]\d{0,19}):(?:0|[1-9]\d{0,19})$/u;
 
 // RoboWork returns the run tag in every inventory and caps it at 64 KiB. A
 // workflow prompt alone may reach 1 MiB, so the tag keeps what reattachment
@@ -155,6 +162,30 @@ export class RuntimeManager {
         return crypto.createHmac('sha256', this.ownerKey).update(JSON.stringify(['v1', robotId, alaSessionId, ownerPrincipal])).digest('base64url');
     }
 
+    // The pin is bound in controller-owned state, outside every project folder a robot can write: one marker per
+    // execution (robot and task id), written when a pinned execution is admitted. A record read back from a project
+    // folder is trusted for its pin only when it agrees with its marker.
+    _pinMarker(robotId, taskId) {
+        const name = crypto.createHash('sha256').update(JSON.stringify(['pin-v1', robotId, taskId])).digest('hex');
+        return path.join(this.dataDir, 'pinned-executions', name);
+    }
+
+    _recordPin(robotId, taskId) {
+        const marker = this._pinMarker(robotId, taskId);
+        mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+        try { writeFileSync(marker, '', { flag: 'wx', mode: 0o600 }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+
+    // Fails closed: a record whose pin differs from its marker, in either direction, is refused. A record with no marker
+    // and no pin is unpinned, which is what every record written before the pin existed is.
+    _assertPinBinding(record, robotId) {
+        const marked = existsSync(this._pinMarker(robotId, record.taskId));
+        if ((record.request?.pinRobot === true) !== marked) {
+            throw Object.assign(new Error('This task\'s pin does not match RoboTeam\'s own record of it. Start a new task.'), { statusCode: 409 });
+        }
+    }
+
     _boundOwner(record) {
         const owner = record?.request?.ownerPrincipal;
         const expected = this._ownerBinding(record?.robotId, record?.alaSessionId, owner);
@@ -228,6 +259,7 @@ export class RuntimeManager {
                 userMessageId: run.tag.userMessageId, assistantMessageId: run.tag.assistantMessageId };
             task.runId = run.runId;
             task.remoteState = run.state;
+            task.runActive = LIVE_RUN_STATES.has(run.state);
             task.robotName = robot.name;
             task.startedAt = run.startedAt;
         }
@@ -279,6 +311,19 @@ export class RuntimeManager {
         return candidate;
     }
 
+    // A caller may name the folder it expects at cwd. A folder renamed, replaced or swapped since the caller
+    // recorded it is refused before RoboTeam writes to it or hands it to RoboWork. Without an identity nothing changes.
+    async assertCwdIdentity(cwdValue, expected) {
+        if (expected === undefined || expected === null) return;
+        if (typeof expected !== 'string' || !CWD_IDENTITY.test(expected)) {
+            throw Object.assign(new Error('expectedCwdIdentity must be "<device>:<inode>"'), { statusCode: 400, code: 'INVALID_CWD_IDENTITY' });
+        }
+        const stat = await fs.stat(await this.resolveCwd(cwdValue), { bigint: true });
+        if (`${stat.dev}:${stat.ino}` !== expected) {
+            throw Object.assign(new Error('The working folder is not the one the caller expected.'), { statusCode: 409, code: 'CWD_IDENTITY_MISMATCH' });
+        }
+    }
+
     status(robotId) {
         const session = this.sessions.get(robotId);
         const task = this.taskStatus(robotId);
@@ -298,6 +343,7 @@ export class RuntimeManager {
                 throw new Error('Stop the active task before changing its workstation');
             }
             const cwd = cwdValue ? await this.resolveCwd(cwdValue) : undefined;
+            if (cwd) await this.assertCwdIdentity(cwd, options.expectedCwdIdentity);
             let session = await this.roboWork.call('gui_ensure', { robotId: robot.id, mode,
                 ...(cwd ? { cwd } : {}), codingAgents: robotCodingAgents(robot), allowReplace: Boolean(options.taskId) });
             while (session.state === 'starting') {
@@ -329,11 +375,12 @@ export class RuntimeManager {
             taskId: request.runtimeTaskId || (!request.alaSessionId && request.skillSelection?.catalogId) || crypto.randomUUID(), robotId: robot.id, type, state: 'queued',
             createdAt: new Date().toISOString(), request, logTail: '', logSeq: 0,
             logTruncated: false, result: '', error: null,
-            child: null, cancelRequested: false,
+            child: null, cancelRequested: false, runActive: false,
             ...(GUI_MODES.has(type) ? { sessionUrl: robotSessionUrl(this.publicBasePath, robot.id) } : {}),
         };
         if (this.tasks.has(task.taskId)) throw new Error('Task id is already in use.');
         task.alaSessionId = request.alaSessionId || task.taskId;
+        if (request.pinRobot === true) this._recordPin(robot.id, task.taskId);
         const ownerBinding = this._ownerBinding(robot.id, task.alaSessionId, request.ownerPrincipal);
         if (ownerBinding) task.ownerBinding = ownerBinding;
         task.pendingMessages = [];
@@ -451,11 +498,13 @@ export class RuntimeManager {
         };
         try {
             task.state = 'starting';
+            task.runActive = true;
             task.startedAt = new Date().toISOString();
             this._emitTaskEvent({ kind: 'state', robotId: robot.id, taskId: task.taskId, state: 'starting' });
             await this._waitForPredecessors(execution, predecessors);
             if (task.cancelRequested || this.shuttingDown || this.deletedRobots.has(robot.id)) throw new Error('task was paused');
             const cwd = await this.resolveCwd(task.request.cwd);
+            await this.assertCwdIdentity(cwd, task.request.expectedCwdIdentity);
             task.request.cwd = registerProject(this, cwd);
             if (task.cancelRequested) throw new Error('task was paused');
             if (task.request.requiredWorkflowSkillsets && this.skillsets) {
@@ -471,7 +520,8 @@ export class RuntimeManager {
             }
             const codingAgent = requestedAgent;
             if (GUI_MODES.has(task.type)) {
-                const session = await this.ensureContainer(robot, task.type, cwd, { taskId: task.taskId });
+                const session = await this.ensureContainer(robot, task.type, cwd, { taskId: task.taskId,
+                    expectedCwdIdentity: task.request.expectedCwdIdentity });
                 task.sessionUrl = session.sessionUrl;
             }
             if (task.cancelRequested) throw new Error('task was paused');
@@ -526,6 +576,7 @@ export class RuntimeManager {
             delete childEnv.ROBOTEAM_TASK_SKILL_SELECTION;
             // Only Browser and Desktop tasks work in the robot's Chromium, where its mailbox is signed in.
             const emailAddress = GUI_MODES.has(task.type) ? robotEmailAddress(robot) : null;
+            await this.assertCwdIdentity(cwd, task.request.expectedCwdIdentity);
             if (task.cancelRequested) throw new Error('task was paused');
             const child = this.spawnImpl(process.execPath, [fileURLToPath(new URL('./robot-task.mjs', import.meta.url)),
                 '--robot-id', robot.id, ...args], { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -637,6 +688,27 @@ export class RuntimeManager {
             }
             if (this.#taskExecutions.get(task.taskId) === execution) this.#taskExecutions.delete(task.taskId);
             complete();
+            // Without a wrapper or a known run, this attempt never reached RoboWork.
+            if (!producerClosed && !task.runId) task.runActive = false;
+            else void this._confirmRunExit(task);
+        }
+    }
+
+    // The status says the robot's run is going until RoboWork confirms it is not. A closed wrapper is not enough: it
+    // exits while the run continues when it detaches or loses RoboWork. Only an answer that lists no live run for this
+    // task ends it; an error or an unexpected answer keeps it going and is asked again. This runs after the attempt's
+    // own cleanup and never delays it.
+    async _confirmRunExit(task) {
+        for (let delay = 250; !this.shuttingDown && this.tasks.get(task.taskId) === task; delay = Math.min(delay * 2, RUN_EXIT_POLL_MAX_MS)) {
+            try {
+                const runs = await this.roboWork.call('run_list', { robotId: task.robotId });
+                if (Array.isArray(runs) && !runs.some(run => LIVE_RUN_STATES.has(run?.state)
+                    && ((task.runId && run.runId === task.runId) || run?.tag?.taskId === task.taskId))) {
+                    task.runActive = false;
+                    return;
+                }
+            } catch { /* RoboWork did not answer, so the run may still be going. */ }
+            await new Promise(resolve => setTimeout(resolve, delay).unref());
         }
     }
 
@@ -644,6 +716,7 @@ export class RuntimeManager {
         if (!['desktop', 'browser', 'simple'].includes(task.type)) return;
         if (!task.request?.cwd) return;
         const cwd = await this.resolveCwd(task.request.cwd);
+        await this.assertCwdIdentity(cwd, task.request.expectedCwdIdentity);
         registerProject(this, cwd);
         saveTaskExecution(this, { ...task, request: { ...task.request, cwd } });
     }
@@ -678,6 +751,7 @@ export class RuntimeManager {
         if (!task || task.robotId !== robotId) return null;
         const { child, request, cancelRequested, pendingMessages, controlReady, transcriptRef, terminalEmitted, ownerBinding, ...status } = task;
         return { ...status, cwd: request.cwd,
+            pinned: request.pinRobot === true,
             skillPolicyRef: request.skillPolicyRef || null,
             skillExecution: task.skillExecution ? structuredClone(task.skillExecution) : null,
             skillSelection: request.skillSelection ? structuredClone(request.skillSelection) : null,
@@ -712,12 +786,18 @@ export class RuntimeManager {
                     && this.activeTasks.get(robot.id) === internal.taskId) {
                     this.manualControl.set(robot.id, internal.taskId);
                 }
-                const neverStarted = internal.state === 'queued';
-                internal.cancelRequested = true;
-                this.#taskExecutions.get(internal.taskId)?.cancelWait?.();
-                internal.state = 'paused'; internal.completedAt = new Date().toISOString(); this._stopTaskChild(internal);
-                // A queued attempt never reaches its run's terminal report.
-                if (neverStarted) this._emitTaskTerminal(internal, { state: 'paused', result: internal.result, error: internal.error });
+                // Only an unfinished attempt is stopped. A task that already ended keeps its state, end time and
+                // result, and its ended run receives no stop.
+                if (['queued', 'starting', 'running'].includes(internal.state)) {
+                    const neverStarted = internal.state === 'queued';
+                    internal.cancelRequested = true;
+                    this.#taskExecutions.get(internal.taskId)?.cancelWait?.();
+                    internal.state = 'paused'; internal.completedAt = new Date().toISOString(); this._stopTaskChild(internal);
+                    // A queued attempt never reaches its run's terminal report.
+                    if (neverStarted) this._emitTaskTerminal(internal, { state: 'paused', result: internal.result, error: internal.error });
+                    // A reattached run stopped before its wrapper attached is confirmed here, since that attempt never runs.
+                    if (neverStarted && internal.runActive) void this._confirmRunExit(internal);
+                }
             }
             operation.state = 'completed'; operation.completedAt = new Date().toISOString();
         });
@@ -757,6 +837,9 @@ export class RuntimeManager {
             internal.request.cwd = holding;
             if (['starting', 'running'].includes(internal.state)) internal.state = 'paused';
             owner = this._boundOwner(internal);
+            // Checked after the robot is known to match, so the marker is looked up under the caller's own robot.
+            if (internal.robotId !== robot.id) throw new Error('Robot has no matching task to continue.');
+            this._assertPinBinding(internal, robot.id);
         }
         if (internal.robotId !== robot.id || !['desktop', 'browser', 'simple'].includes(internal.type)
             || !['paused', 'completed', 'failed'].includes(internal.state)) {
@@ -795,9 +878,11 @@ export class RuntimeManager {
         if (this.manualControl.has(robot.id) && this.manualControl.get(robot.id) !== taskId) {
             throw new Error('Resume the task currently under manual control before continuing another task.');
         }
-        const { runtimeTaskId: previousTaskId, workflowInstanceId: previousPhase, ownerPrincipal: storedOwner, ...inherited } = internal.request;
+        // The pin is the original task's own: only a recorded true is carried, so a continuation of a pinned task stays pinned.
+        const { runtimeTaskId: previousTaskId, workflowInstanceId: previousPhase, ownerPrincipal: storedOwner, pinRobot, ...inherited } = internal.request;
         const resumed = this._enqueueTask(robot, internal.type, {
             ...inherited,
+            ...(pinRobot === true ? { pinRobot: true } : {}),
             alaSessionId: internal.alaSessionId, resumeSession: true,
             failoverOriginalPrompt: `${internal.request.failoverOriginalPrompt || internal.request.task}\n\nContinuation request:\n${message}`,
             ...(owner ? { ownerPrincipal: owner } : {}),

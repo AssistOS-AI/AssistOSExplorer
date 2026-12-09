@@ -43,6 +43,28 @@ test('private publication uses runner checkout history and rejects wrong origin 
     await assert.rejects(publication({ ...input, origin: 'https://token@github.com/AssistOS-AI/PromotionScoutV2.git' }));
 });
 
+test('Deep Proof publication uses the runner checkout history, also through its managed alias, and rejects a wrong origin or branch', async t => {
+    const { root, repo } = fixture(t, '.qa-deepproof-source');
+    const first = commit(repo, 'deep-proof-agent/manifest.json', '{}');
+    const second = commit(repo, 'skills/a', 'two');
+    // A repository that is not at the workspace root but under .ploinky/repos is looked up by its alias.
+    const publication = createPublication({ runnerWorkspace: root, scratch: root });
+    const input = { name: 'deep-proof', origin: 'https://github.com/AssistOS-AI/deep-proof.git', branch: 'main' };
+    for (const name of ['deep-proof', '.ploinky/repos/deep-proof']) {
+        const result = await publication({ ...input, name });
+        assert.equal(result.branch, 'main', name);
+        assert.deepEqual(result.commits, new Set([second, first]), name);
+    }
+    await assert.rejects(publication({ ...input, origin: 'https://github.com/evil/deep-proof.git' }));
+    await assert.rejects(publication({ ...input, origin: 'https://github.com/AssistOS-AI/PromotionScoutV2.git' }));
+    await assert.rejects(publication({ ...input, branch: 'other' }));
+    await assert.rejects(publication({ ...input, deploymentBranch: 'other' }));
+    await assert.rejects(publication({ ...input, origin: 'https://token@github.com/AssistOS-AI/deep-proof.git' }));
+    // Without the fixed entry the private origin would be fetched anonymously, which fails; a missing checkout fails too.
+    fs.rmSync(path.join(root, '.qa-deepproof-source'), { recursive: true });
+    await assert.rejects(publication(input));
+});
+
 test('copy manifests archive committed data, restrict CSV subtree, and verify previous ancestry', t => {
     const { root, repo } = fixture(t, '.qa-csvmail-source');
     const first = commit(repo, 'csvMailAgent/file', 'old');

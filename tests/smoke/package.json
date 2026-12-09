@@ -17,6 +17,7 @@
     "test:qa": "SMOKE_QA_ACCEPTANCE=1 node ./scripts/run-playwright.mjs --project=chromium specs/80-explorer-qa-acceptance.spec.mjs",
     "test:umami": "SMOKE_UMAMI=1 node ./scripts/run-playwright.mjs --project=chromium specs/33-umami-routing.spec.mjs",
     "test:webmeet-headless": "SMOKE_WEBMEET_HEADLESS=1 SMOKE_WEBMEET_MEDIA=1 SMOKE_MEDIA_TIMEOUT_MS=60000 node ./scripts/run-playwright.mjs --project=chromium specs/30-webmeet-room-chat.spec.mjs specs/31-webmeet-settings.spec.mjs specs/40-webmeet-tagged-research.spec.mjs",
+    "test:webmeet-chat": "SMOKE_WEBMEET_CHAT=1 node ./scripts/run-playwright.mjs --project=chromium --workers=1 --retries=0 specs/38-webmeet-discord-chat.spec.mjs",
     "test:webmeet-screen": "SMOKE_WEBMEET_MEDIA=1 SMOKE_WEBMEET_SCREEN=1 node ./scripts/run-playwright.mjs --headed --project=chromium specs/30-webmeet-room-chat.spec.mjs",
     "test:webmeet-network-matrix": "node ./scripts/run-webmeet-network-matrix.mjs",
     "test:local-llm": "node ./scripts/run-local-llm-e2e.mjs",

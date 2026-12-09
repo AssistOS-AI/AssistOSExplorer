@@ -119,18 +119,26 @@ test('deploy: the order sets values, updates sources, saves the publication, the
         '| run_in_box "$COPY_PROGRAM"',
         '| run_in_box "$CSVMAIL_PLACE_PROGRAM"',
         '| run_in_box "$BUNDLE_PROGRAM"',
+        '| run_in_box "$DEEPPROOF_BUNDLE_PROGRAM"',
         'run_in_box "$CLONE_PROGRAM"',
         'ploinky_locked var BIZANSO_PUBLIC_LINK_BASE --stdin',
         'ploinky_locked add repo https://github.com/Axiologic/simpleCSVMailSend.git simpleCSVMailSend',
         'ploinky_locked add repo https://github.com/Axiologic/bizanso.git bizanso',
         'ploinky_locked add repo https://github.com/AssistOS-AI/PromotionScoutV2.git PromotionScoutV2',
         'ploinky_locked add repo https://github.com/Axiologic/ScriptaHubAgent.git ScriptaHubAgent',
+        'ploinky_locked add repo https://github.com/AssistOS-AI/deep-proof.git deep-proof',
+        '# BEGIN QA Deep Proof image',
+        'podman pull -q "$image"',
+        'podman tag "$image" docker.io/assistos/deep-proof-agent:runtime',
+        '# END QA Deep Proof image',
         'ploinky_locked enable agent simpleCSVMailSend/csvMailAgent',
         'ploinky_locked enable agent bizanso/bizanso',
         'ploinky_locked enable agent PromotionScoutV2/promotionScout',
         'ploinky_locked enable agent ScriptaHubAgent/scriptahubAgent',
+        'ploinky_locked enable agent deep-proof/deep-proof-agent global',
         'GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"',
         'GRAPH_RUNTIMES="$GRAPH_RUNTIMES csvMailAgent"',
+        'GRAPH_RUNTIMES="$GRAPH_RUNTIMES deep-proof-agent"',
         'podman pull -q "$agent"',
         'podman pull -q "$robot"',
         'podman tag "$robot" docker.io/assistos/roboteam-agent:runtime',
@@ -199,8 +207,8 @@ test('deploy: the added agents are enabled only when missing and are awaited onl
     const graph = body.match(/GRAPH_RUNTIMES='([^']*)'/);
     assert.ok(graph);
     // The first start waits for this list before these agents have been enabled.
-    assert.doesNotMatch(graph[1], /bizanso|promotionScout|scriptahubAgent|csvMailAgent/);
-    for (const [runtime, agent] of [['csvMailAgent', 'simpleCSVMailSend/csvMailAgent'], ['bizanso', 'bizanso/bizanso'], ['promotionScout', 'PromotionScoutV2/promotionScout'], ['scriptahubAgent', 'ScriptaHubAgent/scriptahubAgent']]) {
+    assert.doesNotMatch(graph[1], /bizanso|promotionScout|scriptahubAgent|csvMailAgent|deep-proof-agent/);
+    for (const [runtime, agent] of [['csvMailAgent', 'simpleCSVMailSend/csvMailAgent'], ['bizanso', 'bizanso/bizanso'], ['promotionScout', 'PromotionScoutV2/promotionScout'], ['scriptahubAgent', 'ScriptaHubAgent/scriptahubAgent'], ['deep-proof-agent', 'deep-proof/deep-proof-agent global']]) {
         assert.ok(body.includes(`if ! grep -q '^${runtime} ' <<< "$ENABLED_STATES"; then\n            ploinky_locked enable agent ${agent}\n          fi\n`), runtime);
     }
     assert.ok(deploy.indexOf('- name: Verify public URL') < deploy.indexOf('- name: Verify Bizanso and ScriptaHub'));
@@ -217,6 +225,17 @@ test('deploy: the added agents are enabled only when missing and are awaited onl
     assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES csvMailAgent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
     for (const name of ['deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
         assert.doesNotMatch(read(name), /csvMailAgent|simpleCSVMailSend/, name);
+    }
+    // Deep Proof is awaited from its own line, after the CSV Mail line, and enabled only when missing, with its global mode.
+    assert.equal(body.split('GRAPH_RUNTIMES="$GRAPH_RUNTIMES deep-proof-agent"\n').length - 1, 1);
+    assert.ok(body.indexOf('GRAPH_RUNTIMES="$GRAPH_RUNTIMES csvMailAgent"\n') < body.indexOf('GRAPH_RUNTIMES="$GRAPH_RUNTIMES deep-proof-agent"\n'));
+    assert.match(body, /GRAPH_RUNTIMES="\$GRAPH_RUNTIMES deep-proof-agent"\n[\s\S]*qa_publication_locked restart\n\s+wait_ready/);
+    assert.equal(body.split('enable agent deep-proof/').length - 1, 1);
+    // The product workflows never place, enable, await or probe Deep Proof; their only mention is the image prune scope.
+    for (const name of ['deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
+        const rest = read(name).split('\n').filter((line) => !line.startsWith('          PRUNE_DIGEST_REPOS=')).join('\n');
+        assert.doesNotMatch(rest, /deep-proof|DEEPPROOF/, name);
+        assert.match(read(name), /\n {10}PRUNE_DIGEST_REPOS='[^'\n]* docker\.io\/assistos\/deep-proof-agent'\n/, name);
     }
 });
 
@@ -257,6 +276,272 @@ sed -n "\${n}p" "${bin}/replies" | tr -d '\\n'
     }
     const summary = step(deploy, 'Create summary');
     assert.match(summary, /CSV Mail: .*csvMailAgent\/public\/.*\$\{CSVMAIL_COMMIT:-not-resolved\}/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Deep Proof: a private repository placed like PromotionScoutV2 (a real checkout fed by a Git bundle), with its agent
+// image pinned like the ScriptaHub one.
+
+const DEEPPROOF_ROUTE = '/base-agent-additional-server/deep-proof-agent/3017/';
+const DEEPPROOF_SIGN_IN = '302 /auth/login?returnTo=%2Fbase-agent-additional-server%2Fdeep-proof-agent%2F3017%2F';
+
+test('deploy: the Deep Proof deploy key is required, stays on the runner and reaches only its checkout', (t) => {
+    const uses = deploy.split('\n').filter((line) => line.includes('EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}'));
+    assert.deepEqual(uses.map((line) => line.trim()), [
+        'DEEPPROOF_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}',
+        'ssh-key: ${{ secrets.EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}',
+    ]);
+    const checkout = step(deploy, 'Check out Deep Proof');
+    for (const line of ['uses: actions/checkout@v4', 'repository: AssistOS-AI/deep-proof', 'path: .qa-deepproof-source', 'fetch-depth: 0', 'persist-credentials: false']) {
+        assert.ok(checkout.includes(line), line);
+    }
+    const order = ['- name: Check out simpleCSVMailSend', '- name: Check out Deep Proof', '- name: Resolve the Deep Proof source and image', '- name: Check for unpublished QA sources', '- name: Bootstrap the host and deploy through Ploinky commands'];
+    order.reduce((from, name) => {
+        const at = deploy.indexOf(name);
+        assert.ok(at > from, name);
+        return at;
+    }, -1);
+    assert.doesNotMatch(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'), /DEEPPROOF_DEPLOY_KEY/);
+    assert.doesNotMatch(destroy, /deep-proof|DEEPPROOF/i);
+    // The validation step refuses a missing key like the three others, in the same wording, before the host is read.
+    const validate = runBlocks(step(deploy, 'Validate GitHub configuration'))[0];
+    assert.match(validate, /if \[ -z "\$\{DEEPPROOF_DEPLOY_KEY:-\}" \]; then\n\s+echo "::error::Missing required repository secret EXPLORER_QA_DEEPPROOF_DEPLOY_KEY"\n\s+exit 1\n\s*fi\n/);
+    const keys = { SSH_KEY: 'k', BIZANSO_DEPLOY_KEY: 'k', PROMOTIONSCOUT_DEPLOY_KEY: 'k', CSVMAIL_DEPLOY_KEY: 'k', DEEPPROOF_DEPLOY_KEY: 'k' };
+    const run = (env) => spawnSync('bash', ['-c', validate], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+    const refused = run({ ...keys, DEEPPROOF_DEPLOY_KEY: '' });
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /::error::Missing required repository secret EXPLORER_QA_DEEPPROOF_DEPLOY_KEY\n/);
+    // With the key present the run goes on to the next check, which fails here only because no host is configured.
+    const next = run(keys);
+    assert.equal(next.status, 1);
+    assert.doesNotMatch(next.stdout, /DEEPPROOF/);
+    assert.match(next.stdout, /EXPLORER_QA_SSH_USER and EXPLORER_QA_SSH_HOST must be configured/);
+});
+
+test('deploy: Deep Proof passes only when its route is published behind sign-in, after the CSV Mail check', (t) => {
+    assert.ok(deploy.indexOf('- name: Verify CSV Mail') < deploy.indexOf('- name: Verify Deep Proof'));
+    assert.ok(deploy.indexOf('- name: Verify Deep Proof') < deploy.indexOf('- name: Verify dedicated connector and protected Cloudflare topology'));
+    const verify = step(deploy, 'Verify Deep Proof');
+    assert.doesNotMatch(verify, /\n {8}if: /, 'it runs only after a successful deploy');
+    const script = runBlocks(verify)[0];
+    assert.match(script, /seq 1 60/);
+    assert.match(script, /sleep 5\n/);
+    assert.match(script, /-w '%\{http_code\} %header\{location\}'/);
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-deepproof-verify-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const run = (replies) => {
+        fs.writeFileSync(path.join(bin, 'replies'), replies.join('\n') + '\n');
+        fs.writeFileSync(path.join(bin, 'count'), '0');
+        fs.writeFileSync(path.join(bin, 'args'), '');
+        fs.writeFileSync(path.join(bin, 'curl'), `#!/bin/bash
+echo "$*" >> "${bin}/args"
+n=$(( $(cat "${bin}/count") + 1 )); echo "$n" > "${bin}/count"
+total=$(wc -l < "${bin}/replies")
+[ "$n" -le "$total" ] || n=$total
+sed -n "\${n}p" "${bin}/replies" | tr -d '\\n'
+`, { mode: 0o755 });
+        const result = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PUBLIC_URL: 'https://explorer-qa.axiologic.dev' } });
+        return { ...result, calls: Number(fs.readFileSync(path.join(bin, 'count'), 'utf8')) };
+    };
+    const passed = run(['404 ', '502 ', DEEPPROOF_SIGN_IN]);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.equal(passed.calls, 3);
+    assert.match(fs.readFileSync(path.join(bin, 'args'), 'utf8'), /https:\/\/explorer-qa\.axiologic\.dev\/base-agent-additional-server\/deep-proof-agent\/3017\/\n/);
+    // An unpublished route, a page served without sign-in, a redirect to a path of another agent, or elsewhere never passes.
+    for (const reply of ['404 ', '200 ', '302 /auth/login?returnTo=%2F', '302 /auth/login?returnTo=%2FcsvMailAgent%2Fpublic%2F',
+        `302 https://elsewhere.test/auth/login?returnTo=%2Fbase-agent-additional-server%2Fdeep-proof-agent%2F3017%2F`]) {
+        const failed = run([reply]);
+        assert.equal(failed.status, 1, reply);
+        assert.equal(failed.calls, 60, reply);
+        assert.ok(failed.stdout.includes(`::error::${DEEPPROOF_ROUTE} was not published behind sign-in; last reply: `), reply);
+    }
+    assert.match(step(deploy, 'Create summary'), /- Deep Proof: .*\/base-agent-additional-server\/deep-proof-agent\/3017\/.*from deep-proof .*\$\{DEEPPROOF_COMMIT:-not-resolved\}.*image .*\$\{DEEPPROOF_INDEX:-not-resolved\}/);
+});
+
+// Runs git on the runner against throwaway repositories only. The one call site of the Deep Proof fixtures.
+const dpRun = (cwd, args, options = {}) => spawnSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, maxBuffer: 1 << 26, ...options });
+const dpGit = (cwd, ...args) => {
+    const result = dpRun(cwd, args, { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+};
+
+// A throwaway checkout standing in for the Deep Proof one: skills and the agent folder, on a branch.
+function deepProofSource(root, { manifest = true, commit = true, detach = false, branch = 'main', format } = {}) {
+    const source = path.join(root, '.qa-deepproof-source');
+    fs.mkdirSync(path.join(source, 'skills/report'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'skills/report/SKILL.md'), '# skill\n');
+    fs.writeFileSync(path.join(source, 'skillsets.md'), '# skillsets\n');
+    if (manifest) {
+        fs.mkdirSync(path.join(source, 'deep-proof-agent'), { recursive: true });
+        fs.writeFileSync(path.join(source, 'deep-proof-agent/manifest.json'), '{"name":"deep-proof-agent"}\n');
+    }
+    dpGit(source, 'init', '--quiet', '-b', branch, ...(format ? ['--object-format', format] : []));
+    if (commit) {
+        dpGit(source, 'add', '-A');
+        dpGit(source, 'commit', '--quiet', '-m', 'fixture');
+        if (detach) dpGit(source, 'checkout', '--quiet', '--detach');
+    }
+    return source;
+}
+
+// The resolve step with `docker buildx imagetools inspect --raw` stubbed to print a fixed index document and
+// sha256sum stubbed through Node, so that the step runs the same on a machine without GNU coreutils.
+const DEEPPROOF_INDEX_DOCUMENT = '{"schemaVersion":2,"manifests":[]}';
+function resolveDeepProof(t, options = {}, { dockerFails = false } = {}) {
+    const script = runBlocks(step(deploy, 'Resolve the Deep Proof source and image'))[0];
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-deepproof-resolve-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${path.join(root, 'docker-calls')}'\n${dockerFails ? 'exit 1' : `printf '%s' '${DEEPPROOF_INDEX_DOCUMENT}'`}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'sha256sum'), `#!${process.execPath}\nconst crypto = require('node:crypto');\nconst chunks = [];\nprocess.stdin.on('data', (c) => chunks.push(c)).on('end', () => process.stdout.write(crypto.createHash('sha256').update(Buffer.concat(chunks)).digest('hex') + '  -\\n'));\n`, { mode: 0o755 });
+    const source = deepProofSource(root, options);
+    const env = path.join(root, 'github-env');
+    fs.writeFileSync(env, '');
+    const result = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: root, GITHUB_ENV: env } });
+    const calls = path.join(root, 'docker-calls');
+    return { ...result, source, env: fs.readFileSync(env, 'utf8'), docker: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' };
+}
+
+test('deploy: the Deep Proof source and image are resolved on the runner, and each refusal writes nothing', (t) => {
+    const script = runBlocks(step(deploy, 'Resolve the Deep Proof source and image'))[0];
+    assert.doesNotMatch(script, /\bssh\b|SSH\[|run_in_box|ploinky/);
+    const resolved = resolveDeepProof(t, { branch: 'release/qa' });
+    assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+    const commit = dpGit(resolved.source, 'rev-parse', 'HEAD');
+    const index = `sha256:${crypto.createHash('sha256').update(DEEPPROOF_INDEX_DOCUMENT).digest('hex')}`;
+    assert.equal(resolved.env, `DEEPPROOF_COMMIT=${commit}\nDEEPPROOF_BRANCH=release/qa\nDEEPPROOF_INDEX=${index}\n`);
+    assert.equal(resolved.docker, 'buildx imagetools inspect --raw docker.io/assistos/deep-proof-agent:runtime\n');
+    const refusals = [
+        ['an unborn branch (no 40-hex HEAD)', { commit: false }, {}, /::error::The Deep Proof checkout has no 40-hex HEAD commit\. Nothing was changed\./],
+        ['a detached HEAD', { detach: true }, {}, /::error::The Deep Proof checkout is not on a branch\. Nothing was changed\./],
+        ['a missing agent manifest', { manifest: false }, {}, /::error::deep-proof@[0-9a-f]{40} has no deep-proof-agent\/manifest\.json\. Nothing was changed\./],
+        ['an unreadable image index', {}, { dockerFails: true }, /::error::The published Deep Proof image index could not be read\. Nothing was changed\./],
+    ];
+    for (const [name, options, extra, message] of refusals) {
+        const refused = resolveDeepProof(t, options, extra);
+        assert.equal(refused.status, 1, `${name}: ${refused.stdout}${refused.stderr}`);
+        assert.match(refused.stdout, message, name);
+        assert.equal(refused.env, '', `${name}: nothing reaches GITHUB_ENV`);
+    }
+    // A repository that hashes with SHA-256 has a 64-hex HEAD, which is no 40-hex commit.
+    const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-deepproof-sha256-'));
+    t.after(() => fs.rmSync(probe, { recursive: true, force: true }));
+    if (dpRun(probe, ['init', '--quiet', '--object-format', 'sha256']).status === 0) {
+        const wide = resolveDeepProof(t, { format: 'sha256' });
+        assert.equal(wide.status, 1, wide.stdout + wide.stderr);
+        assert.match(wide.stdout, /has no 40-hex HEAD commit/);
+        assert.equal(wide.env, '');
+    }
+});
+
+// The disk gate, the pull and the tag of the pinned Deep Proof image: the block itself, with the Box call stubbed.
+function runDeepProofImage(t, { free = '9', box }) {
+    const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
+    const begin = body.indexOf('# BEGIN QA Deep Proof image');
+    const end = body.indexOf('# END QA Deep Proof image');
+    assert.ok(begin > 0 && end > begin);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-deepproof-image-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const script = `set -euo pipefail
+DISK_MIN_FREE_GIB=5
+DEEPPROOF_INDEX="$INDEX"
+free_disk_gib() { echo "$FREE"; }
+run_in_box() { echo "program: $1" >> "$CALLS"; cat > "$CALLS.stdin"; ${box}; }
+${body.slice(begin, end + '# END QA Deep Proof image'.length)}
+echo "id=$DEEPPROOF_ID"`;
+    const calls = path.join(dir, 'calls');
+    const result = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, FREE: free, INDEX: `sha256:${'a'.repeat(64)}`, CALLS: calls, RUNNER_TEMP: dir } });
+    return { ...result, calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '', stdin: fs.existsSync(`${calls}.stdin`) ? fs.readFileSync(`${calls}.stdin`, 'utf8') : null };
+}
+
+test('deploy: the Deep Proof image block reserves its own disk, pulls the pinned index and reports the image ID', (t) => {
+    const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
+    // The new constant lives in the Deep Proof block, outside the cleanup block that the product workflows share.
+    assert.equal(body.split('DEEPPROOF_IMAGE_NEW_GIB=3\n').length - 1, 1);
+    assert.doesNotMatch(body.match(IMAGE_PRUNE_BLOCK)[0], /DEEPPROOF/);
+    const id = 'd'.repeat(64);
+    const ok = runDeepProofImage(t, { free: '8', box: `printf 'DEEPPROOF_ID=${id}\\n'` });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, new RegExp(`id=${id}\\n$`));
+    assert.equal(ok.stdin, `sha256:${'a'.repeat(64)}\n`, 'the digest arrives on stdin');
+    // 5 GiB reserve plus 3 GiB for the image.
+    const low = runDeepProofImage(t, { free: '7', box: 'true' });
+    assert.equal(low.status, 1);
+    assert.match(low.stdout, /::error::Insufficient disk for the Deep Proof image; repositories may already have changed, no image was pulled or restarted\./);
+    assert.equal(low.calls, '', 'no Box program runs below the reserve');
+    const unreadable = runDeepProofImage(t, { free: '9', box: 'true' });
+    assert.equal(unreadable.status, 1);
+    assert.match(unreadable.stdout, /::error::The Deep Proof image ID was not reported; the image was pulled and the tag may have moved\. No restart has occurred\./);
+    for (const reported of ['DEEPPROOF_ID=', `DEEPPROOF_ID=${'D'.repeat(64)}`, `DEEPPROOF_ID=${'d'.repeat(63)}`]) {
+        const bad = runDeepProofImage(t, { free: '9', box: `printf '${reported}\\n'` });
+        assert.equal(bad.status, 1, reported);
+    }
+    const failed = runDeepProofImage(t, { free: '9', box: 'false' });
+    assert.equal(failed.status, 1);
+    assert.match(failed.stdout, /::error::Deep Proof image preparation failed; the image may have been pulled and the runtime tag may have moved\. Repositories may already have changed; no restart has occurred\./);
+});
+
+test('deploy: the Deep Proof image program accepts only a lowercase sha256 digest, pulls it by digest and tags the runtime', (t) => {
+    const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
+    const program = body.match(/\| run_in_box '(set -eu\n\s+read -r digest\n[\s\S]*?)' > "\$RUNNER_TEMP\/qa-deepproof-pull\.txt"; then/);
+    assert.ok(program);
+    assert.doesNotMatch(program[1], /'/, 'run_in_box wraps the program in single quotes');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-deepproof-program-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const log = path.join(root, 'podman-calls');
+    const imageId = '1'.repeat(64);
+    fs.writeFileSync(path.join(root, 'podman'), `#!/bin/sh\necho "$*" >> '${log}'\ncase "$1 $2" in "image inspect") echo ${imageId} ;; esac\n`, { mode: 0o755 });
+    const run = (input) => {
+        fs.rmSync(log, { force: true });
+        const result = spawnSync('sh', ['-c', program[1]], { input, encoding: 'utf8', env: { ...process.env, PATH: `${root}:/usr/bin:/bin` } });
+        return { ...result, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+    };
+    const digest = `sha256:${'ab12'.repeat(16)}`;
+    const ok = run(`${digest}\n`);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, `DEEPPROOF_ID=${imageId}\n`);
+    assert.equal(ok.calls, [
+        `pull -q docker.io/assistos/deep-proof-agent@${digest}`,
+        `tag docker.io/assistos/deep-proof-agent@${digest} docker.io/assistos/deep-proof-agent:runtime`,
+        `image inspect --format {{.Id}} docker.io/assistos/deep-proof-agent@${digest}`,
+        '',
+    ].join('\n'));
+    for (const bad of [`sha256:${'AB12'.repeat(16)}`, `sha256:${'a'.repeat(63)}`, `sha256:${'a'.repeat(65)}`, `sha512:${'a'.repeat(64)}`,
+        `sha256:${'g'.repeat(64)}`, `${'a'.repeat(71)}`, `sha256:${'a'.repeat(63)};`, '', `sha256:${'a'.repeat(64)} x`]) {
+        const refused = run(`${bad}\n`);
+        assert.notEqual(refused.status, 0, bad);
+        assert.equal(refused.calls, '', `${bad}: nothing is pulled or tagged`);
+    }
+});
+
+test('deploy: the post-restart image check also requires the one running Deep Proof container to use the pinned image', () => {
+    const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
+    assert.ok(body.includes(`printf '%s\\n%s\\n%s\\n' "$AGENT_ID" "$ROBOTEAM_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu\n          read -r agent_id\n          read -r robot_id\n          read -r deepproof_id\n`));
+    assert.ok(body.includes('"ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do'));
+    assert.ok(body.indexOf('# END QA Deep Proof image') < body.indexOf('qa_publication_locked restart\n'));
+    assert.ok(body.indexOf('qa_publication_locked restart\n') < body.indexOf('read -r deepproof_id'));
+});
+
+test('deploy: the Box prune also removes an unused digest-only Deep Proof image, never its tag or a lookalike repository', (t) => {
+    const digest = (n) => `docker.io/assistos/deep-proof-agent@sha256:${n.repeat(64)}`;
+    const result = runCleanup(t, {
+        call: 'prune_images post',
+        env: {
+            LIST_host: '',
+            LIST_box: [
+                `111111111111 0 false [${digest('1')}]`,
+                `222222222222 0 false [docker.io/assistos/deep-proof-agent:runtime ${digest('2')}]`,
+                `333333333333 0 false [docker.io/assistos/deep-proof-agent-x@sha256:${'3'.repeat(64)}]`,
+                `444444444444 2 false [${digest('4')}]`,
+                '',
+            ].join('\\n'),
+        },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.filter((line) => / image rm /.test(line)), ['box: image rm 111111111111']);
 });
 
 test('deploy: the retiring second agent is not enabled, awaited, required or probed by any QA deploy workflow', () => {
@@ -768,6 +1053,12 @@ test('deploy: only a repository solely in its managed location is uninstalled', 
         assert.equal(run().stdout, 'bizanso\nPromotionScoutV2\nsimpleCSVMailSend\n');
         fs.mkdirSync(path.join(workspace, 'simpleCSVMailSend'));
         assert.notEqual(run().status, 0, 'CSV Mail in both locations stops the run too');
+        fs.rmSync(path.join(workspace, 'simpleCSVMailSend'), { recursive: true });
+        fs.rmSync(path.join(workspace, '.ploinky/repos/simpleCSVMailSend'), { recursive: true });
+        fs.mkdirSync(path.join(workspace, '.ploinky/repos/deep-proof'), { recursive: true });
+        assert.equal(run().stdout, 'bizanso\nPromotionScoutV2\ndeep-proof\n');
+        fs.mkdirSync(path.join(workspace, 'deep-proof'));
+        assert.notEqual(run().status, 0, 'Deep Proof in both locations stops the run too');
     } finally {
         fs.rmSync(workspace, { recursive: true, force: true });
     }
@@ -782,7 +1073,7 @@ run_in_box() { case "$1" in MANAGED) ${stub} ;; *) cat > /dev/null; echo "box:$1
 ploinky_locked() { echo "ploinky:$*"; }
 git() { case "$*" in *symbolic-ref*) echo main ;; *) echo archive ;; esac; }
 node() { [[ "$1" = .github/scripts/qaPredeploy.mjs ]] && echo "receipt:$2:$3"; }
-MANAGED_PROGRAM=MANAGED COPY_PROGRAM=COPY CSVMAIL_PLACE_PROGRAM=CSVMAIL BUNDLE_PROGRAM=BUNDLE CLONE_PROGRAM=CLONE GITHUB_WORKSPACE=/w CSVMAIL_COMMIT=${'c'.repeat(40)}
+MANAGED_PROGRAM=MANAGED COPY_PROGRAM=COPY CSVMAIL_PLACE_PROGRAM=CSVMAIL BUNDLE_PROGRAM=BUNDLE DEEPPROOF_BUNDLE_PROGRAM=DEEPPROOF CLONE_PROGRAM=CLONE GITHUB_WORKSPACE=/w CSVMAIL_COMMIT=${'c'.repeat(40)} DEEPPROOF_BRANCH=main
 ${block.slice(start, end)}`], { encoding: 'utf8' });
     const refused = run('echo bizanso; exit 1');
     assert.notEqual(refused.status, 0, refused.stdout);
@@ -790,9 +1081,10 @@ ${block.slice(start, end)}`], { encoding: 'utf8' });
     const unexpected = run('echo other');
     assert.notEqual(unexpected.status, 0);
     assert.doesNotMatch(unexpected.stdout, /ploinky:|box:/);
-    assert.equal(run('echo bizanso').stdout, 'ploinky:uninstall repo bizanso\nreceipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:CLONE\n');
-    assert.equal(run('echo simpleCSVMailSend').stdout, 'ploinky:uninstall repo simpleCSVMailSend\nreceipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:CLONE\n');
-    assert.equal(run('true').stdout, 'receipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:CLONE\n');
+    assert.equal(run('echo bizanso').stdout, 'ploinky:uninstall repo bizanso\nreceipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:DEEPPROOF\nbox:CLONE\n');
+    assert.equal(run('echo simpleCSVMailSend').stdout, 'ploinky:uninstall repo simpleCSVMailSend\nreceipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:DEEPPROOF\nbox:CLONE\n');
+    assert.equal(run('echo deep-proof').stdout, 'ploinky:uninstall repo deep-proof\nreceipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:DEEPPROOF\nbox:CLONE\n');
+    assert.equal(run('true').stdout, 'receipt:prepare:bizanso\nbox:COPY\nreceipt:installed:bizanso\nreceipt:prepare:simpleCSVMailSend\nbox:CSVMAIL\nreceipt:installed:simpleCSVMailSend\nbox:BUNDLE\nbox:DEEPPROOF\nbox:CLONE\n');
 });
 
 test('deploy: ScriptaHub is a workspace-root checkout of the exact public source', () => {
@@ -817,10 +1109,19 @@ test('deploy: ScriptaHub is a workspace-root checkout of the exact public source
     }
 });
 
-test('deploy: PromotionScoutV2 is a real checkout that only fast-forwards from the streamed bundle', () => {
+// The two private repositories that stay real checkouts are placed by the same program, each with its own name, origin
+// and stage directory. Deep Proof's is spelled out in full, so this pins it to the PromotionScoutV2 one.
+for (const { name, variable, stage, bundleLine } of [
+    { name: 'PromotionScoutV2', variable: 'BUNDLE_PROGRAM', stage: '.qa-private-bundle', bundleLine: 'bundle create - "refs/heads/$PROMOTIONSCOUT_BRANCH" | run_in_box "$BUNDLE_PROGRAM"' },
+    { name: 'deep-proof', variable: 'DEEPPROOF_BUNDLE_PROGRAM', stage: '.qa-deepproof-bundle', bundleLine: 'bundle create - "refs/heads/$DEEPPROOF_BRANCH" | run_in_box "$DEEPPROOF_BUNDLE_PROGRAM"' },
+]) test(`deploy: ${name} is a real checkout that only fast-forwards from the streamed bundle`, () => {
     const block = workspaceRepositoriesBlock();
-    const program = block.match(/BUNDLE_PROGRAM='([^']*)'/)[1];
-    assert.match(program, /url=https:\/\/github\.com\/AssistOS-AI\/PromotionScoutV2\.git\n/);
+    const program = block.match(new RegExp(`\\n {10}${variable}='([^']*)'\\n`))[1];
+    assert.ok(program.includes(`url=https://github.com/AssistOS-AI/${name}.git\n`));
+    assert.ok(program.includes(`stage=$PWD/.ploinky/${stage}\n`));
+    assert.ok(block.includes(`${bundleLine}\n`));
+    const promotion = block.match(/\n {10}BUNDLE_PROGRAM='([^']*)'\n/)[1];
+    assert.equal(program, promotion.replaceAll('PromotionScoutV2', name).replace('.qa-private-bundle', stage), 'the same program, but for its own repository and stage');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-bundle-'));
     const git = (cwd, ...args) => {
         const result = spawnSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
@@ -830,7 +1131,7 @@ test('deploy: PromotionScoutV2 is a real checkout that only fast-forwards from t
     try {
         const source = path.join(root, 'source');
         const workspace = path.join(root, 'workspace');
-        const repo = path.join(workspace, 'PromotionScoutV2');
+        const repo = path.join(workspace, name);
         fs.mkdirSync(source);
         fs.mkdirSync(path.join(workspace, '.ploinky'), { recursive: true });
         git(source, 'init', '--quiet', '-b', 'trunk');
@@ -846,7 +1147,7 @@ test('deploy: PromotionScoutV2 is a real checkout that only fast-forwards from t
         });
         commit('one');
         assert.equal(send().status, 0);
-        assert.equal(git(repo, 'remote', 'get-url', 'origin'), 'https://github.com/AssistOS-AI/PromotionScoutV2.git');
+        assert.equal(git(repo, 'remote', 'get-url', 'origin'), `https://github.com/AssistOS-AI/${name}.git`);
         assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD'), 'trunk');
         assert.equal(git(repo, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'refs/remotes/origin/trunk'));
         assert.deepEqual(fs.readdirSync(path.join(workspace, '.ploinky')), [], 'the bundle and staging clone are removed');
@@ -870,7 +1171,7 @@ test('deploy: PromotionScoutV2 is a real checkout that only fast-forwards from t
         git(repo, 'reset', '--quiet', '--hard', 'HEAD~1');
         git(repo, 'remote', 'set-url', 'origin', 'https://example.test/other.git');
         assert.notEqual(send().status, 0, 'another origin stops the run');
-        git(repo, 'remote', 'set-url', 'origin', 'https://github.com/AssistOS-AI/PromotionScoutV2.git');
+        git(repo, 'remote', 'set-url', 'origin', `https://github.com/AssistOS-AI/${name}.git`);
         assert.notEqual(spawnSync('sh', ['-c', program, 'sh'], { cwd: workspace, input: '' }).status, 0, 'no bundle stops the run');
         assert.equal(send().status, 0);
         assert.equal(fs.readFileSync(path.join(repo, 'file'), 'utf8'), 'three\n');
@@ -894,8 +1195,15 @@ test('deploy: every installed repository except the private copy moves on its ow
     const result = spawnSync('bash', ['-c', `${definition}\n}\ninstalled_repos`], { input: sample, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'AchillesIDE\nbizanso\n');
+    // Deep Proof is private, and the Box moves it through its bundle, so the loop never runs `update repo` for it.
+    const loop = body.slice(body.indexOf('for repo in $managed; do'), body.indexOf('run_in_box "$LINK_INSTALL_PROGRAM" < /dev/null'));
+    const updated = (names) => spawnSync('bash', ['-c', `${definition}\n}\nploinky_locked() { echo "$*"; }\nmanaged="$(installed_repos)"\n${loop.replace(/\n\s+if ! $/, '')}`], { input: names, encoding: 'utf8' });
+    const listing = ['- AchillesIDE: x [installed]', '- deep-proof: x [installed]', '- PromotionScoutV2: x [installed]', '- bizanso: x [installed]', '- simpleCSVMailSend: x [installed]', '- ScriptaHubAgent: x [installed]'].join('\n');
+    const moved = updated(listing);
+    assert.equal(moved.status, 0, moved.stderr);
+    assert.equal(moved.stdout, 'update repo AchillesIDE\nupdate repo ScriptaHubAgent\n');
     // The Box holds no credential for the private sources, and the two copies have no Git metadata at all.
-    assert.match(body, /if \[ "\$repo" != bizanso \] && \[ "\$repo" != PromotionScoutV2 \] && \[ "\$repo" != simpleCSVMailSend \]; then\n\s+ploinky_locked update repo "\$repo"\n/);
+    assert.match(body, /if \[ "\$repo" != bizanso \] && \[ "\$repo" != PromotionScoutV2 \] && \[ "\$repo" != simpleCSVMailSend \] && \[ "\$repo" != deep-proof \]; then\n\s+ploinky_locked update repo "\$repo"\n/);
     assert.doesNotMatch(body, /ploinky_locked update\n/);
     // The loop lives only in update_kept_repos, called once, after the workspace repositories are placed.
     assert.equal(body.split('ploinky_locked update repo').length - 1, 1);
@@ -1827,7 +2135,7 @@ test('deploy: the image prune removes only listed, validated IDs with `podman im
     // The host lists only dangling images; the Box lists every image and keeps tagged ones (see the Box prune test).
     assert.match(prune, /filter='--filter dangling=true'\n\s+\[ "\$scope" = host \] \|\| filter=''\n/);
     assert.match(prune, /image ls \$filter --format "'\{\{\.ID\}\} \{\{\.Containers\}\} \{\{\.Dangling\}\} \{\{\.Names\}\}'"/);
-    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent'\n/);
+    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent docker\.io\/assistos\/deep-proof-agent'\n/);
     assert.match(prune, /if \[\[ ! "\$ref" =~ \^\(\[a-z0-9\.\/_-\]\+\)@sha256:\[a-f0-9\]\{64\}\$ \]\]; then/);
     assert.match(prune, /\^\[a-f0-9\]\{12,64\}\$/);
     assert.match(prune, /\[ "\$containers" != 0 \]/);
@@ -2083,7 +2391,7 @@ test('deploy: ScriptaHub registry gate is shared with the product deploy and che
     assert.match(body, /test "\$lines" = "\$expected"/);
 });
 
-test('deploy: the image verification program rejects a wrong running RoboWork image', () => {
+test('deploy: the image verification program rejects a wrong running RoboWork or Deep Proof image', () => {
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
     const program = body.match(/\| run_in_box '(set -eu\n\s+read -r agent_id\n[\s\S]*?)'; then/);
     assert.ok(program);
@@ -2091,13 +2399,21 @@ test('deploy: the image verification program rejects a wrong running RoboWork im
     try {
         const agent = 'e'.repeat(64);
         const robot = 'f'.repeat(64);
-        fs.writeFileSync(path.join(root, 'podman'), `#!/bin/sh\nprintf '%s\\n' 'ploinky_ScriptaHubAgent_scriptahubAgent_x ${agent}' 'ploinky_AchillesIDE_roboTeamAgent_x ${robot}' "ploinky_AchillesIDE_roboWorkAgent_x \${WRONG_ID:-${robot}}"\n`, { mode: 0o755 });
-        for (const [wrong, expected] of [['', 0], ['1'.repeat(64), 1]]) {
+        const deepProof = 'c'.repeat(64);
+        // DEEP_LINES lists the Deep Proof containers that run: one by default, none or two to prove the count is checked.
+        fs.writeFileSync(path.join(root, 'podman'), `#!/bin/sh\nprintf '%s\\n' 'ploinky_ScriptaHubAgent_scriptahubAgent_x ${agent}' 'ploinky_AchillesIDE_roboTeamAgent_x ${robot}' "ploinky_AchillesIDE_roboWorkAgent_x \${WRONG_ID:-${robot}}"\ncase "\${DEEP_LINES:-one}" in one) printf '%s\\n' "ploinky_deep-proof_deep-proof-agent_x \${WRONG_DEEP:-${deepProof}}" ;; two) printf '%s\\n' 'ploinky_deep-proof_deep-proof-agent_x ${deepProof}' 'ploinky_deep-proof_deep-proof-agent_y ${deepProof}' ;; esac\n`, { mode: 0o755 });
+        for (const [env, expected] of [
+            [{}, 0],
+            [{ WRONG_ID: '1'.repeat(64) }, 1],
+            [{ WRONG_DEEP: '2'.repeat(64) }, 1],
+            [{ DEEP_LINES: 'none' }, 1],
+            [{ DEEP_LINES: 'two' }, 1],
+        ]) {
             const result = spawnSync('sh', ['-c', program[1]], {
-                input: `${agent}\n${robot}\n`, encoding: 'utf8',
-                env: { ...process.env, PATH: `${root}:/usr/bin:/bin`, WRONG_ID: wrong },
+                input: `${agent}\n${robot}\n${deepProof}\n`, encoding: 'utf8',
+                env: { ...process.env, PATH: `${root}:/usr/bin:/bin`, ...env },
             });
-            assert.equal(result.status, expected, result.stderr);
+            assert.equal(result.status, expected, `${JSON.stringify(env)}: ${result.stderr}`);
         }
     } finally {
         fs.rmSync(root, { recursive: true, force: true });

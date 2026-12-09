@@ -36,7 +36,8 @@ test('workflow entry checks trusted local release histories and preserves every 
     fs.mkdirSync(runner);
     fs.mkdirSync(workspace);
     const releases = [['ScriptaHubAgent', '.qa-scriptahub-source', 'Axiologic/ScriptaHubAgent'],
-        ['PromotionScoutV2', '.qa-promotionscout-source', 'AssistOS-AI/PromotionScoutV2']];
+        ['PromotionScoutV2', '.qa-promotionscout-source', 'AssistOS-AI/PromotionScoutV2'],
+        ['deep-proof', '.qa-deepproof-source', 'AssistOS-AI/deep-proof']];
     for (const [name, folder, origin] of releases) {
         const source = release(runner, folder, 'agent.txt', 'published\n');
         const target = path.join(workspace, name);
@@ -73,6 +74,7 @@ test('workflow entry checks trusted local release histories and preserves every 
     assert.deepEqual(gitBlocker.commits, [{ id: localId, subject: 'QA unpublished fix' }]);
     assert.deepEqual(gitBlocker.files.map(item => item.path).sort(), ['agent.txt', 'new-file']);
     assert.deepEqual(result.blockers.find(item => item.name === 'bizanso').files.map(item => item.path), ['agent.js']);
+    // The clean Deep Proof checkout, equal to its runner checkout, raises no blocker of its own.
     assert.equal(result.blockers.length, 2);
     assert.deepEqual(snapshot(), before);
     assert.equal(fs.readFileSync(path.join(copy, 'agent.js'), 'utf8'), 'QA-only edit');
@@ -87,6 +89,17 @@ test('workflow entry checks trusted local release histories and preserves every 
     fs.writeFileSync(path.join(copy, 'agent.js'), 'release');
     assert.deepEqual((await check('full', env, inspect)).blockers, []);
     assert.deepEqual(snapshot()[0], before[0]);
+    // A local commit in the Deep Proof checkout is reported against the runner's checkout, through its fixed origin,
+    // and publishing that commit there reconciles it.
+    const target = path.join(workspace, 'deep-proof');
+    fs.writeFileSync(path.join(target, 'agent.txt'), 'qa deep proof edit');
+    command(target, 'git', '-c', 'user.name=Editor', '-c', 'user.email=editor@example.invalid', 'commit', '-qam', 'QA Deep Proof fix');
+    const deepBlocker = (await check('full', env, inspect)).blockers.find(item => item.name === 'deep-proof');
+    assert.deepEqual(deepBlocker.commits.map(item => item.subject), ['QA Deep Proof fix']);
+    const source = path.join(runner, '.qa-deepproof-source');
+    command(source, 'git', 'fetch', '-q', target, 'main');
+    command(source, 'git', 'merge', '--ff-only', 'FETCH_HEAD');
+    assert.deepEqual((await check('full', env, inspect)).blockers, []);
     // A new published archive may differ from the last installed copy.
     fs.writeFileSync(path.join(biz, 'agent.js'), 'new release');
     command(biz, 'git', '-c', 'user.name=Release', '-c', 'user.email=release@example.invalid', 'commit', '-qam', 'New release');

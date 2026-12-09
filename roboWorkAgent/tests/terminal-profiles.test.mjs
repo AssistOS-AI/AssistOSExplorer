@@ -828,6 +828,13 @@ test('native observation route requires administrator access and delegates only 
     }]);
 });
 
+test('model effort stays a bounded optional selection field', () => {
+    const body = { robot: 'robot-a', codingAgent: 'vibe', directory: '', observationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' };
+    for (const effort of [null, 'high']) assert.ok(codingSessionInput('models', { ...body, request: { action: 'set', model: 'one', effort } }));
+    for (const effort of ['', {}, 'a b', 'x'.repeat(33)]) assert.equal(codingSessionInput('models', { ...body,
+        request: { action: 'set', model: 'one', effort } }), null);
+});
+
 for (const route of ['chat', 'models']) test(`${route} admits only signed administrators and selects one confined robot home`, async t => {
     const f = await fixture(t);
     const body = { robot: 'robot-a', codingAgent: 'vibe', directory: '',

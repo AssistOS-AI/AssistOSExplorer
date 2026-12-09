@@ -86,6 +86,7 @@ jobs:
           BIZANSO_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_BIZANSO_DEPLOY_KEY }}
           PROMOTIONSCOUT_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_PROMOTIONSCOUT_DEPLOY_KEY }}
           CSVMAIL_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_CSVMAIL_DEPLOY_KEY }}
+          DEEPPROOF_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
@@ -105,6 +106,10 @@ jobs:
           fi
           if [ -z "${CSVMAIL_DEPLOY_KEY:-}" ]; then
             echo "::error::Missing required repository secret EXPLORER_QA_CSVMAIL_DEPLOY_KEY"
+            exit 1
+          fi
+          if [ -z "${DEEPPROOF_DEPLOY_KEY:-}" ]; then
+            echo "::error::Missing required repository secret EXPLORER_QA_DEEPPROOF_DEPLOY_KEY"
             exit 1
           fi
           if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_USER:-}" ]; then
@@ -586,6 +591,53 @@ jobs:
           fi
           printf 'CSVMAIL_COMMIT=%s\n' "$COMMIT" >> "$GITHUB_ENV"
           echo "[deploy-qa] simpleCSVMailSend resolved at $COMMIT."
+
+      # Same rule: the key stays on the runner. The full history is fetched because it is bundled for the Box.
+      - name: Check out Deep Proof
+        uses: actions/checkout@v4
+        with:
+          repository: AssistOS-AI/deep-proof
+          ssh-key: ${{ secrets.EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}
+          path: .qa-deepproof-source
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No SSH here: a checkout that is on no branch or has no agent manifest, or an image whose index cannot be read,
+      # is refused before anything on the host changes. The agent never runs Git: it reads its skills from the whole
+      # repository tree, which the deploy places at the workspace root, and its image carries no repository code.
+      - name: Resolve the Deep Proof source and image
+        run: |
+          set -euo pipefail
+          DEEPPROOF_SOURCE="$GITHUB_WORKSPACE/.qa-deepproof-source"
+          DEEPPROOF_IMAGE=docker.io/assistos/deep-proof-agent
+          if ! DP_COMMIT="$(git -C "$DEEPPROOF_SOURCE" rev-parse HEAD)" || [[ ! "$DP_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The Deep Proof checkout has no 40-hex HEAD commit. Nothing was changed."
+            exit 1
+          fi
+          if ! DP_BRANCH="$(git -C "$DEEPPROOF_SOURCE" symbolic-ref --short HEAD)" || [[ ! "$DP_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+            echo "::error::The Deep Proof checkout is not on a branch. Nothing was changed."
+            exit 1
+          fi
+          if ! git -C "$DEEPPROOF_SOURCE" cat-file -e "$DP_COMMIT:deep-proof-agent/manifest.json"; then
+            echo "::error::deep-proof@$DP_COMMIT has no deep-proof-agent/manifest.json. Nothing was changed."
+            exit 1
+          fi
+          index_digest() {
+            local sum
+            sum="$(docker buildx imagetools inspect --raw "$1" | sha256sum | cut -d ' ' -f1)" || return 1
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
+            printf 'sha256:%s\n' "$sum"
+          }
+          if ! DP_INDEX="$(index_digest "$DEEPPROOF_IMAGE:runtime")"; then
+            echo "::error::The published Deep Proof image index could not be read. Nothing was changed."
+            exit 1
+          fi
+          {
+            printf 'DEEPPROOF_COMMIT=%s\n' "$DP_COMMIT"
+            printf 'DEEPPROOF_BRANCH=%s\n' "$DP_BRANCH"
+            printf 'DEEPPROOF_INDEX=%s\n' "$DP_INDEX"
+          } >> "$GITHUB_ENV"
+          echo "[deploy-qa] deep-proof resolved at $DP_BRANCH@$DP_COMMIT; image $DEEPPROOF_IMAGE@$DP_INDEX."
 
       - name: Test the unpublished-source check
         run: node --test tests/smoke/lib/qa-unpublished-acceptance.test.mjs tests/smoke/lib/qa-predeploy.test.mjs tests/smoke/lib/qa-copy-manifest.test.mjs tests/smoke/lib/qa-source-inventory.test.mjs tests/smoke/lib/qa-publication.test.mjs
@@ -1222,7 +1274,7 @@ jobs:
           # ScriptaHub). An image with a tag, such as scriptahub-agent:runtime, is never a candidate, because a later start
           # resolves that tag; nor is any other digest-pinned image, such as Ploinky's Router authority helper
           # (library/node@sha256:...), which has no container between probes but must stay present.
-          PRUNE_DIGEST_REPOS='docker.io/assistos/scriptahub-agent docker.io/assistos/roboteam-agent docker.io/assistos/bizanso-agent'
+          PRUNE_DIGEST_REPOS='docker.io/assistos/scriptahub-agent docker.io/assistos/roboteam-agent docker.io/assistos/bizanso-agent docker.io/assistos/deep-proof-agent'
           prune_scope() {
             local scope="$1" phase="$2" listing filter id containers dangling refs names line is_box_image ref repo product keep removed=0
             local -a ref_list
@@ -1427,7 +1479,7 @@ jobs:
                 echo "::error::Unexpected repository name in the listing."
                 exit 1
               fi
-              if [ "$repo" != bizanso ] && [ "$repo" != PromotionScoutV2 ] && [ "$repo" != simpleCSVMailSend ]; then
+              if [ "$repo" != bizanso ] && [ "$repo" != PromotionScoutV2 ] && [ "$repo" != simpleCSVMailSend ] && [ "$repo" != deep-proof ]; then
                 ploinky_locked update repo "$repo"
               fi
             done
@@ -1528,7 +1580,7 @@ jobs:
             printf '%s' "$QA_USERPERSISTO_GOOGLE_CLIENT_ID" | ploinky_locked var USERPERSISTO_GOOGLE_CLIENT_ID --stdin
           fi
 
-          # Bizanso, PromotionScoutV2, ScriptaHub and simpleCSVMailSend live at the workspace root, where RoboTeam finds their flows and Ploinky prefers
+          # Bizanso, PromotionScoutV2, ScriptaHub, simpleCSVMailSend and deep-proof live at the workspace root, where RoboTeam finds their flows and Ploinky prefers
           # them. No Ploinky command places a repository there, so these steps run inside the Box, and never Git on
           # the host. A repository still in its earlier managed location is uninstalled first, which also disables
           # its agent and keeps its data; finding it in both places is left to an operator.
@@ -1537,7 +1589,7 @@ jobs:
             "${SSH[@]}" "exec flock -n -E 75 --close '$LOCK' podman container exec -i --user podman --workdir '$WORK_DIR' --env 'PLOINKY_WORKSPACE_ROOT=$WORK_DIR' ploinky-box-explorerqaworkspace-7a31ab7775eb sh -c '$1' sh"
           }
           MANAGED_PROGRAM='set -eu
-          for name in bizanso PromotionScoutV2 ScriptaHubAgent simpleCSVMailSend; do
+          for name in bizanso PromotionScoutV2 ScriptaHubAgent simpleCSVMailSend deep-proof; do
             if [ -e ".ploinky/repos/$name" ]; then
               if [ -e "$name" ]; then echo "$name is both managed and at the workspace root" >&2; exit 1; fi
               echo "$name"
@@ -1594,6 +1646,39 @@ jobs:
             echo "PromotionScoutV2 has commits that $branch lacks; left untouched." >&2; exit 1
           fi
           git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C PromotionScoutV2 merge --quiet --ff-only "refs/remotes/origin/$branch"'
+          # deep-proof is private too and is placed exactly like PromotionScoutV2, as a real checkout fed by a bundle of its
+          # default branch, because the whole tree must be present at the workspace root: its agent reads the skills of
+          # that tree. Its stage directory is separate, so the other private sources keep their predecessors.
+          DEEPPROOF_BUNDLE_PROGRAM='set -eu
+          url=https://github.com/AssistOS-AI/deep-proof.git
+          stage=$PWD/.ploinky/.qa-deepproof-bundle
+          mkdir -p "$stage"
+          rm -rf -- "$stage"/* "$stage"/.[!.]*
+          trap "rm -rf -- \"$stage\"" EXIT
+          cat > "$stage/incoming.bundle"
+          heads=$(git bundle list-heads "$stage/incoming.bundle")
+          test "$(printf "%s\n" "$heads" | wc -l)" -eq 1
+          ref=${heads#* }
+          case "$ref" in refs/heads/?*) ;; *) echo "The bundle must hold exactly one branch." >&2; exit 1 ;; esac
+          branch=${ref#refs/heads/}
+          if [ ! -e deep-proof ] && [ ! -L deep-proof ]; then
+            git -c core.hooksPath=/dev/null clone --quiet --branch "$branch" "$stage/incoming.bundle" "$stage/clone"
+            git -C "$stage/clone" remote set-url origin "$url"
+            mv "$stage/clone" deep-proof
+            exit 0
+          fi
+          test "$(git -C deep-proof remote get-url origin)" = "$url"
+          git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C deep-proof fetch --quiet "$stage/incoming.bundle" "+$ref:refs/remotes/origin/$branch"
+          if [ "$(git -C deep-proof symbolic-ref --short HEAD)" != "$branch" ]; then
+            echo "deep-proof is not on $branch; left untouched." >&2; exit 1
+          fi
+          if [ -n "$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C deep-proof status --porcelain)" ]; then
+            echo "deep-proof has uncommitted changes; left untouched." >&2; exit 1
+          fi
+          if ! git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C deep-proof merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"; then
+            echo "deep-proof has commits that $branch lacks; left untouched." >&2; exit 1
+          fi
+          git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C deep-proof merge --quiet --ff-only "refs/remotes/origin/$branch"'
           # ScriptaHub is public, so it is an ordinary checkout that `update repo` fast-forwards below.
           CLONE_PROGRAM='set -eu
           url=https://github.com/Axiologic/ScriptaHubAgent.git
@@ -1645,7 +1730,7 @@ jobs:
           MANAGED_LOCATIONS="$(run_in_box "$MANAGED_PROGRAM" < /dev/null)"
           for repo in $MANAGED_LOCATIONS; do
             case "$repo" in
-              bizanso|PromotionScoutV2|ScriptaHubAgent|simpleCSVMailSend) ploinky_locked uninstall repo "$repo" ;;
+              bizanso|PromotionScoutV2|ScriptaHubAgent|simpleCSVMailSend|deep-proof) ploinky_locked uninstall repo "$repo" ;;
               *) echo "::error::Unexpected repository in the managed location check."; exit 1 ;;
             esac
           done
@@ -1658,11 +1743,13 @@ jobs:
           PROMOTIONSCOUT_SOURCE="$GITHUB_WORKSPACE/.qa-promotionscout-source"
           PROMOTIONSCOUT_BRANCH="$(git -C "$PROMOTIONSCOUT_SOURCE" symbolic-ref --short HEAD)"
           git -C "$PROMOTIONSCOUT_SOURCE" bundle create - "refs/heads/$PROMOTIONSCOUT_BRANCH" | run_in_box "$BUNDLE_PROGRAM"
+          DEEPPROOF_SOURCE="$GITHUB_WORKSPACE/.qa-deepproof-source"
+          git -C "$DEEPPROOF_SOURCE" bundle create - "refs/heads/$DEEPPROOF_BRANCH" | run_in_box "$DEEPPROOF_BUNDLE_PROGRAM"
           run_in_box "$CLONE_PROGRAM" < /dev/null
           # END QA workspace repositories
           printf '%s' "$PUBLIC_URL/base-agent-additional-server/bizanso/8787" | ploinky_locked var BIZANSO_PUBLIC_LINK_BASE --stdin
 
-          # Bizanso, PromotionScoutV2, ScriptaHub and CSV Mail sit beside the Explorer graph, so they join the awaited runtimes only from here:
+          # Bizanso, PromotionScoutV2, ScriptaHub, CSV Mail and Deep Proof sit beside the Explorer graph, so they join the awaited runtimes only from here:
           # a first start cannot wait for agents it has not been asked to run. `add repo` registers the checkouts
           # placed above. Enabling issues a new instance identity, so only a missing runtime is enabled.
           # Bizanso lists CSV Mail among the agents it enables, but a start of the Explorer graph never reads that
@@ -1671,6 +1758,39 @@ jobs:
           ploinky_locked add repo https://github.com/Axiologic/bizanso.git bizanso
           ploinky_locked add repo https://github.com/AssistOS-AI/PromotionScoutV2.git PromotionScoutV2
           ploinky_locked add repo https://github.com/Axiologic/ScriptaHubAgent.git ScriptaHubAgent
+          ploinky_locked add repo https://github.com/AssistOS-AI/deep-proof.git deep-proof
+
+          # BEGIN QA Deep Proof image
+          # The agent image is pinned to the registry index resolved on the runner, and pulled before the agent is enabled
+          # so that its first start already uses it. It carries no Deep Proof code (the checkout above is mounted), so
+          # unlike the ScriptaHub image there is no revision label to compare. The generic runtime tag is restored from
+          # the pinned image on every deploy.
+          DEEPPROOF_IMAGE_NEW_GIB=3
+          DEEPPROOF_FREE_GIB="$(free_disk_gib)" || { echo "::error::Could not read free disk; repositories may already have changed."; exit 1; }
+          if [ "$DEEPPROOF_FREE_GIB" -lt $((DISK_MIN_FREE_GIB + DEEPPROOF_IMAGE_NEW_GIB)) ]; then
+            echo "::error::Insufficient disk for the Deep Proof image; repositories may already have changed, no image was pulled or restarted."
+            exit 1
+          fi
+          if ! printf '%s\n' "$DEEPPROOF_INDEX" | run_in_box 'set -eu
+          read -r digest
+          case "$digest" in *[!a-z0-9:]*) exit 1 ;; esac
+          case "$digest" in sha256:*) ;; *) exit 1 ;; esac
+          test "${#digest}" -eq 71
+          case "${digest#sha256:}" in *[!0-9a-f]*) exit 1 ;; esac
+          image=docker.io/assistos/deep-proof-agent@$digest
+          podman pull -q "$image" > /dev/null
+          podman tag "$image" docker.io/assistos/deep-proof-agent:runtime
+          printf "DEEPPROOF_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$image")"' > "$RUNNER_TEMP/qa-deepproof-pull.txt"; then
+            echo "::error::Deep Proof image preparation failed; the image may have been pulled and the runtime tag may have moved. Repositories may already have changed; no restart has occurred."
+            exit 1
+          fi
+          DEEPPROOF_ID="$(sed -n 's/^DEEPPROOF_ID=//p' "$RUNNER_TEMP/qa-deepproof-pull.txt" | tail -n 1)"
+          if [[ ! "$DEEPPROOF_ID" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The Deep Proof image ID was not reported; the image was pulled and the tag may have moved. No restart has occurred."
+            exit 1
+          fi
+          # END QA Deep Proof image
+
           ENABLED_STATES="$(ploinky_read status | sed 's/\x1b\[[0-9;]*m//g' | runtime_states)"
           if ! grep -q '^csvMailAgent ' <<< "$ENABLED_STATES"; then
             ploinky_locked enable agent simpleCSVMailSend/csvMailAgent
@@ -1684,10 +1804,15 @@ jobs:
           if ! grep -q '^scriptahubAgent ' <<< "$ENABLED_STATES"; then
             ploinky_locked enable agent ScriptaHubAgent/scriptahubAgent
           fi
+          if ! grep -q '^deep-proof-agent ' <<< "$ENABLED_STATES"; then
+            ploinky_locked enable agent deep-proof/deep-proof-agent global
+          fi
           GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"
           # A line of its own: the line above is shared byte for byte with the product workflows, which never place
           # or enable CSV Mail.
           GRAPH_RUNTIMES="$GRAPH_RUNTIMES csvMailAgent"
+          # Also a line of its own, for the same reason: the product workflows never place, enable or await Deep Proof.
+          GRAPH_RUNTIMES="$GRAPH_RUNTIMES deep-proof-agent"
 
           # BEGIN QA ScriptaHub images
           # Both images are pinned to registry indexes resolved on the runner. The generic RoboTeam tag may
@@ -1820,10 +1945,11 @@ jobs:
           qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.
-          if ! printf '%s\n%s\n' "$AGENT_ID" "$ROBOTEAM_ID" | run_in_box 'set -eu
+          if ! printf '%s\n%s\n%s\n' "$AGENT_ID" "$ROBOTEAM_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
           read -r agent_id
           read -r robot_id
-          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id"; do
+          read -r deepproof_id
+          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id" "ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do
             prefix=${spec%:*}; expected=${spec#*:}
             lines=$(podman ps --no-trunc --format "{{.Names}} {{.ImageID}}" | awk -v p="$prefix" "index(\$1,p)==1 {print \$2}")
             test "$(printf "%s\n" "$lines" | grep -c .)" -eq 1
@@ -1994,6 +2120,27 @@ jobs:
             sleep 5
           done
 
+      # Deep Proof accepts only signed-in users, so this shows the same as the CSV Mail check: the route asks for
+      # sign-in, which proves neither that the route is published nor that the agent runs. The runtime itself is
+      # proven by the awaited `deep-proof-agent running` state of the deploy step.
+      - name: Verify Deep Proof
+        run: |
+          set -euo pipefail
+          route='/base-agent-additional-server/deep-proof-agent/3017/'
+          expected="/auth/login?returnTo=%2Fbase-agent-additional-server%2Fdeep-proof-agent%2F3017%2F"
+          for attempt in $(seq 1 60); do
+            reply="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %header{location}' "${PUBLIC_URL%/}$route" || true)"
+            if [ "$reply" = "302 $expected" ]; then
+              echo "[deploy-qa] $route is published and asks for sign-in."
+              break
+            fi
+            if [ "$attempt" = '60' ]; then
+              echo "::error::$route was not published behind sign-in; last reply: ${reply:-none}"
+              exit 1
+            fi
+            sleep 5
+          done
+
       - name: Verify dedicated connector and protected Cloudflare topology
         if: always()
         env:
@@ -2127,6 +2274,7 @@ jobs:
             echo "- Bizanso: \`${PUBLIC_URL}/base-agent-additional-server/bizanso/8787/\`"
             echo "- ScriptaHub: \`${PUBLIC_URL}/base-agent-additional-server/scriptahubAgent/3002/\`"
             echo "- CSV Mail: \`${PUBLIC_URL}/csvMailAgent/public/\` from simpleCSVMailSend \`${CSVMAIL_COMMIT:-not-resolved}\`"
+            echo "- Deep Proof: \`${PUBLIC_URL}/base-agent-additional-server/deep-proof-agent/3017/\` from deep-proof \`${DEEPPROOF_COMMIT:-not-resolved}\`, image \`${DEEPPROOF_INDEX:-not-resolved}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cleanup
