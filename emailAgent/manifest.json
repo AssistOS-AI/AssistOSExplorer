@@ -24,6 +24,18 @@
         "EMAILAGENT_SETTINGS_FILE": {
           "required": false,
           "default": "/root/settings.enc.json"
+        },
+        "EMAILAGENT_MAILJET_API_KEY": {
+          "required": false,
+          "default": ""
+        },
+        "EMAILAGENT_MAILJET_API_SECRET": {
+          "required": false,
+          "default": ""
+        },
+        "EMAILAGENT_MAILJET_FROM_EMAIL": {
+          "required": false,
+          "default": ""
         }
       }
     },

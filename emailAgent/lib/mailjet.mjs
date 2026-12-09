@@ -8,10 +8,21 @@ function normalizeEmail(value, field = 'email') {
     return email;
 }
 
+function deploymentValue(name) {
+    return String(process.env[name] || '').trim();
+}
+
+// Credentials an administrator saved win as a pair. A deployment pair (EMAILAGENT_MAILJET_API_KEY and
+// EMAILAGENT_MAILJET_API_SECRET) is used only when no complete pair is saved, and never mixed with a saved value.
 async function getConfig() {
-    const apiKey = await getSecret('MAILJET_API_KEY');
-    const apiSecret = await getSecret('MAILJET_API_SECRET');
-    const fromEmail = await getSecret('MAILJET_FROM_EMAIL');
+    const savedKey = await getSecret('MAILJET_API_KEY');
+    const savedSecret = await getSecret('MAILJET_API_SECRET');
+    const deploymentKey = deploymentValue('EMAILAGENT_MAILJET_API_KEY');
+    const deploymentSecret = deploymentValue('EMAILAGENT_MAILJET_API_SECRET');
+    const useDeployment = !(savedKey && savedSecret) && Boolean(deploymentKey && deploymentSecret);
+    const apiKey = useDeployment ? deploymentKey : savedKey;
+    const apiSecret = useDeployment ? deploymentSecret : savedSecret;
+    const fromEmail = await getSecret('MAILJET_FROM_EMAIL') || deploymentValue('EMAILAGENT_MAILJET_FROM_EMAIL');
     const fromName = await getSecret('MAILJET_FROM_NAME') || 'Ploinky';
     return { apiKey, apiSecret, fromEmail, fromName };
 }
