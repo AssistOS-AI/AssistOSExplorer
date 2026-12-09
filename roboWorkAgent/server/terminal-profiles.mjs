@@ -69,6 +69,17 @@ export function codingSessionInput(route, body) {
             && validRobot(body.robot) && validAgent(body.codingAgent) && validDirectory(body.directory)
             && /^[a-f0-9-]{36}$/u.test(body.observationId || '') ? body : null;
     }
+    if (route === 'control') {
+        const request = body?.request;
+        const valid = request?.action === 'interrupt' ? plainBody(request, ['action'])
+            : request?.action === 'send' && plainBody(request, ['action', 'text'])
+                && typeof request.text === 'string' && request.text.trim().length > 0
+                && Buffer.byteLength(request.text) <= 12000 && !request.text.trimStart().startsWith('/')
+                && !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(request.text);
+        return valid && plainBody(body, ['robot', 'codingAgent', 'directory', 'observationId', 'request'])
+            && validRobot(body.robot) && validAgent(body.codingAgent) && validDirectory(body.directory)
+            && /^[a-f0-9-]{36}$/u.test(body.observationId || '') ? body : null;
+    }
     if (route === 'chat') {
         return plainBody(body, ['robot', 'codingAgent', 'directory', 'observationId', 'cursor', 'pending',
             ...(Object.hasOwn(body || {}, 'history') ? ['history'] : [])])
@@ -282,6 +293,13 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
         return homeOperation(robot.id, 'coding_models', input);
     }
 
+    async function control(input) {
+        await requireWorkingFolder(input.directory);
+        const robot = await findRobot(input.robot);
+        supportedCodingAgent(input.codingAgent);
+        return homeOperation(robot.id, 'coding_control', input);
+    }
+
     async function login(input) {
         await requireWorkingFolder(input.directory);
         const robot = await findRobot(input.robot);
@@ -476,11 +494,11 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
             if (operation === 'close' && plainBody(body, ['id'])) return reply(200, await workerControl.remove(body.id, access.principal));
             return reply(400, { ok: false, error: 'Invalid control request' });
         }
-        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(readiness|robots|agents|history|sync-history|launch|index|observe|chat|models|login)$/u);
+        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(readiness|robots|agents|history|sync-history|launch|index|observe|chat|models|control|login)$/u);
         if (sessionRoute && req.method === 'POST') {
             const input = codingSessionInput(sessionRoute[1], body);
             if (!input) return reply(400, { ok: false, error: 'Invalid coding session request' });
-            const operation = { readiness: () => codingReadiness.read(), robots: sessionRobots, agents: sessionAgents, history: sessionHistory, observe, chat, models, login, 'sync-history': syncHistory, launch,
+            const operation = { readiness: () => codingReadiness.read(), robots: sessionRobots, agents: sessionAgents, history: sessionHistory, observe, chat, models, control, login, 'sync-history': syncHistory, launch,
                 index: input => indexedSessions(input) }[sessionRoute[1]];
             try { return reply(200, await operation(input, access.principal)); }
             catch (error) {

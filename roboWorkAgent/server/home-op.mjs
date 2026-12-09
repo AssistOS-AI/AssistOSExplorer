@@ -120,6 +120,12 @@ export async function homeOperation(operation, input, home = process.env.HOME) {
         const { installCodingAgentSkill } = await import('./coding-agent-skill.mjs');
         return installCodingAgentSkill(home, input);
     }
+    if (operation === 'coding_control') {
+        const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
+        const { requestNativeControl } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-models.mjs')).href);
+        try { return await requestNativeControl({ home, id: input.observationId, request: input.request }); }
+        catch { return { ok: false, message: 'The agent did not confirm the request. Check the session before retrying.' }; }
+    }
     if (operation === 'coding_models') {
         const alaRoot = path.dirname(path.dirname(process.env.ROBOWORK_ALA_ENTRY));
         if (input.request?.action === 'status') {

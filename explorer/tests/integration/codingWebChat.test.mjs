@@ -28,8 +28,12 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     let busy = false, rejectSend = false, rejectModel = false, canControl = true, currentModel = 'model-00';
     let activeSession = session, running = true, nativeLaunches = 0, readinessChecks = 0;
     let termination = null;
+    let sessionTitle = 'Untitled conversation';
     let modelState = 'loading', modelStatusReads = 0, rejectLogin = null;
     let modelReadGate = null;
+    let sendGate = null, delayPromptObservation = false, delayedPrompt = null;
+    let stopConfirmed = false;
+    let rejectCatalog = false;
     let usageReads = 0, releaseOldUsage, releaseCurrentUsage;
     let monthlyUsage = false;
     let currentEffort = null;
@@ -98,7 +102,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
                 result.attach = attach;
             } else assert.equal(body.id, activeSession);
             if (body.action === 'chat-state') Object.assign(result, { messages: transcript, robot: 'default', robotName: 'My robot',
-                title: 'Review the project structure and explain all the changes required for the next release, including testing, compatibility and deployment instructions', codingAgent: 'vibe', busy, canControl,
+                title: sessionTitle, createdAt: Date.UTC(2026, 11, 9, 12, 9), codingAgent: 'vibe', busy, canControl,
                 ...(termination ? { termination } : {}), link: savedLink, historyStatus: 'loaded', capabilities: { responseMode: 'streaming', commands: [{ name: 'model', nativeCommand: '/model', transport: 'terminal' }] } });
             if (body.action === 'chat-model-state') {
                 if (modelReadGate) await modelReadGate;
@@ -125,6 +129,10 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
                 Object.assign(result, { attach, terminalId: 'l'.repeat(32) });
             }
             if (body.action === 'chat-models') {
+                if (rejectCatalog) {
+                    res.writeHead(409, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'terminal_profile_unavailable' })); return;
+                }
                 const matching = models.filter(model => `${model.id} ${model.label}`.toLowerCase().includes(body.query.toLowerCase()));
                 Object.assign(result, { models: matching.slice(body.offset, body.offset + 24),
                     nextOffset: body.offset + 24 < matching.length ? body.offset + 24 : null, current: currentModel });
@@ -138,10 +146,14 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
                 currentEffort = body.effort ?? null; result.effort = currentEffort;
             }
             if (body.action === 'chat-send') {
+                if (sendGate) await sendGate;
                 if (rejectSend) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
-                transcript.push({ id: String(transcript.length + 1), role: 'user', text: body.text }); busy = true;
+                const prompt = { id: String(transcript.length + 1), role: 'user', text: body.text };
+                if (delayPromptObservation) delayedPrompt = prompt;
+                else transcript.push(prompt);
+                busy = true;
             }
-            if (body.action === 'chat-interrupt') busy = false;
+            if (body.action === 'chat-interrupt') { busy = false; result.stoppedConfirmed = stopConfirmed; }
         } else if (!url.pathname.endsWith('/close-intents')) { res.writeHead(404); res.end(); return; }
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result));
     });
@@ -149,7 +161,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     t.after(() => new Promise(resolve => server.close(resolve)));
     const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome' });
     t.after(() => browser.close());
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Bucharest' });
     await context.route('https://preview.example.test/', route => route.fulfill({
         contentType: 'text/html', body: '<!doctype html><h1>Embedded preview loaded</h1>',
     }));
@@ -158,6 +170,10 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.goto(`${origin}/webtty/chat/#attach=${attach}&dir=project`);
     await page.locator('#cmd:not([disabled])').waitFor();
+    assert.equal(await page.locator('#titleBar').textContent(), '9 decembrie 14:09');
+    assert.equal(await page.locator('#titleBar').getAttribute('title'), '9 decembrie 14:09');
+    sessionTitle = 'Review the project structure and explain all the changes required for the next release, including testing, compatibility and deployment instructions';
+    await page.waitForFunction(title => document.getElementById('titleBar').textContent === title, sessionTitle);
     try {
         await page.locator('#cmd').fill('/status');
         await page.getByText('Loading usage limits…', { exact: true }).waitFor();
@@ -311,6 +327,13 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     await page.locator('#cmd').press('Escape');
     assert.equal(await page.locator('.wa-slash-menu').isVisible(), false);
     await page.locator('#cmd').fill('Can you explain this project?');
+    rejectCatalog = true;
+    await modelButton.click();
+    await page.locator('#codingModelPicker').getByText('Model controls are temporarily unavailable. Try again shortly.', { exact: true }).waitFor();
+    assert.equal(await page.locator('#cmd').isDisabled(), false);
+    assert.equal(await page.locator('#statusText').textContent(), 'Connected');
+    await page.locator('#codingModelPicker input').press('Escape');
+    rejectCatalog = false;
     await modelButton.click();
     const picker = page.locator('#codingModelPicker');
     const modelSearch = picker.getByRole('combobox', { name: 'Search models' });
@@ -453,12 +476,39 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(currentModel, 'model-64');
     assert.equal(await page.locator('#runtimeModel').textContent(), 'model-64');
     assert.equal(calls.some(call => call.body.action === 'chat-send'), false);
-    await page.locator('#cmd').fill('Review the code'); await page.keyboard.press('Enter');
-    await page.locator('.wa-message.out').filter({ hasText: 'Review the code' }).waitFor();
+    let releaseSend;
+    sendGate = new Promise(resolve => { releaseSend = resolve; });
+    delayPromptObservation = true;
+    const sentResponse = page.waitForResponse(response => response.request().postDataJSON()?.action === 'chat-send');
+    try {
+        await page.locator('#cmd').fill('Review the code'); await page.keyboard.press('Enter');
+        const optimistic = page.locator('.wa-message.out').filter({ hasText: 'Review the code' });
+        await optimistic.waitFor();
+        assert.equal(await optimistic.count(), 1);
+        assert.equal(transcript.length, beforeStatus, 'the prompt appears before the server acknowledges delivery');
+        await page.locator('#typingIndicator.show').waitFor();
+        assert.equal(await optimistic.evaluate(node => Boolean(node.compareDocumentPosition(document.getElementById('typingIndicator')) & Node.DOCUMENT_POSITION_FOLLOWING)), true);
+        await page.waitForTimeout(1700);
+        assert.equal(await page.locator('#typingIndicator').getAttribute('aria-hidden'), 'false', 'an older idle poll must not hide Thinking while send is pending');
+        releaseSend(); await sentResponse;
+        await page.waitForFunction(() => document.querySelector('.wa-message.out[data-delivery-state="sent"] .wa-message-bubble[data-full-text="Review the code"]'));
+        assert.equal(await optimistic.count(), 1, 'accepted prompt remains visible while native observation is delayed');
+        assert.doesNotMatch(await page.locator('.coding-chat-notice').textContent(), /Message sent to the terminal/);
+        transcript.push(delayedPrompt);
+        await page.locator(`[data-message-id="${delayedPrompt.id}"]`).waitFor();
+        assert.equal(await optimistic.count(), 1, 'the native echo replaces the pending bubble without duplicating it');
+    } finally { releaseSend(); sendGate = null; delayPromptObservation = false; }
     assert.equal(await modelButton.isDisabled(), true);
     await page.locator('#cancelBtn').click();
     await page.getByText(/Stop requested/).waitFor();
     assert.equal(calls.filter(call => call.body.action === 'chat-interrupt').length, 1);
+    stopConfirmed = true; busy = true;
+    await page.locator('#cancelBtn:visible').waitFor();
+    await page.locator('#cancelBtn').click();
+    await page.getByText('Generation stopped.', { exact: true }).waitFor();
+    await page.locator('#send:visible').waitFor();
+    assert.equal(await page.locator('#typingIndicator').getAttribute('aria-hidden'), 'true');
+    stopConfirmed = false;
     transcript.push({ id: 'streamed', role: 'assistant', text: 'Partial response' });
     busy = true;
     await page.getByText('Partial response', { exact: true }).waitFor();
@@ -504,8 +554,10 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     await page.locator('.wa-file-preview-item').nth(1).waitFor();
     if (process.env.WEBCHAT_UPLOAD_SCREENSHOT) await page.screenshot({ path: process.env.WEBCHAT_UPLOAD_SCREENSHOT });
     rejectSend = true;
+    const messagesBeforeFailedUpload = await page.locator('.wa-message.out').count();
     await page.locator('#send').click();
     await page.getByText(/Check the terminal before sending again/).waitFor();
+    assert.equal(await page.locator('.wa-message.out').count(), messagesBeforeFailedUpload, 'failed delivery removes the optimistic bubble');
     assert.equal(await page.locator('#cmd').inputValue(), 'Read @README.md ');
     assert.equal(await page.locator('.wa-file-preview-item').count(), 2);
     assert.deepEqual(uploads, [{ path: 'review notes.txt', bytes: 'review input' },

@@ -3,16 +3,16 @@ import { pathToFileURL } from 'node:url';
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(value);
 export function safeChatEvent(event) {
-    if (!event || !['prompt', 'answer', 'error', 'text-delta', 'text-snapshot'].includes(event.type)
+    if (!event || !['prompt', 'answer', 'error', 'cancelled', 'text-delta', 'text-snapshot'].includes(event.type)
         || !validId(event.sessionId) || !validId(event.turnId)) return null;
-    if (event.type !== 'error' && (typeof event.text !== 'string' || Buffer.byteLength(event.text) > 65536)) return null;
+    if (!['error', 'cancelled'].includes(event.type) && (typeof event.text !== 'string' || Buffer.byteLength(event.text) > 65536)) return null;
     if (event.messageId !== undefined && !validId(event.messageId)) return null;
     const streaming = ['text-delta', 'text-snapshot'].includes(event.type);
     if (streaming && (!event.messageId || !Number.isSafeInteger(event.sequence) || event.sequence < 1)) return null;
     return { type: event.type, sessionId: event.sessionId, turnId: event.turnId,
         ...(event.messageId ? { messageId: event.messageId } : {}),
         ...(streaming ? { sequence: event.sequence } : {}),
-        ...(event.type === 'error' ? {} : { text: event.text }) };
+        ...(['error', 'cancelled'].includes(event.type) ? {} : { text: event.text }) };
 }
 
 // Called only inside the existing helper confined to this robot's home.

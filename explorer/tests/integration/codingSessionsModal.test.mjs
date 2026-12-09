@@ -113,20 +113,20 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await page.goto(`${origin}/fixture`);
     page.setDefaultTimeout(10000);
     const click = name => page.getByRole(['Coding sessions', 'Supervised sessions', 'Archived'].includes(name) ? 'tab' : 'button', { name, exact: true }).click();
-    const opened = async action => { const next = page.waitForEvent('popup'); await action(); const tab = await next;
-        await tab.waitForURL(`**/webtty/#attach=${attach}`); assert.equal(await tab.evaluate(() => window.opener), null); await tab.close(); };
+    const opened = async (action, surface = 'terminal') => { const next = page.waitForEvent('popup'); await action(); const tab = await next;
+        await tab.waitForURL(surface === 'chat' ? '**/webchat?**' : `**/webtty/#attach=${attach}`); assert.equal(await tab.evaluate(() => window.opener), null); await tab.close(); };
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }).waitFor();
     assert.equal(calls.some(call => ['robots', 'agents', 'sessions'].includes(call.body.action)), false, 'initial listing only reads the index');
     const openChat = async name => {
         const choice = page.getByRole('button', { name: new RegExp(name === 'Saved conversation' ? 'Saved conversation$' : 'Current.*running') });
         const target = choice.locator('..');
         await target.locator('summary').click();
-        for (const label of ['Open in WebChat', 'Archive']) {
+        for (const label of ['Open in terminal', 'Archive']) {
             assert.equal(await target.getByRole('button', { name: label, exact: true }).evaluate(button => getComputedStyle(button).color),
                 await target.locator('.coding-session-choice').evaluate(button => getComputedStyle(button).color));
         }
         const popup = page.waitForEvent('popup');
-        await target.getByRole('button', { name: 'Open in WebChat', exact: true }).click();
+        await choice.click();
         const chat = await popup;
         await chat.waitForURL('**/webchat?**');
         const fragment = new URLSearchParams(new URL(chat.url()).hash.slice(1));
@@ -137,6 +137,13 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
         await chat.close();
     };
     await openChat('<img src=x> Current');
+    const openTerminal = async choice => {
+        const row = choice.locator('..');
+        await row.locator('summary').click();
+        await opened(() => row.getByRole('button', { name: 'Open in terminal', exact: true }).click());
+        await page.waitForFunction(() => !window.presenter.busy);
+    };
+    await openTerminal(page.getByRole('button', { name: /Current.*running/ }));
     const chooseRobot = async (role, name = 'Default robot') => {
         await page.getByRole('combobox', { name: `${role} robot`, exact: true }).fill(name);
         await page.getByRole('option', { name, exact: true }).click();
@@ -234,8 +241,9 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     assert.deepEqual(calls.find(call => call.body.action === 'launch').body.timer,
         { enabled: true, intervalMinutes: 120, prompt: 'Is the implementation complete?' });
     assert.equal(calls.find(call => call.body.action === 'launch').body.resume, null);
-    await opened(() => click('robot: Default robot · coding agent: vibe · Saved conversation'));
+    await opened(() => click('robot: Default robot · coding agent: vibe · Saved conversation'), 'chat');
     assert.equal(calls.filter(call => call.body.action === 'launch').at(-1).body.resume, 'saved');
+    await openTerminal(page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Saved conversation', exact: true }));
     const sessionBounds = await page.locator('dialog').boundingBox();
     await page.locator('summary').first().click(); await click('Configure timer');
     await page.getByLabel('Custom prompt', { exact: true }).waitFor();
@@ -333,7 +341,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await page.waitForFunction(() => !document.querySelector('.coding-session-running'));
     assert.equal(running.has(normal), false);
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Stopped conversation', exact: true }).waitFor();
-    await opened(() => click('robot: Default robot · coding agent: vibe · Stopped conversation'));
+    await opened(() => click('robot: Default robot · coding agent: vibe · Stopped conversation'), 'chat');
     assert.deepEqual(calls.filter(call => call.body.action === 'launch').at(-1).body, { action: 'launch', dir: 'folder with spaces', robot: 'default', codingAgent: 'vibe', resume: 'stopped-native' });
     await click('Supervised sessions'); await click('+ New supervised session');
     await chooseAgent('Supervisor', 'vibe'); await chooseRobot('Supervisor');
@@ -377,11 +385,12 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await page.getByRole('button', { name: /Supervisor: robot: default · coding agent: vibe → Worker: robot: default · coding agent: claude/ }).click();
     assert.equal(await page.locator('.coding-session-running').first().textContent(), 'running');
     assert.equal(await page.locator('.coding-session-running').first().evaluate(el => getComputedStyle(el).color), 'rgb(4, 120, 87)');
-    await opened(() => click('● Worker · robot: default · coding agent: claude · running'));
+    await opened(() => click('● Worker · robot: default · coding agent: claude · running'), 'chat');
     const workerRow = page.locator('.coding-session-row').filter({ has: page.getByRole('button', { name: '● Worker · robot: default · coding agent: claude · running', exact: true }) });
     assert.deepEqual(await workerRow.locator('.coding-session-pill').allTextContents(), ['default', 'claude']);
     assert.equal(await workerRow.locator('summary').textContent(), '⋮');
     assert.equal(await workerRow.locator('.coding-session-choice').evaluate(el => getComputedStyle(el, '::after').content), 'none');
+    await openTerminal(workerRow.locator('.coding-session-choice'));
     await workerRow.locator('summary').click(); await workerRow.getByRole('button', { name: 'Kill', exact: true }).click();
     await workerRow.getByRole('button', { name: 'Confirm kill', exact: true }).click();
     await page.getByRole('button', { name: 'Worker · robot: default · coding agent: claude', exact: true }).waitFor();
