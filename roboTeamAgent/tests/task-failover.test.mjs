@@ -63,6 +63,21 @@ test('no restart without native evidence, with cancellation, shutdown or workflo
     }
 });
 
+test('a pinned task is never moved: it stays failed with no copy, replacement or save, while the same task unpinned is moved', async () => {
+    const pinned = fixture();
+    pinned.task.request.pinRobot = true;
+    assert.equal(await retryUnavailableTask(pinned.manager, pinned.robots[0], pinned.task), false);
+    assert.equal(pinned.starts.length, 0);
+    assert.equal(pinned.copies.length, 0);
+    assert.equal(pinned.saves.length, 0);
+    assert.equal(pinned.task.replacement, undefined);
+    assert.equal(pinned.task.state, 'failed');
+    const unpinned = fixture();
+    assert.equal(await retryUnavailableTask(unpinned.manager, unpinned.robots[0], unpinned.task), true);
+    assert.equal(unpinned.starts.length, 1);
+    assert.equal(unpinned.starts[0].request.pinRobot, undefined);
+});
+
 test('matching respects native model/backend, GUI capability and effective skill policy', async () => {
     const f = fixture();
     f.task.type = 'browser'; f.task.request.ca = 'codex'; f.task.request.model = 'gpt-test';

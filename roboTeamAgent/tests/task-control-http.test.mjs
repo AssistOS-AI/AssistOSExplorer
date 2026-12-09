@@ -62,6 +62,23 @@ test('a start that names the wrong folder identity is refused before admission; 
     assert.equal(await fs.access(path.join(f.workspace, '.roboteam')).then(() => true, () => false), false);
 });
 
+test('pinRobot is recorded only when true; a non-boolean value is refused before admission', async t => {
+    const f = await startFixture(t);
+    const start = extra => f.control({ operation: 'start-simple-task', cwd: f.workspace, task: 'Work', ...extra });
+    assert.equal((await start({})).status, 202);
+    assert.equal((await start({ pinRobot: false })).status, 202);
+    assert.equal((await start({ pinRobot: true })).status, 202);
+    assert.equal('pinRobot' in f.admitted[0].request, false, 'a caller without the field is admitted as before');
+    assert.equal('pinRobot' in f.admitted[1].request, false, 'false is not recorded');
+    assert.equal(f.admitted[2].request.pinRobot, true);
+    for (const malformed of ['true', 'yes', 1, 0, null, {}, []]) {
+        const refused = await start({ pinRobot: malformed });
+        assert.equal(refused.status, 400, JSON.stringify(malformed));
+        assert.equal(refused.body.error, 'Invalid pinRobot');
+    }
+    assert.equal(f.admitted.length, 3, 'no refused start was admitted');
+});
+
 test('a stop names its task, and a stop without one is passed on as before', async t => {
     const f = await startFixture(t);
     const named = await f.control({ operation: 'stop-simple-task', taskId: '5b1f2c8e-3a4d-4e6f-9a0b-1c2d3e4f5a6b' });

@@ -6,6 +6,7 @@ import os from 'node:os';
 // Tests explicitly provision the workspace normally supplied by Ploinky.
 process.env.PLOINKY_WORKSPACE_ROOT = os.tmpdir();
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -955,6 +956,79 @@ test('a refused robot delete destroys nothing, and a repeat delete succeeds when
     roboWorkError = Object.assign(new Error('Unknown robotId'), { code: 'UNKNOWN_ROBOT', statusCode: 404 });
     await manager.deleteRobot('robot-abc', remove);
     assert.equal(removed, 1);
+});
+
+// A native availability failure on a direct task: RoboTeam moves it to another compatible robot unless the caller pinned it.
+async function availabilityFailureRun(t, request) {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-pin-failover-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const robots = [{ id: 'robot-one', name: 'One', codingAgents: ['codex'] }, { id: 'robot-two', name: 'Two', codingAgents: ['codex'] }];
+    const robotStore = { executionHistory: new RobotExecutionHistory(path.join(root, 'history.sqlite')), list: async () => robots };
+    t.after(() => robotStore.executionHistory.close());
+    const events = [], spawns = [];
+    const manager = new RuntimeManager({ dataDir: path.join(root, 'data'), workspaceRoot: root, robotStore,
+        spawnImpl: (_command, _args, options) => {
+            spawns.push(JSON.parse(options.env.ROBOTEAM_TASK_TAG));
+            const child = new EventEmitter();
+            child.stdout = new PassThrough(); child.stderr = new PassThrough();
+            setImmediate(() => {
+                child.stderr.write('@@ALA_EVENT@@' + JSON.stringify({ type: 'coding-agent-unavailable',
+                    failure: { source: 'ala', agent: 'codex', category: 'credits' } }) + '\n');
+                child.emit('close', 1, null);
+            });
+            return child;
+        } });
+    manager.skillsets = { policies: { ensure: async () => {}, copyForFailover: async () => true } };
+    manager.setTaskObserver(event => events.push(event));
+    const started = manager.startTask(robots[0], 'simple', { cwd: root, task: 'Work', ca: 'codex', ...request });
+    for (let n = 0; n < 400 && !events.some(event => event.kind === 'terminal' && event.taskId === started.taskId); n++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    // A moved task starts a second execution; a pinned one must stay quiet for a moment before it counts as unmoved.
+    for (let n = 0; n < 100 && !(request.pinRobot ? n >= 10 : spawns.length >= 2); n++) await new Promise(resolve => setTimeout(resolve, 5));
+    return { manager, started, spawns, events, root, robots };
+}
+
+test('a pinned task whose coding agent is unavailable stays failed on its robot; the same task unpinned is moved', async t => {
+    const pinned = await availabilityFailureRun(t, { pinRobot: true });
+    const original = pinned.manager.taskStatus('robot-one', pinned.started.taskId);
+    assert.equal(original.state, 'failed');
+    assert.equal(original.pinned, true);
+    assert.equal(original.replacement, undefined);
+    assert.equal(pinned.spawns.length, 1, 'no second execution started');
+    assert.equal(pinned.spawns[0].request.pinRobot, true, 'the run tag keeps the pin, so a reattached run stays pinned');
+    assert.deepEqual([...pinned.manager.tasks.values()].filter(task => task.robotId !== 'robot-one'), []);
+    const stored = JSON.parse(await fs.readFile(path.join(pinned.root, '.roboteam/tasks', pinned.started.taskId, 'executions', pinned.started.taskId + '.json'), 'utf8'));
+    assert.equal(stored.request.pinRobot, true);
+    assert.equal(stored.replacement, undefined);
+    const history = pinned.manager.robotStore.executionHistory.list('robot-one', 'user:alice');
+    assert.equal(history.entries[0].replacementStatus, 'none');
+
+    const free = await availabilityFailureRun(t, {});
+    const moved = free.manager.taskStatus('robot-one', free.started.taskId);
+    assert.equal(moved.pinned, false);
+    assert.equal(moved.replacement.robotId, 'robot-two');
+    assert.ok(free.spawns.length >= 2, 'the unpinned task was started again on the other robot');
+    const replacement = free.manager.tasks.get(moved.replacement.taskId);
+    assert.equal(replacement.robotId, 'robot-two');
+    assert.equal(replacement.request.pinRobot, undefined);
+});
+
+test('a reattached run keeps the pin it was started with', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-pin-reattach-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const robot = { id: 'pin-robot-123', name: 'Pin' };
+    const [pinned, plain] = [randomUUID(), randomUUID()];
+    const run = (runId, taskId, request) => ({ runId, robotId: robot.id, state: 'running', startedAt: new Date().toISOString(),
+        tag: { kind: 'task', taskId, type: 'simple', sessionId: taskId, request: { cwd: root, taskPreview: 'Work', ca: 'codex', ...request } } });
+    const runs = [run('run-pinned', pinned, { pinRobot: true }), run('run-plain', plain, {})];
+    const manager = new RuntimeManager({ dataDir: root, workspaceRoot: root,
+        robotStore: { get: async id => id === robot.id ? robot : null },
+        roboWork: { call: async tool => tool === 'run_list' ? runs : tool === 'robot_status' ? { robots: [] } : {} } });
+    await manager.initialize();
+    assert.equal(manager.taskStatus(robot.id, pinned).pinned, true);
+    assert.equal(manager.taskStatus(robot.id, plain).pinned, false);
+    assert.equal(manager.tasks.get(pinned).request.pinRobot, true);
 });
 
 test('GUI preparation waits by polling status and surfaces a failed preparation', async t => {

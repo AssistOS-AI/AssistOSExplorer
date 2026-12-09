@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentEnvironments } from './agent-environments.mjs';
@@ -159,6 +160,30 @@ export class RuntimeManager {
     _ownerBinding(robotId, alaSessionId, ownerPrincipal) {
         if (!this.ownerKey || !ownerPrincipal) return null;
         return crypto.createHmac('sha256', this.ownerKey).update(JSON.stringify(['v1', robotId, alaSessionId, ownerPrincipal])).digest('base64url');
+    }
+
+    // The pin is bound in controller-owned state, outside every project folder a robot can write: one marker per
+    // execution (robot and task id), written when a pinned execution is admitted. A record read back from a project
+    // folder is trusted for its pin only when it agrees with its marker.
+    _pinMarker(robotId, taskId) {
+        const name = crypto.createHash('sha256').update(JSON.stringify(['pin-v1', robotId, taskId])).digest('hex');
+        return path.join(this.dataDir, 'pinned-executions', name);
+    }
+
+    _recordPin(robotId, taskId) {
+        const marker = this._pinMarker(robotId, taskId);
+        mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+        try { writeFileSync(marker, '', { flag: 'wx', mode: 0o600 }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+
+    // Fails closed: a record whose pin differs from its marker, in either direction, is refused. A record with no marker
+    // and no pin is unpinned, which is what every record written before the pin existed is.
+    _assertPinBinding(record, robotId) {
+        const marked = existsSync(this._pinMarker(robotId, record.taskId));
+        if ((record.request?.pinRobot === true) !== marked) {
+            throw Object.assign(new Error('This task\'s pin does not match RoboTeam\'s own record of it. Start a new task.'), { statusCode: 409 });
+        }
     }
 
     _boundOwner(record) {
@@ -355,6 +380,7 @@ export class RuntimeManager {
         };
         if (this.tasks.has(task.taskId)) throw new Error('Task id is already in use.');
         task.alaSessionId = request.alaSessionId || task.taskId;
+        if (request.pinRobot === true) this._recordPin(robot.id, task.taskId);
         const ownerBinding = this._ownerBinding(robot.id, task.alaSessionId, request.ownerPrincipal);
         if (ownerBinding) task.ownerBinding = ownerBinding;
         task.pendingMessages = [];
@@ -725,6 +751,7 @@ export class RuntimeManager {
         if (!task || task.robotId !== robotId) return null;
         const { child, request, cancelRequested, pendingMessages, controlReady, transcriptRef, terminalEmitted, ownerBinding, ...status } = task;
         return { ...status, cwd: request.cwd,
+            pinned: request.pinRobot === true,
             skillPolicyRef: request.skillPolicyRef || null,
             skillExecution: task.skillExecution ? structuredClone(task.skillExecution) : null,
             skillSelection: request.skillSelection ? structuredClone(request.skillSelection) : null,
@@ -810,6 +837,9 @@ export class RuntimeManager {
             internal.request.cwd = holding;
             if (['starting', 'running'].includes(internal.state)) internal.state = 'paused';
             owner = this._boundOwner(internal);
+            // Checked after the robot is known to match, so the marker is looked up under the caller's own robot.
+            if (internal.robotId !== robot.id) throw new Error('Robot has no matching task to continue.');
+            this._assertPinBinding(internal, robot.id);
         }
         if (internal.robotId !== robot.id || !['desktop', 'browser', 'simple'].includes(internal.type)
             || !['paused', 'completed', 'failed'].includes(internal.state)) {
@@ -848,9 +878,11 @@ export class RuntimeManager {
         if (this.manualControl.has(robot.id) && this.manualControl.get(robot.id) !== taskId) {
             throw new Error('Resume the task currently under manual control before continuing another task.');
         }
-        const { runtimeTaskId: previousTaskId, workflowInstanceId: previousPhase, ownerPrincipal: storedOwner, ...inherited } = internal.request;
+        // The pin is the original task's own: only a recorded true is carried, so a continuation of a pinned task stays pinned.
+        const { runtimeTaskId: previousTaskId, workflowInstanceId: previousPhase, ownerPrincipal: storedOwner, pinRobot, ...inherited } = internal.request;
         const resumed = this._enqueueTask(robot, internal.type, {
             ...inherited,
+            ...(pinRobot === true ? { pinRobot: true } : {}),
             alaSessionId: internal.alaSessionId, resumeSession: true,
             failoverOriginalPrompt: `${internal.request.failoverOriginalPrompt || internal.request.task}\n\nContinuation request:\n${message}`,
             ...(owner ? { ownerPrincipal: owner } : {}),

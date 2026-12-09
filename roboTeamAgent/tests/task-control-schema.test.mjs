@@ -41,3 +41,19 @@ test('every start tool accepts an optional expected folder identity and passes i
 test('the status tool documents whether the run may still be going', () => {
     assert.match(tool('getTaskStatusForRobot').description, /runActive/u);
 });
+
+test('the simple task tool accepts an optional boolean pinRobot, passes it on and refuses any other type', () => {
+    const entry = tool('startSimpleALATaskForRobot');
+    assert.equal(entry.inputSchema.pinRobot?.type, 'boolean');
+    assert.equal(entry.inputSchema.pinRobot.optional, true);
+    assert.match(entry.inputSchema.pinRobot.description, /never moves this task/u);
+    const input = { robotId: ROBOT_ID, cwd: '/workspace/work', task: 'Work' };
+    assert.equal(parse(entry, { ...input, pinRobot: true }).pinRobot, true);
+    assert.equal(parse(entry, { ...input, pinRobot: false }).pinRobot, false);
+    assert.equal('pinRobot' in parse(entry, input), false, 'without the field the input is unchanged');
+    for (const malformed of ['true', 1, null, {}]) assert.throws(() => parse(entry, { ...input, pinRobot: malformed }), undefined, JSON.stringify(malformed));
+});
+
+test('the status tool documents the pinned field', () => {
+    assert.match(tool('getTaskStatusForRobot').description, /pinned/u);
+});

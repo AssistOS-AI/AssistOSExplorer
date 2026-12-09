@@ -258,3 +258,25 @@ test('saved execution JSON contains no completion promise, wait handle or contro
     f.manager.stopTask(f.robot, 'simple', next.taskId);
     await turn();
 });
+
+test('a continuation keeps the pin of the task it continues, and a task that was not pinned stays unpinned', async t => {
+    const f = await fixture(t);
+    const pinned = f.manager.startTask(f.robot, 'simple', { cwd: f.root, task: 'original', ca: 'codex', pinRobot: true });
+    const plain = f.manager.startTask(f.robot, 'simple', { cwd: f.root, task: 'other', ca: 'codex' });
+    await f.until(() => f.children.length === 2);
+    for (const task of [pinned, plain]) f.manager.stopTask(f.robot, 'simple', task.taskId);
+    await turn();
+    const first = await f.manager.resumeTask(f.robot, pinned.taskId, 'again');
+    const unpinned = await f.manager.resumeTask(f.robot, plain.taskId, 'again');
+    assert.equal(f.manager.tasks.get(first.taskId).request.pinRobot, true);
+    assert.equal(f.manager.taskStatus(f.robot.id, first.taskId).pinned, true);
+    assert.equal('pinRobot' in f.manager.tasks.get(unpinned.taskId).request, false);
+    assert.equal(f.manager.taskStatus(f.robot.id, unpinned.taskId).pinned, false);
+    // A continuation of a continuation is still the same pinned task.
+    f.manager.stopTask(f.robot, 'simple', first.taskId);
+    await turn();
+    const second = await f.manager.resumeTask(f.robot, first.taskId, 'once more');
+    assert.equal(f.manager.tasks.get(second.taskId).request.pinRobot, true);
+    for (const id of [second.taskId, unpinned.taskId]) f.manager.stopTask(f.robot, 'simple', id);
+    await turn();
+});
