@@ -87,6 +87,9 @@ jobs:
           PROMOTIONSCOUT_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_PROMOTIONSCOUT_DEPLOY_KEY }}
           CSVMAIL_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_CSVMAIL_DEPLOY_KEY }}
           DEEPPROOF_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_DEEPPROOF_DEPLOY_KEY }}
+          MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}
+          MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}
+          MAILJET_FROM_EMAIL: ${{ vars.EXPLORER_QA_MAILJET_FROM_EMAIL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
@@ -110,6 +113,17 @@ jobs:
           fi
           if [ -z "${DEEPPROOF_DEPLOY_KEY:-}" ]; then
             echo "::error::Missing required repository secret EXPLORER_QA_DEEPPROOF_DEPLOY_KEY"
+            exit 1
+          fi
+          # Optional emailAgent Mailjet pair: both secrets or neither, each a 32-character hex value.
+          if [ -n "${MAILJET_API_KEY:-}" ] || [ -n "${MAILJET_API_SECRET:-}" ]; then
+            if [[ ! "${MAILJET_API_KEY:-}" =~ ^[A-Fa-f0-9]{32}$ ]] || [[ ! "${MAILJET_API_SECRET:-}" =~ ^[A-Fa-f0-9]{32}$ ]]; then
+              echo "::error::EXPLORER_QA_MAILJET_API_KEY and EXPLORER_QA_MAILJET_API_SECRET must both be set, each as a 32-character hex Mailjet value"
+              exit 1
+            fi
+          fi
+          if [ -n "${MAILJET_FROM_EMAIL:-}" ] && [[ ! "$MAILJET_FROM_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+            echo "::error::EXPLORER_QA_MAILJET_FROM_EMAIL must be an email address"
             exit 1
           fi
           if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_USER:-}" ]; then
@@ -665,12 +679,17 @@ jobs:
           RECREATE_BOX: ${{ inputs.recreate_box }}
           RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
           QA_USERPERSISTO_GOOGLE_CLIENT_ID: ${{ vars.EXPLORER_QA_USERPERSISTO_GOOGLE_CLIENT_ID }}
+          QA_MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}
+          QA_MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}
+          QA_MAILJET_FROM_EMAIL: ${{ vars.EXPLORER_QA_MAILJET_FROM_EMAIL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
         run: |
           set -euo pipefail
           export -n EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN
+          export -n QA_MAILJET_API_KEY
+          export -n QA_MAILJET_API_SECRET
           umask 077
           case "$RECREATE_BOX" in
             true|false) ;;
@@ -1578,6 +1597,16 @@ jobs:
               exit 1
             fi
             printf '%s' "$QA_USERPERSISTO_GOOGLE_CLIENT_ID" | ploinky_locked var USERPERSISTO_GOOGLE_CLIENT_ID --stdin
+          fi
+          # emailAgent uses this Mailjet pair and sender while no administrator has saved its own. Validation admitted
+          # both secrets or neither. Without them the saved variables are left as they are.
+          if [ -n "${QA_MAILJET_API_KEY:-}" ]; then
+            printf '%s' "$QA_MAILJET_API_KEY" | ploinky_locked var EMAILAGENT_MAILJET_API_KEY --stdin
+            printf '%s' "$QA_MAILJET_API_SECRET" | ploinky_locked var EMAILAGENT_MAILJET_API_SECRET --stdin
+          fi
+          unset QA_MAILJET_API_KEY QA_MAILJET_API_SECRET
+          if [ -n "${QA_MAILJET_FROM_EMAIL:-}" ]; then
+            printf '%s' "$QA_MAILJET_FROM_EMAIL" | ploinky_locked var EMAILAGENT_MAILJET_FROM_EMAIL --stdin
           fi
 
           # Bizanso, PromotionScoutV2, ScriptaHub, simpleCSVMailSend and deep-proof live at the workspace root, where RoboTeam finds their flows and Ploinky prefers

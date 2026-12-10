@@ -115,7 +115,7 @@ export class CodingSessionsModal {
         }
         return content;
     }
-    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null, archived = null, chatAction = null) {
+    row(label, action, terminalId = null, running = false, content = null, pair = null, timerTarget = null, archived = null, attachAction = null) {
         const timer = timerTarget || (pair || terminalId ? { id: pair?.id || terminalId } : null);
         const row = document.createElement('div'); row.className = `coding-session-row${label.startsWith('+ ') ? ' is-new' : ''}`;
         row.dataset.searchText = label.toLocaleLowerCase();
@@ -136,16 +136,16 @@ export class CodingSessionsModal {
             const actions = document.createElement('div'); actions.className = 'coding-session-actions';
             menu.append(summary, actions);
             if (!archived) {
-                const chatOptions = pair ? pair.roles.map(role => ({
-                    label: `Open ${role.role} in WebChat`,
+                const openOptions = pair ? pair.roles.flatMap(role => ['chat', 'terminal'].map(surface => ({
+                    label: `Open ${role.role} in ${surface === 'chat' ? 'WebChat' : 'terminal'}`, surface,
                     open: async () => (await this.api('open-role', { id: pair.id, role: role.role })).attach,
-                })) : [{ label: 'Open in WebChat', open: chatAction || (terminalId
+                }))) : [{ label: 'Open in terminal', surface: 'terminal', open: attachAction || (terminalId
                     ? () => mintLiveSessionAttach(terminalId)
                     : timer?.robot ? async () => (await this.api('launch', { robot: timer.robot, codingAgent: timer.codingAgent, resume: timer.id })).attach : null) }];
-                for (const option of chatOptions.filter(option => option.open)) {
-                    const chat = document.createElement('button'); chat.type = 'button'; chat.className = 'gray-button'; chat.textContent = option.label;
-                    chat.addEventListener('click', () => { if (!this.busy) this.open(option.open, 'chat'); });
-                    actions.append(chat);
+                for (const option of openOptions.filter(option => option.open)) {
+                    const open = document.createElement('button'); open.type = 'button'; open.className = 'gray-button'; open.textContent = option.label;
+                    open.addEventListener('click', () => { if (!this.busy) this.open(option.open, option.surface); });
+                    actions.append(open);
                 }
                 const timerButton = document.createElement('button'); timerButton.type = 'button'; timerButton.className = 'gray-button coding-timer-action'; timerButton.textContent = 'Configure timer';
                 timerButton.addEventListener('click', () => { if (!this.busy) this.move({ step: 'timer', timerTarget: timer }); });
@@ -262,7 +262,7 @@ export class CodingSessionsModal {
     }
     savedRow(entry) {
         this.row(`robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent} · ${sessionTitle(entry)}`,
-            () => this.open(async () => (await this.api('launch', { robot: entry.robotId, codingAgent: entry.codingAgent, resume: entry.id })).attach), null, false, this.sessionBadges([entry], { title: sessionTitle(entry), timestamp: entry.updatedAt || entry.createdAt, timer: entry.timer }), null,
+            () => this.open(async () => (await this.api('launch', { robot: entry.robotId, codingAgent: entry.codingAgent, resume: entry.id })).attach, 'chat'), null, false, this.sessionBadges([entry], { title: sessionTitle(entry), timestamp: entry.updatedAt || entry.createdAt, timer: entry.timer }), null,
             { id: entry.id, robot: entry.robotId, codingAgent: entry.codingAgent });
     }
     async render() {
@@ -315,7 +315,7 @@ export class CodingSessionsModal {
             this.heading.textContent = 'Coding sessions';
             this.row('+ New coding session', () => { this.draft = {}; this.move({ step: 'new' }); });
             const result = await this.api('overview');
-            for (const entry of result.running || []) this.row(`● robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}${` · ${sessionTitle(entry)}`}`, () => this.open(() => mintLiveSessionAttach(entry.id)), entry.id, true, this.sessionBadges([entry], { title: sessionTitle(entry), running: true, timestamp: entry.lastActivityAt || entry.createdAt, timer: entry.timer }));
+            for (const entry of result.running || []) this.row(`● robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}${` · ${sessionTitle(entry)}`}`, () => this.open(() => mintLiveSessionAttach(entry.id), 'chat'), entry.id, true, this.sessionBadges([entry], { title: sessionTitle(entry), running: true, timestamp: entry.lastActivityAt || entry.createdAt, timer: entry.timer }));
             for (const entry of result.sessions || []) this.savedRow(entry);
             this.notice = result.errors?.length ? `Some histories could not be updated: ${result.errors.join(', ')}. Previously saved sessions are still shown.` : '';
         } else if (step === 'pairs' || step === 'roles') {
@@ -330,7 +330,7 @@ export class CodingSessionsModal {
                 const pair = pairs.find(entry => entry.id === this.state.pairId);
                 if (!pair) throw new Error('This supervised session is no longer available. Go back and refresh.');
                 for (const entry of pair.roles) this.row(`${entry.running ? '● ' : ''}${entry.role === 'worker' ? 'Worker' : 'Supervisor'} · robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}`,
-                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
+                    () => this.open(async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach, 'chat'), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
             }
         }
         this.list.scrollTop = scrollTop;

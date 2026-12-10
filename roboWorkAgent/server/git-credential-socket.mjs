@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { GIT_HOST } from './git-credentials.mjs';
+import { withSocketDirectory } from './socket-directory.mjs';
 
 export const GIT_CREDENTIAL_SOCKET = 'git-credentials.sock';
 
@@ -79,7 +80,7 @@ function createListener(id, socketPath, { store, log }) {
     };
 }
 
-export function createGitCredentialSockets({ store, log = message => console.log(message) } = {}) {
+export function createGitCredentialSockets({ store, log = message => console.log(message), socketDirectory = withSocketDirectory } = {}) {
     const robots = new Map();
     let closed = false;
     return {
@@ -87,11 +88,12 @@ export function createGitCredentialSockets({ store, log = message => console.log
         async prepare(id, soul) {
             if (closed) throw new Error('Git credential service is closed.');
             if (robots.has(id)) return robots.get(id);
-            const work = (async () => {
+            // The Soul Gateway socket shares this folder, so the folder is cleared and the listener binds under one hold of its lock.
+            const work = socketDirectory(soul, async () => {
                 const listener = createListener(id, path.join(soul, GIT_CREDENTIAL_SOCKET), { store, log });
                 await listener.listen();
                 return listener;
-            })();
+            });
             robots.set(id, work);
             try { return await work; } catch (error) { robots.delete(id); throw error; }
         },

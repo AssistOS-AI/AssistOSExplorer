@@ -3,6 +3,7 @@ import https from 'node:https';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import { dirname } from 'node:path';
+import { withSocketDirectory } from './socket-directory.mjs';
 
 const repository = '/Axiologic/simpleCSVMailSend.git';
 const commands = new Set(['git-upload-pack', 'git-receive-pack']);
@@ -49,34 +50,38 @@ export function createCsvMailGitServer({ readCredential, request = https.request
     });
 }
 
-export async function listenCsvMailGit(socketPath, readCredential) {
+export async function listenCsvMailGit(socketPath, readCredential, { socketDirectory = withSocketDirectory } = {}) {
     // Some shared filesystems honor directory modes but cannot chmod a socket inode.
     await fs.chmod(dirname(socketPath), 0o700);
-    const entry = await fs.lstat(socketPath).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-    });
-    if (entry) {
-        if (!entry.isSocket()) throw new Error('Expected a Unix socket for CSV Mail Git');
-        const listening = await new Promise((resolve, reject) => {
-            const probe = net.connect(socketPath);
-            probe.once('connect', () => { probe.destroy(); resolve(true); });
-            probe.once('error', error => {
-                if (['ECONNREFUSED', 'ENOENT'].includes(error.code)) resolve(false);
-                else reject(error);
-            });
+    // The folder is the mount point of the csvMailGit volume, which CSV Mail also mounts, so it cannot be replaced; only
+    // leftovers are unlinked. The cleanup and the bind share one hold of the folder's lock.
+    return socketDirectory(dirname(socketPath), async () => {
+        const entry = await fs.lstat(socketPath).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
         });
-        if (listening) throw new Error('CSV Mail Git socket is already listening');
-        await fs.unlink(socketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    }
-    const server = createCsvMailGitServer({ readCredential });
-    await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath, resolve));
-    try {
-        await fs.chmod(socketPath, 0o600);
-    } catch (error) {
-        if (error.code !== 'EINVAL') {
-            server.close();
-            throw error;
+        if (entry) {
+            if (!entry.isSocket()) throw new Error('Expected a Unix socket for CSV Mail Git');
+            const listening = await new Promise((resolve, reject) => {
+                const probe = net.connect(socketPath);
+                probe.once('connect', () => { probe.destroy(); resolve(true); });
+                probe.once('error', error => {
+                    if (['ECONNREFUSED', 'ENOENT'].includes(error.code)) resolve(false);
+                    else reject(error);
+                });
+            });
+            if (listening) throw new Error('CSV Mail Git socket is already listening');
+            await fs.unlink(socketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
         }
-    }
-    return server;
+        const server = createCsvMailGitServer({ readCredential });
+        await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath, resolve));
+        try {
+            await fs.chmod(socketPath, 0o600);
+        } catch (error) {
+            if (error.code !== 'EINVAL') {
+                server.close();
+                throw error;
+            }
+        }
+        return server;
+    }, { replace: false });
 }

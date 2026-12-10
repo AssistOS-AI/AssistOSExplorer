@@ -835,11 +835,23 @@ test('model effort stays a bounded optional selection field', () => {
         request: { action: 'set', model: 'one', effort } }), null);
 });
 
-for (const route of ['chat', 'models']) test(`${route} admits only signed administrators and selects one confined robot home`, async t => {
+test('session control accepts only bounded send and interrupt requests with a fixed launch identity', () => {
+    const body = { robot: 'robot-a', codingAgent: 'codex', directory: '',
+        observationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', request: { action: 'send', text: 'List files\nplease' } };
+    assert.ok(codingSessionInput('control', body));
+    for (const request of [{ action: 'send', text: '/login' }, { action: 'send', text: '\x1b' },
+        { action: 'send', text: 'é'.repeat(6001) }, { action: 'send', text: 'hello', threadId: 'foreign' },
+        { action: 'interrupt', signal: 'SIGKILL' }, { action: 'exec', command: 'pwd' }]) {
+        assert.equal(codingSessionInput('control', { ...body, request }), null);
+    }
+});
+
+for (const route of ['chat', 'models', 'control']) test(`${route} admits only signed administrators and selects one confined robot home`, async t => {
     const f = await fixture(t);
     const body = { robot: 'robot-a', codingAgent: 'vibe', directory: '',
         observationId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        ...(route === 'chat' ? { cursor: 0, pending: null } : { request: { action: 'list', query: '', offset: 0 } }) };
+        ...(route === 'chat' ? { cursor: 0, pending: null }
+            : { request: route === 'control' ? { action: 'interrupt' } : { action: 'list', query: '', offset: 0 } }) };
     const request = async (input, access = ADMIN) => {
         const res = { writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
         await f.api.handle({ method: 'POST' }, res, new URL(`/api/coding-sessions/${route}`, 'http://fixture'),
@@ -853,7 +865,7 @@ for (const route of ['chat', 'models']) test(`${route} admits only signed admini
     assert.equal((await request({ ...body, home: '/other' })).status, 400);
     assert.equal(f.calls.home.length, before);
     assert.equal((await request(body)).status, 200);
-    assert.deepEqual(f.calls.home.at(-1), ['robot-a', route === 'chat' ? 'coding_chat' : 'coding_models', body]);
+    assert.deepEqual(f.calls.home.at(-1), ['robot-a', `coding_${route}`, body]);
 });
 
 

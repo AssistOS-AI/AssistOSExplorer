@@ -10,7 +10,7 @@ export function sessionAge(timestamp, now = Date.now()) {
 
 export function sessionTitle(entry) {
     const title = String(entry.title || '').trim();
-    if (title && title !== entry.id && title !== 'Untitled conversation' && title !== 'new session') return title;
+    if (title && title !== entry.id && !/^(untitled conversation|new session)$/iu.test(title)) return title;
     const timestamp = entry.createdAt || entry.startedAt || entry.updatedAt;
     if (!Number.isFinite(timestamp) || timestamp <= 0) return 'New session';
     const date = new Date(timestamp);

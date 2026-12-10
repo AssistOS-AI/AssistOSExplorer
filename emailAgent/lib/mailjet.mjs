@@ -1,3 +1,19 @@
+function deploymentValue(name) {
+    return String(process.env[`EMAILAGENT_${name}`] || '').trim();
+}
+
+export function withMailjetDeploymentSettings(settings) {
+    const apiKey = deploymentValue('MAILJET_API_KEY');
+    const apiSecret = deploymentValue('MAILJET_API_SECRET');
+    // Keep saved and deployment credentials paired.
+    const useDeployment = !(settings.MAILJET_API_KEY && settings.MAILJET_API_SECRET) && apiKey && apiSecret;
+    return {
+        ...settings,
+        ...(useDeployment ? { MAILJET_API_KEY: apiKey, MAILJET_API_SECRET: apiSecret } : {}),
+        MAILJET_FROM_EMAIL: settings.MAILJET_FROM_EMAIL || deploymentValue('MAILJET_FROM_EMAIL'),
+    };
+}
+
 // Send API v3.1 per-message tracking values; omitted, the account setting applies.
 const TRACKING = new Set(['account_default', 'disabled', 'enabled', 'anon']);
 

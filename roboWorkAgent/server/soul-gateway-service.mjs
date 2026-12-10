@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSoulGatewayOpenCode } from './soul-gateway-opencode.mjs';
+import { withSocketDirectory } from './socket-directory.mjs';
 
 export async function installSoulGatewayPlugin(home) {
     for (const [source, target] of [
@@ -22,20 +23,22 @@ export async function installSoulGatewayPlugin(home) {
 }
 
 // One service process owns the private sockets. Native clients never get Router credentials.
-export function createSoulGatewayService({ adapter = createSoulGatewayOpenCode } = {}) {
+export function createSoulGatewayService({ adapter = createSoulGatewayOpenCode, socketDirectory = withSocketDirectory } = {}) {
     const robots = new Map();
     let closed = false;
     return {
         async prepare(home) {
             if (closed) throw new Error('Soul Gateway service is closed.');
             if (robots.has(home)) return robots.get(home);
-            const work = (async () => {
+            // The folder is cleared of previous-boot sockets and the listener binds under one hold of the folder's lock, so
+            // the git credential socket, which shares the folder, cannot unlink or bind in between.
+            const work = socketDirectory(home, async () => {
                 const gateway = adapter();
                 try {
                     const enabled = await gateway.listen(path.join(home, 'soul-gateway.sock'));
                     return enabled ? gateway : null;
                 } catch (error) { await gateway.close(); throw error; }
-            })();
+            });
             robots.set(home, work);
             try { return await work; }
             catch (error) { robots.delete(home); throw error; }

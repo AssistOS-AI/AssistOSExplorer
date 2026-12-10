@@ -2535,3 +2535,58 @@ test('deploy: the pre-restart check compares the dependency fingerprint of the c
         assert.notEqual(run(root, `${noList}\n${F}\n`, shell).status, 0, `${shell}: a checkout that predates the list`);
     }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// emailAgent Mailjet: an optional pair of secrets and a sender variable that reach emailAgent only as the Ploinky
+// variables its manifest declares.
+
+test('deploy: the optional emailAgent Mailjet pair is checked early and reaches the Box only through ploinky var', () => {
+    const uses = deploy.split('\n').filter((line) => /EXPLORER_QA_MAILJET_[A-Z_]+ \}\}/.test(line)).map((line) => line.trim());
+    assert.deepEqual(uses, [
+        'MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}',
+        'MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}',
+        'MAILJET_FROM_EMAIL: ${{ vars.EXPLORER_QA_MAILJET_FROM_EMAIL }}',
+        'QA_MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}',
+        'QA_MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}',
+        'QA_MAILJET_FROM_EMAIL: ${{ vars.EXPLORER_QA_MAILJET_FROM_EMAIL }}',
+    ]);
+    const validate = step(deploy, 'Validate GitHub configuration');
+    assert.ok(validate.includes('MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}'));
+    const begin = validate.indexOf('          # Optional emailAgent Mailjet pair');
+    const lastIf = validate.indexOf('if [ -n "${MAILJET_FROM_EMAIL:-}" ]');
+    assert.ok(begin > 0 && lastIf > begin);
+    const check = validate.slice(begin, validate.indexOf('          fi\n', lastIf) + 13);
+    const outcome = (values) => spawnSync('bash', ['-c', `set -euo pipefail\n${check}`], { encoding: 'utf8',
+        env: { ...process.env, MAILJET_API_KEY: '', MAILJET_API_SECRET: '', MAILJET_FROM_EMAIL: '', ...values } }).status;
+    const hex = (c) => c.repeat(32);
+    assert.equal(outcome({}), 0);
+    assert.equal(outcome({ MAILJET_API_KEY: hex('a'), MAILJET_API_SECRET: hex('B') }), 0);
+    assert.equal(outcome({ MAILJET_FROM_EMAIL: 'sender@example.test' }), 0);
+    for (const bad of [
+        { MAILJET_API_KEY: hex('a') },
+        { MAILJET_API_SECRET: hex('a') },
+        { MAILJET_API_KEY: hex('a'), MAILJET_API_SECRET: `${hex('b')}\n` },
+        { MAILJET_API_KEY: hex('g'), MAILJET_API_SECRET: hex('b') },
+        { MAILJET_API_KEY: 'a'.repeat(31), MAILJET_API_SECRET: hex('b') },
+        { MAILJET_FROM_EMAIL: 'not an email' },
+    ]) {
+        assert.equal(outcome(bad), 1, JSON.stringify(bad));
+    }
+
+    const bootstrap = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
+    // Runner child processes never inherit the pair; only the two ploinky var commands read it.
+    assert.ok(bootstrap.includes('          set -euo pipefail\n          export -n EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN\n          export -n QA_MAILJET_API_KEY\n          export -n QA_MAILJET_API_SECRET\n'));
+    assert.ok(bootstrap.includes([
+        '          if [ -n "${QA_MAILJET_API_KEY:-}" ]; then',
+        '            printf \'%s\' "$QA_MAILJET_API_KEY" | ploinky_locked var EMAILAGENT_MAILJET_API_KEY --stdin',
+        '            printf \'%s\' "$QA_MAILJET_API_SECRET" | ploinky_locked var EMAILAGENT_MAILJET_API_SECRET --stdin',
+        '          fi',
+        '          unset QA_MAILJET_API_KEY QA_MAILJET_API_SECRET',
+    ].join('\n')));
+    assert.equal(deploy.split('$QA_MAILJET_API_KEY').length - 1, 1);
+    assert.equal(deploy.split('$QA_MAILJET_API_SECRET').length - 1, 1);
+    const env = JSON.parse(fs.readFileSync(path.join(ROOT, 'emailAgent/manifest.json'), 'utf8')).profiles.default.env;
+    for (const name of ['EMAILAGENT_MAILJET_API_KEY', 'EMAILAGENT_MAILJET_API_SECRET', 'EMAILAGENT_MAILJET_FROM_EMAIL']) {
+        assert.deepEqual(env[name], { required: false, default: '' }, name);
+    }
+});

@@ -1,5 +1,5 @@
 import { getDeliverySettings } from './settings.mjs';
-import { sendMailjetTemplate, sendMailjetText } from './mailjet.mjs';
+import { sendMailjetTemplate, sendMailjetText, withMailjetDeploymentSettings } from './mailjet.mjs';
 
 const EMAIL_ADDRESS = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export const GOOGLE_ADDRESS = /^[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+$/u;
@@ -9,7 +9,8 @@ const REQUIRED_KEYS = {
 };
 
 async function getConfig(draft) {
-    const { provider, settings } = await getDeliverySettings(draft);
+    const { provider, settings: saved } = await getDeliverySettings(draft);
+    const settings = provider === 'mailjet' ? withMailjetDeploymentSettings(saved) : saved;
     const prefix = provider === 'google' ? 'GOOGLE' : 'MAILJET';
     const from = {
         address: settings[`${prefix}_FROM_EMAIL`].trim(),
