@@ -420,3 +420,22 @@ test('a Router that has not registered the reset tool answers delivery_failed an
     assert.equal((await resetRecords()).length, 0);
     assert.equal((await (await getStore()).select('emailLog')).objects.at(-1).result, 'failed');
 });
+
+test('an uncertain EmailAgent acknowledgment leaves the emailed reset link usable', async () => {
+    const email = 'uncertain-reset@example.test';
+    await signUpDirect(email);
+    let forwarded;
+    const createClient = async () => ({
+        callTool: async (name, args) => {
+            assert.equal(name, 'email_send_password_reset');
+            forwarded = args;
+            return { content: [{ type: 'text', text: '{"delivery":"unknown"}' }] };
+        },
+    });
+    const { result } = await request(email, { deliver: (message) => sendPasswordResetEmail(message, { createClient }) });
+    assert.deepEqual(result, { ok: true });
+    assert.equal((await resetRecords()).length, 1);
+    assert.equal((await (await getStore()).select('emailLog')).objects.at(-1).result, 'unknown');
+    const replacement = newTestPassword();
+    assert.deepEqual(await completePasswordReset({ token: tokenOf(forwarded), password: replacement, passwordConfirmation: replacement }), { ok: true });
+});

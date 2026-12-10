@@ -7,7 +7,14 @@
     </div>
 
     <div class="modal-body email-agent-settings-body">
-        <div class="email-agent-grid">
+        <div class="email-agent-tabs" role="tablist" aria-label="Email provider">
+            <button type="button" class="general-button" id="emailMailjetTab" role="tab" aria-selected="true"
+                aria-controls="emailMailjetPanel" data-provider-tab="mailjet" data-local-action="switchProviderTab mailjet">Mailjet</button>
+            <button type="button" class="gray-button" id="emailGoogleTab" role="tab" aria-selected="false"
+                aria-controls="emailGooglePanel" tabindex="-1" data-provider-tab="google" data-local-action="switchProviderTab google">Google account</button>
+        </div>
+
+        <div class="email-agent-grid" id="emailMailjetPanel" role="tabpanel" aria-labelledby="emailMailjetTab" data-email-provider="mailjet">
             <label class="form-item">
                 <span class="form-label">Mailjet API key</span>
                 <input id="mailjetApiKey" class="form-input" type="password" placeholder="Leave unchanged" autocomplete="off" spellcheck="false">
@@ -35,15 +42,56 @@
                 <input id="emailAuthCodeTemplateId" class="form-input" type="text" autocomplete="off" spellcheck="false">
                 <span class="email-agent-mask" data-mask-for="EMAIL_AUTH_CODE_TEMPLATE_ID"></span>
             </label>
+        </div>
+
+        <div class="email-agent-google-panel" id="emailGooglePanel" role="tabpanel" aria-labelledby="emailGoogleTab" data-email-provider="google" hidden>
+            <div class="email-agent-google-account">
+                <strong id="googleConnectedAccount">No Google account connected</strong>
+                <p id="emailGoogleAccountHint">Connect the Gmail or Google Workspace account you want to send from.</p>
+            </div>
+            <div class="email-agent-grid">
+                <label class="form-item">
+                    <span class="form-label">Google Client ID</span>
+                    <input id="googleClientId" class="form-input" type="text" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com">
+                </label>
+                <label class="form-item">
+                    <span class="form-label">Google Client Secret</span>
+                    <input id="googleClientSecret" class="form-input" type="password" autocomplete="new-password" spellcheck="false">
+                </label>
+                <label class="form-item email-agent-google-sender-name">
+                    <span class="form-label">Sender display name (optional)</span>
+                    <input id="googleFromName" class="form-input" type="text" autocomplete="off" spellcheck="false" maxlength="200">
+                </label>
+            </div>
+            <div class="email-agent-actions">
+                <button type="button" id="emailConnectGoogle" class="general-button" data-local-action="connectGoogle">Sign in with Google</button>
+                <button type="button" id="emailDisconnectGoogle" class="gray-button" data-local-action="removeSecret GOOGLE_REFRESH_TOKEN" hidden>Disconnect</button>
+            </div>
+            <details class="email-agent-google-setup">
+                <summary>First-time Google setup</summary>
+                <ol>
+                    <li>In Google Cloud, enable Gmail API and add the Gmail send scope <code>https://www.googleapis.com/auth/gmail.send</code>.</li>
+                    <li>Create a Web application OAuth client and add this authorized redirect URI.
+                        <div class="email-agent-redirect">
+                            <code id="emailGoogleRedirectUri"></code>
+                            <button type="button" class="gray-button" data-local-action="copyGoogleRedirect">Copy</button>
+                        </div>
+                    </li>
+                    <li>Enter the Client ID and Client Secret above, then select <strong>Sign in with Google</strong>.</li>
+                </ol>
+                <button type="button" id="emailRemoveGoogleSecret" class="gray-button" data-local-action="removeSecret GOOGLE_CLIENT_SECRET" hidden>Remove saved client secret</button>
+            </details>
+        </div>
+
+        <div class="email-agent-footer">
             <label class="form-item">
                 <span class="form-label">Test recipient</span>
                 <input id="emailTestRecipient" class="form-input" type="email" autocomplete="off" spellcheck="false">
             </label>
-        </div>
-
-        <div class="email-agent-actions">
-            <button type="button" class="general-button" data-local-action="saveSettings">Save email settings</button>
-            <button type="button" class="gray-button" data-local-action="testConfiguration">Test configuration</button>
+            <div class="email-agent-actions">
+                <button type="button" class="gray-button" data-local-action="testConfiguration">Test configuration</button>
+                <button type="button" class="general-button" data-local-action="saveSettings">Save email settings</button>
+            </div>
         </div>
 
         <div id="emailAgentSettingsStatus" class="email-agent-status" role="status" aria-live="polite"></div>

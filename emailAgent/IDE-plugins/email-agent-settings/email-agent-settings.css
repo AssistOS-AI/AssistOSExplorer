@@ -1,5 +1,7 @@
 .email-agent-settings-modal {
-    min-width: min(760px, calc(100vw - 32px));
+    width: min(760px, calc(100vw - 32px));
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .email-agent-settings-body {
@@ -7,10 +9,99 @@
     gap: 16px;
 }
 
+.email-agent-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .email-agent-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
+}
+
+.email-agent-settings-modal [hidden] {
+    display: none;
+}
+
+.email-agent-google-panel {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+}
+
+.email-agent-google-account {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: var(--bg);
+    overflow-wrap: anywhere;
+}
+
+.email-agent-google-account p {
+    margin: 4px 0 0;
+    color: var(--text-soft);
+    font-size: 0.875rem;
+}
+
+.email-agent-google-sender-name {
+    grid-column: 1 / -1;
+}
+
+.email-agent-google-panel .form-item,
+.email-agent-footer > .form-item {
+    gap: 5px;
+}
+
+.email-agent-google-setup {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.email-agent-google-setup summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.email-agent-google-setup ol {
+    margin: 8px 0;
+    padding-inline-start: 20px;
+}
+
+.email-agent-google-setup li + li {
+    margin-top: 8px;
+}
+
+.email-agent-redirect,
+.email-agent-footer {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.email-agent-redirect {
+    align-items: center;
+    margin-block: 6px;
+}
+
+.email-agent-redirect code {
+    min-width: 0;
+}
+
+.email-agent-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+}
+
+.email-agent-footer > .form-item {
+    flex: 1 1 220px;
+    min-width: 0;
 }
 
 .email-agent-mask,
@@ -34,10 +125,6 @@
 }
 
 @media (max-width: 720px) {
-    .email-agent-settings-modal {
-        min-width: min(100vw - 16px, 760px);
-    }
-
     .email-agent-grid {
         grid-template-columns: 1fr;
     }

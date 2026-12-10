@@ -146,6 +146,8 @@ test('emailAgent starts its MCP server and executes verified email settings call
         'email_auth_code_status',
         'email_config_get',
         'email_config_set',
+        'email_google_oauth_complete',
+        'email_google_oauth_start',
         'email_provider_status',
         'email_send_auth_code',
         'email_send_password_reset',
@@ -185,7 +187,7 @@ test('emailAgent starts its MCP server and executes verified email settings call
     const status = await callTool('email_provider_status');
     assert.equal(status.error, undefined, JSON.stringify(status));
     assert.notEqual(status.result?.isError, true, JSON.stringify(status));
-    assert.deepEqual(JSON.parse(status.result.content[0].text), { configured: false, fromEmail: '' });
+    assert.deepEqual(JSON.parse(status.result.content[0].text), { provider: 'mailjet', configured: false, fromEmail: '' });
     const agentActor = { kind: 'agent', id: 'agent:AssistOSExplorer/userPersistoAgent', roles: [] };
     const unavailable = await callTool('email_auth_code_status', {}, agentActor);
     assert.deepEqual(JSON.parse(unavailable.result.content[0].text), { available: false });
@@ -214,6 +216,7 @@ test('emailAgent starts its MCP server and executes verified email settings call
         ['email_text_status', { unexpected: true }],
         ['email_provider_status', { unexpected: true }],
         ['email_config_set', { remove: [42] }],
+        ['email_config_set', { EMAIL_PROVIDER: 'smtp' }],
         ['email_send_text', { to: 'recipient@example.test', subject: 'Subject' }],
         ['email_send_text', { to: 'recipient@example.test', subject: '', text: 'Body' }],
         ['email_send_template', { to: 'recipient@example.test', templateId: '12', variables: [] }],
@@ -252,6 +255,19 @@ test('emailAgent starts its MCP server and executes verified email settings call
     await callTool('email_config_set', { MAILJET_API_SECRET: 'fixture-only-secret' });
     const ready = await callTool('email_auth_code_status', {}, agentActor);
     assert.deepEqual(JSON.parse(ready.result.content[0].text), { available: true }, 'Readiness exposes only a boolean and never sends mail.');
+    const draft = { EMAIL_PROVIDER: 'google', GOOGLE_FROM_EMAIL: 'draft@example.test' };
+    const draftStatus = await callTool('email_provider_status', { draft });
+    assert.deepEqual(JSON.parse(draftStatus.result.content[0].text), {
+        provider: 'google', configured: false, fromEmail: 'draft@example.test',
+    });
+    const draftTest = await callTool('email_send_test', { to: 'recipient@example.test', draft });
+    assert.match(draftTest.result?.content?.[0]?.text || '', /Missing EmailAgent settings: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN/);
+    const afterDraft = await callTool('email_config_get');
+    const afterDraftSettings = JSON.parse(afterDraft.result.content[0].text);
+    assert.equal(afterDraftSettings.EMAIL_PROVIDER, 'mailjet');
+    assert.equal(afterDraftSettings.GOOGLE_FROM_EMAIL, '');
+    const stillReady = await callTool('email_auth_code_status', {}, agentActor);
+    assert.deepEqual(JSON.parse(stillReady.result.content[0].text), { available: true });
     const textReady = await callTool('email_text_status', {}, agentActor);
     assert.deepEqual(JSON.parse(textReady.result.content[0].text), { available: true });
     await callTool('email_config_set', { EMAIL_AUTH_CODE_TEMPLATE_ID: 'invalid-template' });
@@ -259,6 +275,43 @@ test('emailAgent starts its MCP server and executes verified email settings call
     assert.deepEqual(JSON.parse(invalidTemplate.result.content[0].text), { available: false });
     const textStillReady = await callTool('email_text_status', {}, agentActor);
     assert.deepEqual(JSON.parse(textStillReady.result.content[0].text), { available: true });
+
+    const google = await callTool('email_config_set', {
+        EMAIL_PROVIDER: 'google',
+        GOOGLE_CLIENT_ID: 'fixture-client',
+        GOOGLE_CLIENT_SECRET: 'fixture-client-secret',
+        GOOGLE_REFRESH_TOKEN: 'fixture-refresh-token',
+        GOOGLE_FROM_EMAIL: 'google-sender@example.test',
+    });
+    assert.equal(google.error, undefined, JSON.stringify(google));
+    const googleSettings = JSON.parse(google.result.content[0].text);
+    assert.equal(googleSettings.EMAIL_PROVIDER, 'google');
+    assert.equal(googleSettings.GOOGLE_REFRESH_TOKEN, '********');
+    assert.equal(googleSettings.MAILJET_API_KEY, settings.MAILJET_API_KEY);
+    const googleStatus = await callTool('email_provider_status');
+    assert.deepEqual(JSON.parse(googleStatus.result.content[0].text), {
+        provider: 'google', configured: true, fromEmail: 'google-sender@example.test',
+    });
+    const googleAuth = await callTool('email_auth_code_status', {}, agentActor);
+    assert.deepEqual(JSON.parse(googleAuth.result.content[0].text), { available: true });
+
+    const redirectUri = 'http://localhost:3000/emailAgent/IDE-plugins/email-agent-settings/google-callback.html';
+    const startGoogle = await callTool('email_google_oauth_start', { redirectUri });
+    assert.notEqual(startGoogle.result?.isError, true, JSON.stringify(startGoogle));
+    const flow = JSON.parse(startGoogle.result.content[0].text);
+    assert.equal(new URL(flow.authorizationUrl).searchParams.get('redirect_uri'), redirectUri);
+    const deniedGoogle = await callTool('email_google_oauth_complete', {
+        state: flow.state, browserProof: flow.browserProof, denied: true,
+    }, { kind: 'user', id: 'user:email-member', roles: ['user'] });
+    assert.equal(deniedGoogle.result?.isError, true);
+    const cancelGoogle = await callTool('email_google_oauth_complete', {
+        state: flow.state, browserProof: flow.browserProof, denied: true,
+    });
+    assert.match(cancelGoogle.result?.content?.[0]?.text || '', /authorization was cancelled or denied/);
+
+    await callTool('email_config_set', { EMAIL_PROVIDER: 'mailjet' });
+    const restored = await callTool('email_config_get');
+    assert.equal(JSON.parse(restored.result.content[0].text).MAILJET_FROM_EMAIL, 'smoke@example.test');
 
     const denied = await callTool('email_config_get', {}, { kind: 'user', id: 'user:email-member', roles: ['user'] });
     assert.equal(denied.error, undefined, JSON.stringify(denied));
