@@ -42,11 +42,25 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     const savedLink = { conversation: 'saved-native-id', robot: 'default', agent: 'vibe', dir: 'project' };
     transcript[1].text += '\n\n[Preview page](https://preview.example.test/)';
     transcript[1].text += '\n\n[project/](/#file-exp/project) and [README.md](/workspace-files/project/README.md)';
+    transcript[1].text += '\n\n[config.json](/workspace-files/project/config.json) and [notes.markdown](/workspace-files/project/notes.markdown)';
+    transcript[1].text += '\n\n[config.yaml](/workspace-files/project/config.yaml) and [preview.html](/workspace-files/project/preview.html)';
     const models = Array.from({ length: 65 }, (_, i) => ({ id: `model-${String(i).padStart(2, '0')}`, label: `Model ${i}`,
         ...(i === 3 ? { efforts: ['low', 'high'] } : {}) }));
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://fixture');
-        if (url.pathname === '/' || url.pathname === '/workspace-files/project/README.md') {
+        if (['/workspace-files/project/README.md', '/workspace-files/project/notes.markdown'].includes(url.pathname)) {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('# Project guide\n\nA **rendered** document.\n\n[Configuration](/workspace-files/project/config.json)'); return;
+        }
+        if (url.pathname === '/workspace-files/project/config.json') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{\n  "enabled": true,\n  "label": "<img src=x onerror=alert(1)>"\n}'); return;
+        }
+        if (url.pathname === '/workspace-files/project/config.yaml') {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('enabled: true\nname: example'); return;
+        }
+        if (url.pathname === '/' || url.pathname === '/workspace-files/project/preview.html') {
             res.writeHead(200, { 'content-type': 'text/html' });
             res.end('<!doctype html><p>Workspace target loaded</p>'); return;
         }
@@ -274,10 +288,28 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.ok((await page.locator('#sidePanel').boundingBox()).width > sidePanel.width + 80);
     await page.locator('#sidePanelClose').click();
     assert.equal(await page.locator('#sidePanel').isVisible(), false);
-    for (const [label, target] of [['project/', '/#file-exp/project'], ['README.md', '/workspace-files/project/README.md']]) {
+    for (const [label, target] of [['project/', '/#file-exp/project'], ['preview.html', '/workspace-files/project/preview.html']]) {
         await page.getByRole('link', { name: label, exact: true }).click();
         await page.frameLocator('#sidePanel iframe').getByText('Workspace target loaded').waitFor();
         assert.equal(await page.locator('#sidePanel iframe').getAttribute('src'), `${origin}${target}`);
+        if (label === 'preview.html') assert.equal(await page.locator('#sidePanel iframe').getAttribute('sandbox'), '');
+        await page.locator('#sidePanelClose').click();
+    }
+    for (const label of ['README.md', 'notes.markdown']) {
+        await page.getByRole('link', { name: label, exact: true }).click();
+        await page.locator('#sidePanel').getByRole('heading', { name: 'Project guide' }).waitFor();
+        assert.equal(await page.locator('#sidePanel strong').textContent(), 'rendered');
+        assert.equal(await page.locator('#sidePanel iframe').count(), 0);
+        await page.locator('#sidePanel').getByRole('link', { name: 'Configuration', exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('#sidePanel pre code')?.textContent.includes('"enabled": true'));
+        assert.equal(await page.locator('#sidePanel img').count(), 0, 'JSON stays escaped text');
+        assert.notEqual(await page.locator('#sidePanel pre').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(0, 0, 0)');
+        await page.locator('#sidePanelClose').click();
+    }
+    for (const [label, contents] of [['config.json', '"enabled": true'], ['config.yaml', 'enabled: true']]) {
+        await page.getByRole('link', { name: label, exact: true }).click();
+        await page.waitForFunction(value => document.querySelector('#sidePanel pre code')?.textContent.includes(value), contents);
+        assert.equal(await page.locator('#sidePanel iframe').count(), 0);
         await page.locator('#sidePanelClose').click();
     }
     assert.equal(await page.evaluate(() => document.querySelector('.coding-chat-notice').getBoundingClientRect().bottom
@@ -305,6 +337,25 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     if (process.env.WEBCHAT_SCREENSHOT) await page.screenshot({ path: process.env.WEBCHAT_SCREENSHOT });
     assert.equal(await page.locator('.wa-message.in').getByRole('button', { name: 'Insert', exact: true }).count(), 0);
     assert.equal(await page.locator('.wa-message.in:not(.wa-typing)').getByRole('button', { name: 'Copy', exact: true }).count(), 1);
+    const userActions = page.locator('.wa-message.out > .wa-context-menu');
+    assert.equal(await page.locator('.wa-seen-icon').count(), 0);
+    assert.equal(await userActions.locator('time').getAttribute('hidden'), '');
+    transcript[0].timestamp = Date.now() - 120000;
+    await page.waitForFunction(() => document.querySelector('.wa-message.out time')?.textContent === '2 minutes ago');
+    await page.mouse.move(0, 0);
+    assert.equal(await userActions.evaluate(menu => getComputedStyle(menu).visibility), 'hidden');
+    await page.locator('.wa-message.out .wa-message-bubble').hover();
+    assert.equal(await userActions.evaluate(menu => getComputedStyle(menu).visibility), 'visible');
+    assert.equal(await userActions.locator('time').textContent(), '2 minutes ago');
+    for (const action of ['Copy', 'Insert']) {
+        const button = userActions.getByRole('button', { name: action, exact: true });
+        assert.equal(await button.getAttribute('title'), action);
+        assert.equal(await button.locator('svg').count(), 1);
+        assert.equal(await button.textContent(), '');
+    }
+    assert.equal(await userActions.evaluate(menu => getComputedStyle(menu).position), 'static');
+    assert.ok((await userActions.boundingBox()).y >= (await page.locator('.wa-message.out .wa-message-bubble').boundingBox()).y
+        + (await page.locator('.wa-message.out .wa-message-bubble').boundingBox()).height);
     await page.locator('.wa-message.out .wa-message-bubble').hover();
     await page.locator('.wa-message.out').getByRole('button', { name: 'Insert', exact: true }).click();
     assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
@@ -508,6 +559,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     await page.getByText('Generation stopped.', { exact: true }).waitFor();
     await page.locator('#send:visible').waitFor();
     assert.equal(await page.locator('#typingIndicator').getAttribute('aria-hidden'), 'true');
+    assert.equal(await page.locator('#typingIndicator').isVisible(), false, 'idle chats must not display Thinking');
     stopConfirmed = false;
     transcript.push({ id: 'streamed', role: 'assistant', text: 'Partial response' });
     busy = true;
@@ -676,9 +728,11 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     const visibleMessages = await reopened.locator('[data-message-id]').count();
     termination = { reason: 'timer_no_work', closure: 'pending' };
     await reopened.getByText('The session is closing…', { exact: true }).waitFor();
+    assert.equal(await reopened.locator('#typingIndicator').isVisible(), false);
     assert.equal(await reopened.locator('#cmd').isDisabled(), true);
     termination = { reason: 'timer_no_work', closure: 'proven' };
     await reopened.getByText('Task completed. The session was closed.', { exact: true }).waitFor();
+    assert.equal(await reopened.locator('#typingIndicator').isVisible(), false, 'closed chats must not display Thinking');
     assert.equal(await reopened.locator('#statusText').textContent(), 'Completed');
     assert.equal(await reopened.locator('#connBanner').evaluate(node => node.classList.contains('show') || node.classList.contains('error')), false);
     assert.equal(await reopened.locator('#cmd').isDisabled(), true);

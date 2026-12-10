@@ -10,6 +10,8 @@ export function safeChatEvent(event) {
     const streaming = ['text-delta', 'text-snapshot'].includes(event.type);
     if (streaming && (!event.messageId || !Number.isSafeInteger(event.sequence) || event.sequence < 1)) return null;
     return { type: event.type, sessionId: event.sessionId, turnId: event.turnId,
+        ...(Number.isSafeInteger(event.timestamp) && event.timestamp > 0 && event.timestamp <= 8640000000000000
+            ? { timestamp: event.timestamp } : {}),
         ...(event.messageId ? { messageId: event.messageId } : {}),
         ...(streaming ? { sequence: event.sequence } : {}),
         ...(['error', 'cancelled'].includes(event.type) ? {} : { text: event.text }) };
