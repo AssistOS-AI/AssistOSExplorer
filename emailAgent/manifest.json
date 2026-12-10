@@ -1,6 +1,6 @@
 {
   "name": "emailAgent",
-  "description": "Transactional email via Mailjet. Sends auth codes for UserPersisto and text/template emails for other agents. Never logs raw auth codes.",
+  "description": "Transactional email via Mailjet or Google OAuth. Sends auth codes, password resets and text or HTML email. Mailjet supports hosted templates.",
   "container": "docker.io/assistos/ploinky-node@sha256:accd925fcbf460c1f4c7a5cd9e2d46539c615bbfad2e896cabb7556d8050a669",
   "readiness": {
     "protocol": "mcp"

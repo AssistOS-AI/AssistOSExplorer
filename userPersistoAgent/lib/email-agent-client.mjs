@@ -21,6 +21,18 @@ function parseToolResult(result) {
     }
 }
 
+function deliveryResult(response) {
+    const result = parseToolResult(response) || {};
+    if (response?.isError !== true && result.ok !== false && !result.error && result.delivery === 'unknown') {
+        throw new Error('EmailAgent could not confirm delivery.');
+    }
+    if (response?.isError === true || result.ok === false || result.error
+        || typeof result.providerMessageId !== 'string' || !result.providerMessageId.trim()) {
+        return { delivered: false, result: result.error || 'email-agent-error' };
+    }
+    return { delivered: true, providerMessageId: result.providerMessageId, result };
+}
+
 async function createEmailAgentClient() {
     const module = await import('/Agent/client/AgentMcpClient.mjs');
     return module.createAgentClient('emailAgent');
@@ -71,19 +83,7 @@ export async function sendAuthCode({ to, code, correlationId = '', purpose = '' 
             correlationId,
             ...(purpose ? { purpose } : {}),
         });
-        const result = parseToolResult(response);
-        if (response?.isError === true || result?.ok === false || result?.error
-            || typeof result.providerMessageId !== 'string' || !result.providerMessageId.trim()) {
-            return {
-                delivered: false,
-                result: result.error || 'email-agent-error',
-            };
-        }
-        return {
-            delivered: true,
-            providerMessageId: result.providerMessageId || '',
-            result,
-        };
+        return deliveryResult(response);
     } finally {
         await Promise.resolve().then(() => client.close?.()).catch(() => {});
     }
@@ -111,19 +111,7 @@ export async function sendPasswordResetEmail({ to, resetUrl, expiresInMinutes = 
             if (error?.code === ROUTER_ACCESS_DENIED) return { delivered: false, result: 'router-access-denied' };
             throw error;
         }
-        const result = parseToolResult(response);
-        if (response?.isError === true || result?.ok === false || result?.error
-            || typeof result.providerMessageId !== 'string' || !result.providerMessageId.trim()) {
-            return {
-                delivered: false,
-                result: result.error || 'email-agent-error',
-            };
-        }
-        return {
-            delivered: true,
-            providerMessageId: result.providerMessageId || '',
-            result,
-        };
+        return deliveryResult(response);
     } finally {
         await Promise.resolve().then(() => client.close?.()).catch(() => {});
     }

@@ -2,7 +2,7 @@
 
 ## Scope
 
-emailAgent sends transactional email through Mailjet (auth codes for UserPersisto, password-reset messages, and text/template emails for other agents) and exposes an admin-only settings plugin to Explorer. It must never log raw auth codes.
+emailAgent sends transactional email through Mailjet or Gmail with Google OAuth (auth codes for UserPersisto, password-reset messages, and text or HTML emails for other agents) and exposes an admin-only settings plugin to Explorer. Mailjet also supports hosted templates. It must never log raw auth codes.
 
 ## Mandatory Reading Order
 
@@ -10,7 +10,7 @@ emailAgent sends transactional email through Mailjet (auth codes for UserPersist
 2. Read `manifest.json` and `mcp-config.json` for the runtime contract and the declared MCP tools.
 3. Read the relevant `lib/`, `tools/`, and `tests/` files before changing behavior.
 4. Read `tools/invocation-context.mjs` and `tests/tool-authorization.test.mjs` before touching caller authorization (admin versus agent callers).
-5. Read `lib/settings.mjs` and `tests/settings.test.mjs` before touching stored Mailjet settings or secret handling.
+5. Read `lib/settings.mjs` and `tests/settings.test.mjs` before touching stored provider settings or secret handling.
 
 ## Current Skill Catalog
 

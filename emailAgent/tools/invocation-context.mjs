@@ -27,6 +27,8 @@ export function assertEmailToolAuthorized(toolName, authInfo = {}) {
     const adminTools = new Set([
         'email_config_get',
         'email_config_set',
+        'email_google_oauth_start',
+        'email_google_oauth_complete',
         'email_provider_status',
         'email_send_test',
     ]);

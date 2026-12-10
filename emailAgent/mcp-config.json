@@ -47,7 +47,7 @@
     {
       "name": "email_config_get",
       "title": "Get email configuration",
-      "description": "Returns the masked EmailAgent Mailjet configuration.",
+      "description": "Returns the active provider and masked EmailAgent settings.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -69,7 +69,7 @@
     {
       "name": "email_config_set",
       "title": "Set email configuration",
-      "description": "Stores EmailAgent Mailjet configuration, keeping empty secret values unchanged.",
+      "description": "Stores EmailAgent provider settings, keeping empty secret values unchanged.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -79,6 +79,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "EMAIL_PROVIDER": {
+            "type": "string",
+            "enum": ["mailjet", "google"]
+          },
           "MAILJET_API_KEY": {
             "type": "string"
           },
@@ -92,6 +96,21 @@
             "type": "string"
           },
           "EMAIL_AUTH_CODE_TEMPLATE_ID": {
+            "type": "string"
+          },
+          "GOOGLE_CLIENT_ID": {
+            "type": "string"
+          },
+          "GOOGLE_CLIENT_SECRET": {
+            "type": "string"
+          },
+          "GOOGLE_REFRESH_TOKEN": {
+            "type": "string"
+          },
+          "GOOGLE_FROM_EMAIL": {
+            "type": "string"
+          },
+          "GOOGLE_FROM_NAME": {
             "type": "string"
           },
           "remove": {
@@ -111,9 +130,57 @@
       }
     },
     {
+      "name": "email_google_oauth_start",
+      "title": "Start Google email authorization",
+      "description": "Starts a browser-bound Google authorization for an administrator and returns the consent URL.",
+      "command": "sh",
+      "args": ["tools/email_tool.sh"],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "redirectUri": { "type": "string", "maxLength": 2048 },
+          "clientId": { "type": "string", "maxLength": 512 },
+          "clientSecret": { "type": "string", "maxLength": 4096 },
+          "fromName": { "type": "string", "maxLength": 200 }
+        },
+        "required": ["redirectUri"],
+        "additionalProperties": false
+      },
+      "tags": ["admin"],
+      "env": {
+        "TOOL_NAME": "email_google_oauth_start"
+      }
+    },
+    {
+      "name": "email_google_oauth_complete",
+      "title": "Complete Google email authorization",
+      "description": "Consumes the browser-bound Google authorization and saves the verified sender and encrypted credentials.",
+      "command": "sh",
+      "args": ["tools/email_tool.sh"],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+          "browserProof": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+          "code": { "type": "string", "maxLength": 4096 },
+          "denied": { "type": "boolean" }
+        },
+        "required": ["state", "browserProof"],
+        "additionalProperties": false
+      },
+      "tags": ["admin"],
+      "env": {
+        "TOOL_NAME": "email_google_oauth_complete"
+      }
+    },
+    {
       "name": "email_provider_status",
       "title": "Get email provider status",
-      "description": "Returns whether the Mailjet provider has the required settings.",
+      "description": "Checks the saved provider or overlays draft settings without saving or contacting the provider.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -122,7 +189,9 @@
       "timeoutMs": 30000,
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "draft": { "type": "object", "additionalProperties": true }
+        },
         "additionalProperties": false
       },
       "tags": [
@@ -135,7 +204,7 @@
     {
       "name": "email_send_text",
       "title": "Send text email",
-      "description": "Agent-to-agent: sends a text email through Mailjet.",
+      "description": "Agent-to-agent: sends a text email through the active provider.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -178,7 +247,7 @@
     {
       "name": "email_send_template",
       "title": "Send template email",
-      "description": "Agent-to-agent: sends a Mailjet template email.",
+      "description": "Agent-to-agent: sends a hosted template email when Mailjet is selected.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -216,7 +285,7 @@
     {
       "name": "email_send_test",
       "title": "Send test email",
-      "description": "Sends a test email through the configured Mailjet account.",
+      "description": "Sends a test email using saved settings or a draft overlay without saving any changes.",
       "command": "sh",
       "args": [
         "tools/email_tool.sh"
@@ -229,7 +298,8 @@
           "to": {
             "type": "string",
             "minLength": 3
-          }
+          },
+          "draft": { "type": "object", "additionalProperties": true }
         },
         "required": [
           "to"

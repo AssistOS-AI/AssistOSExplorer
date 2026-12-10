@@ -11,7 +11,7 @@ const DEPLOYMENT = ['EMAILAGENT_MAILJET_API_KEY', 'EMAILAGENT_MAILJET_API_SECRET
 for (const name of DEPLOYMENT) delete process.env[name];
 
 const { saveSettings } = await import('../lib/settings.mjs');
-const { sendText, providerStatus } = await import('../lib/mailjet.mjs');
+const { sendText, providerStatus } = await import('../lib/delivery.mjs');
 
 function resetSettings(patch) {
     rmSync(process.env.EMAILAGENT_SETTINGS_FILE, { force: true });
@@ -52,18 +52,18 @@ async function sent() {
 
 test('without deployment variables, only saved settings count, as before', async () => {
     await resetSettings({});
-    assert.deepEqual(await providerStatus(), { configured: false, fromEmail: '' });
-    assert.match((await sent()).error, /fromEmail must be a valid email address/);
+    assert.deepEqual(await providerStatus(), { provider: 'mailjet', configured: false, fromEmail: '' });
+    assert.match((await sent()).error, /Missing EmailAgent settings: .*MAILJET_FROM_EMAIL/);
 
     await resetSettings({ MAILJET_API_KEY: 'saved-key', MAILJET_API_SECRET: 'saved-secret', MAILJET_FROM_EMAIL: 'saved@example.test' });
-    assert.deepEqual(await providerStatus(), { configured: true, fromEmail: 'saved@example.test' });
+    assert.deepEqual(await providerStatus(), { provider: 'mailjet', configured: true, fromEmail: 'saved@example.test' });
     assert.deepEqual(await sent(), { credential: 'saved-key:saved-secret', from: 'saved@example.test' });
 });
 
 test('a deployment pair and sender are used when nothing is saved', async () => {
     await resetSettings({});
     await withDeployment({ EMAILAGENT_MAILJET_API_KEY: ' deploy-key ', EMAILAGENT_MAILJET_API_SECRET: 'deploy-secret', EMAILAGENT_MAILJET_FROM_EMAIL: 'deploy@example.test' }, async () => {
-        assert.deepEqual(await providerStatus(), { configured: true, fromEmail: 'deploy@example.test' });
+        assert.deepEqual(await providerStatus(), { provider: 'mailjet', configured: true, fromEmail: 'deploy@example.test' });
         assert.deepEqual(await sent(), { credential: 'deploy-key:deploy-secret', from: 'deploy@example.test' });
     });
 });
@@ -83,7 +83,7 @@ test('a saved and a deployment value are never mixed into one pair', async () =>
     });
     // Half a deployment pair is ignored: the saved half alone stays incomplete.
     await withDeployment({ EMAILAGENT_MAILJET_API_SECRET: 'deploy-secret' }, async () => {
-        assert.deepEqual(await providerStatus(), { configured: false, fromEmail: 'saved@example.test' });
+        assert.deepEqual(await providerStatus(), { provider: 'mailjet', configured: false, fromEmail: 'saved@example.test' });
         const outcome = await sent();
         assert.match(outcome.error, /Missing EmailAgent settings: MAILJET_API_SECRET\./);
         assert.equal(outcome.request, null);

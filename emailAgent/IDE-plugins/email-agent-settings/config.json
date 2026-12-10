@@ -4,7 +4,7 @@
   "component": "email-agent-settings",
   "location": [],
   "label": "EmailAgent",
-  "tooltip": "Configure Mailjet email delivery.",
+  "tooltip": "Configure Mailjet or Google email delivery.",
   "presenter": "EmailAgentSettings",
   "type": "global",
   "autoPin": false,

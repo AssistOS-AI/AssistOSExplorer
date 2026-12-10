@@ -11,7 +11,7 @@ process.env.EMAILAGENT_SETTINGS_KEY = 'mailjet-tracking-unit-key';
 process.env.EMAILAGENT_SETTINGS_FILE = join(folder, 'settings.enc.json');
 
 const { saveSettings } = await import('../lib/settings.mjs');
-const { sendText } = await import('../lib/mailjet.mjs');
+const { sendText } = await import('../lib/delivery.mjs');
 
 await saveSettings({ MAILJET_API_KEY: 'mj-fixture-key', MAILJET_API_SECRET: 'mj-fixture-secret', MAILJET_FROM_EMAIL: 'sender@example.test' });
 
