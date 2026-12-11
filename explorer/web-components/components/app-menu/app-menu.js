@@ -107,7 +107,27 @@ export class AppMenu {
         }
         const template = document.createElement('template');
         template.innerHTML = this.items.map((item) => renderItemMarkup(item)).join('');
-        list.replaceChildren(template.content);
+        const existing = new Map();
+        for (const node of list.children) {
+            const id = node.dataset.itemId;
+            if (id && !existing.has(id)) existing.set(id, node);
+        }
+        const focused = document.activeElement;
+        let cursor = list.firstElementChild;
+        for (const proposed of Array.from(template.content.children)) {
+            const id = proposed.dataset.itemId;
+            const previous = id && existing.get(id);
+            const node = previous && previous.outerHTML === proposed.outerHTML ? previous : proposed;
+            if (id) existing.delete(id);
+            if (node !== cursor) list.insertBefore(node, cursor);
+            cursor = node.nextElementSibling;
+        }
+        while (cursor) {
+            const next = cursor.nextElementSibling;
+            cursor.remove();
+            cursor = next;
+        }
+        if (focused && list.contains(focused) && document.activeElement !== focused) focused.focus();
     }
 
     setItems(items) {
@@ -129,7 +149,7 @@ export class AppMenu {
         if (!button || button.disabled) return;
         const id = String(itemId || button.dataset.itemId || '');
         const item = Array.isArray(this.items) ? this.items.find((entry) => String(entry?.id || '') === id) : null;
-        if (!item) return;
+        if (!item || item.disabled || item.loading) return;
         this.emitSelection(item);
     }
 

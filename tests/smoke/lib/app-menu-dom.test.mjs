@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from '@playwright/test';
+
+const componentDir = new URL('../../../explorer/web-components/components/app-menu/', import.meta.url);
+
+test('menu updates preserve a pressed unchanged action and apply current item state', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        await page.route('http://menu.test/**', async (route) => {
+            const name = new URL(route.request().url()).pathname.slice(1);
+            if (name === 'app-menu.js' || name === 'app-menu-events.js') {
+                await route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL(name, componentDir), 'utf8') });
+            } else {
+                await route.fulfill({ contentType: 'text/html', body: '<div id="menu"><div id="appMenuList"></div></div>' });
+            }
+        });
+        await page.goto('http://menu.test/');
+        await page.evaluate(async () => {
+            const { AppMenu } = await import('/app-menu.js');
+            const { APP_MENU_ITEMS_SET_EVENT } = await import('/app-menu-events.js');
+            const host = document.querySelector('#menu');
+            const menu = new AppMenu(host, () => {}, {});
+            host.addEventListener('click', (event) => {
+                const button = event.target.closest('button');
+                if (button) menu.handleMenuItemSelection(button);
+            });
+            window.selected = [];
+            host.addEventListener('app-menu-select', (event) => window.selected.push(event.detail.item.id));
+            window.update = (items) => menu.handleItemsSet({ detail: { items } });
+            window.update([{ id: 'copilot', label: 'Copilot' }, { id: 'coding', label: 'Coding', loading: true }]);
+            window.original = host.querySelector('[data-item-id="copilot"]');
+        });
+        const button = page.locator('[data-item-id="copilot"]');
+        const box = await button.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.evaluate(() => window.update([{ id: 'copilot', label: 'Copilot' }, { id: 'coding', label: 'Coding' }]));
+        await page.mouse.up();
+        assert.deepEqual(await page.evaluate(() => window.selected), ['copilot']);
+        assert.equal(await page.evaluate(() => window.original === document.querySelector('[data-item-id="copilot"]')), true);
+        await button.focus();
+        await page.evaluate(() => window.update([{ id: 'coding', label: 'Coding' }, { id: 'copilot', label: 'Copilot' }]));
+        assert.equal(await page.evaluate(() => document.activeElement === window.original), true);
+        assert.deepEqual(await page.locator('#appMenuList button').evaluateAll((buttons) => buttons.map((button) => button.dataset.itemId)), ['coding', 'copilot']);
+        const reorderedBox = await button.boundingBox();
+        await page.mouse.move(reorderedBox.x + reorderedBox.width / 2, reorderedBox.y + reorderedBox.height / 2);
+        await page.mouse.down();
+        await page.evaluate(() => window.update([{ id: 'copilot', label: 'Copilot', disabled: true }]));
+        await page.mouse.up();
+        assert.equal(await page.locator('[data-item-id="copilot"]').isDisabled(), true);
+        assert.equal(await page.locator('[data-item-id="coding"]').count(), 0);
+        assert.deepEqual(await page.evaluate(() => window.selected), ['copilot']);
+    } finally {
+        await browser.close();
+    }
+});
