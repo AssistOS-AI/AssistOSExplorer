@@ -17,9 +17,21 @@ export function workload(records, agent, marker, path, started, seconds) {
     if (parents.length !== 2) return { problem: `observed ${parents.length} run-specific loop parents, expected two`, parents, children: [] };
     const children = owned.filter(({ program }) => parents.some(parent => parent.pid === program.ppid) && program.exe?.path === path);
     for (const parent of parents) {
+        const firstAt = owned.find(({ program }) => sameId(program, parent))?.at;
+        const exits = records.filter(record => record.t === 'exited' && record.id && sameId(record.id, parent));
+        const exitAt = exits[0]?.at;
+        // The shell rounds its end time down to whole seconds. A sampled start can also lag process creation;
+        // allow up to four seconds for these effects, limited to 20% for short diagnostic runs.
+        const durationTolerance = Math.min(4000, seconds * 200);
+        const lateWindow = Math.min(8000, seconds * 200);
+        if (!Number.isSafeInteger(firstAt) || exits.length !== 1 || !Number.isSafeInteger(exitAt)
+            || exitAt - firstAt < seconds * 1000 - durationTolerance || exitAt > started + seconds * 1000 + 5000) {
+            return { problem: `loop parent ${parent.pid} lacks an exact exit at the requested duration`, parents, children: children.map(c => c.program) };
+        }
         const times = children.filter(({ program }) => program.ppid === parent.pid).map(({ at }) => at);
-        if (!times.some(at => at >= started && at <= started + seconds * 250) || !times.some(at => at >= started + seconds * 750 && at <= started + seconds * 1000 + 5000)) {
-            return { problem: `loop parent ${parent.pid} lacks early and late child observations`, parents, children: children.map(c => c.program) };
+        if (!times.some(at => at >= firstAt && at <= firstAt + seconds * 250)
+            || !times.some(at => at >= exitAt - lateWindow && at <= exitAt)) {
+            return { problem: `loop parent ${parent.pid} lacks early and near-exit child observations`, parents, children: children.map(c => c.program) };
         }
     }
     return { parents, children: children.map(c => c.program) };

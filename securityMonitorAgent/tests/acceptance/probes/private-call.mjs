@@ -64,13 +64,22 @@ function codeOf(text) {
     } catch { return ''; }
 }
 
-async function readStream(response, controller, state) {
+export function armDeadline(controller, state, milliseconds) {
+    return setTimeout(() => {
+        if (!state.ended) state.ended = 'deadline';
+        controller.abort();
+    }, milliseconds);
+}
+
+export async function readStream(response, controller, state, options = {}) {
+    const recordLimit = options.maxRecords ?? maxRecords;
+    const stopAfter = options.stopAfter ?? spec.stopAfter;
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     for (;;) {
         let chunk;
-        try { chunk = await reader.read(); } catch { state.ended = 'read-error'; return; }
+        try { chunk = await reader.read(); } catch { state.ended = state.ended || 'read-error'; return; }
         if (chunk.done) { state.ended = state.ended || 'closed'; return; }
         buffer += decoder.decode(chunk.value, { stream: true });
         let at = buffer.indexOf('\n');
@@ -84,10 +93,10 @@ async function readStream(response, controller, state) {
             state.received += 1;
             state.counts[record.t] = (state.counts[record.t] || 0) + 1;
             if (record.t === 'hello' && !state.hello) state.hello = project(record);
-            if (state.records.length < maxRecords) state.records.push(project(record)); else state.dropped += 1;
+            if (state.records.length < recordLimit) state.records.push(project(record)); else state.dropped += 1;
             if (record.e && record.s > 0) state.lastCursor = `${record.e}.${record.s}`;
-            const stop = (spec.stopAfter === 'hello' && record.t === 'hello') || (Number.isFinite(spec.stopAfter) && state.received >= spec.stopAfter);
-            if (stop || state.received >= maxRecords) { state.ended = 'stopped'; controller.abort(); return; }
+            const stop = (stopAfter === 'hello' && record.t === 'hello') || (Number.isFinite(stopAfter) && state.received >= stopAfter);
+            if (stop || state.received >= recordLimit) { state.ended = 'stopped'; controller.abort(); return; }
         }
     }
 }
@@ -111,8 +120,8 @@ async function readFileBody(response, state) {
 
 async function send(header) {
     const controller = new AbortController();
-    const timer = setTimeout(() => { controller.abort(); }, maxSeconds * 1000);
     const state = { status: null, code: '', received: 0, counts: {}, hello: null, records: [], dropped: 0, badLines: 0, lastCursor: null, ended: null, startedAt: Date.now() };
+    const timer = armDeadline(controller, state, maxSeconds * 1000);
     try {
         const headers = { 'ploinky-agent-assertion': header };
         const init = { method, headers, signal: controller.signal };
@@ -135,7 +144,6 @@ async function send(header) {
         }
     } catch (error) {
         state.error = String(error?.name || '') === 'AbortError' ? 'aborted' : String(error?.message || error).slice(0, 200);
-        if (state.error === 'aborted' && !state.ended) state.ended = 'deadline';
     } finally {
         clearTimeout(timer);
         controller.abort();

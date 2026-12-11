@@ -119,7 +119,7 @@ export async function A14(ctx, { world, admin }) {
     const after = await sizeOf();
     const trace = workload(observed.records, agent, marker, sleepPath, started, seconds);
     ctx.writeJson('a14-evidence', { seconds, marker, sleepPath, sha, before, after, started, ended: observed.ended, trace });
-    await ctx.check(`[3] REDUCED live workload (about ${seconds * 20} start and exit pairs) observed throughout`, () => {
+    await ctx.check(`[3] REDUCED live workload: both loops observed through their requested duration`, () => {
         if (observed.ended !== 'deadline') return `stream ended ${observed.ended}`;
         return trace.problem;
     });
