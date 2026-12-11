@@ -117,7 +117,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
             } else assert.equal(body.id, activeSession);
             if (body.action === 'chat-state') Object.assign(result, { messages: transcript, robot: 'default', robotName: 'My robot',
                 title: sessionTitle, createdAt: Date.UTC(2026, 11, 9, 12, 9), codingAgent: 'vibe', busy, canControl,
-                ...(termination ? { termination } : {}), link: savedLink, historyStatus: 'loaded', capabilities: { responseMode: 'streaming', commands: [{ name: 'model', nativeCommand: '/model', transport: 'terminal' }] } });
+                ...(termination ? { termination } : {}), link: savedLink, historyStatus: 'loaded', capabilities: { responseMode: 'streaming', commands: [{ name: 'model', nativeCommand: '/model', transport: 'terminal', persistence: 'agent-default' }] } });
             if (body.action === 'chat-model-state') {
                 if (modelReadGate) await modelReadGate;
                 modelStatusReads += 1;
@@ -401,7 +401,8 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(await modelOptions.count(), 1);
     monthlyUsage = true;
     await modelSearch.press('ArrowDown'); await modelSearch.press('Enter');
-    await page.getByText('Model changed to model-01.', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.getElementById('codingModelButton').textContent.includes('model-01'));
+    assert.equal(await page.locator('.coding-chat-notice').isVisible(), false);
     assert.equal(await picker.isVisible(), false);
     assert.equal(await page.locator('#cmd').inputValue(), 'Can you explain this project?');
     assert.equal(currentModel, 'model-01');
@@ -523,7 +524,8 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
     assert.equal(await page.locator('#cmd').inputValue(), '/model model-64 ');
     await page.keyboard.press('Enter');
-    await page.getByText('Model changed to model-64.', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.getElementById('codingModelButton').textContent.includes('model-64'));
+    assert.equal(await page.locator('.coding-chat-notice').isVisible(), false);
     assert.equal(currentModel, 'model-64');
     assert.equal(await page.locator('#runtimeModel').textContent(), 'model-64');
     assert.equal(calls.some(call => call.body.action === 'chat-send'), false);
@@ -551,23 +553,29 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     } finally { releaseSend(); sendGate = null; delayPromptObservation = false; }
     assert.equal(await modelButton.isDisabled(), true);
     await page.locator('#cancelBtn').click();
-    await page.getByText(/Stop requested/).waitFor();
+    await page.locator('#statusText').getByText('Stopping', { exact: true }).waitFor();
     assert.equal(calls.filter(call => call.body.action === 'chat-interrupt').length, 1);
     stopConfirmed = true; busy = true;
     await page.locator('#cancelBtn:visible').waitFor();
     await page.locator('#cancelBtn').click();
-    await page.getByText('Generation stopped.', { exact: true }).waitFor();
     await page.locator('#send:visible').waitFor();
+    assert.equal(await page.locator('.coding-chat-notice').isVisible(), false);
     assert.equal(await page.locator('#typingIndicator').getAttribute('aria-hidden'), 'true');
     assert.equal(await page.locator('#typingIndicator').isVisible(), false, 'idle chats must not display Thinking');
     stopConfirmed = false;
+    transcript.push({ id: 'empty-intermediate', role: 'assistant', text: '' });
+    transcript.push({ id: 'whitespace-intermediate', role: 'assistant', text: ' \n\t' });
     transcript.push({ id: 'streamed', role: 'assistant', text: 'Partial response' });
     busy = true;
     await page.getByText('Partial response', { exact: true }).waitFor();
+    assert.equal(await page.locator('[data-message-id="empty-intermediate"], [data-message-id="whitespace-intermediate"]').count(), 0,
+        'empty native messages must not create bubbles, copy buttons or timestamps');
     assert.equal(await page.locator('#cancelBtn').isVisible(), true);
     transcript.at(-1).text = 'Partial response with more text';
     await page.getByText('Partial response with more text', { exact: true }).waitFor();
     assert.equal(await page.locator('[data-message-id="streamed"]').count(), 1);
+    transcript.at(-1).text = '';
+    await page.locator('[data-message-id="streamed"]').waitFor({ state: 'detached' });
     transcript.at(-1).text = 'Completed response'; busy = false;
     await page.getByText('Completed response', { exact: true }).waitFor();
     assert.equal(await page.locator('[data-message-id="streamed"]').count(), 1);
@@ -580,6 +588,8 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.ok(readinessChecks >= 2, 'direct links wait for coding services to become ready');
     assert.equal(await page.locator('.wa-message.out').count(), 2);
     assert.equal(await page.locator('[data-message-id="history:answer-1"]').count(), 1);
+    assert.equal(await page.locator('[data-message-id="empty-intermediate"], [data-message-id="whitespace-intermediate"]').count(), 0);
+    assert.equal(await page.locator('[data-message-id="streamed"] [data-action="copy"]').count(), 1);
     assert.doesNotMatch(await page.locator('.coding-chat-notice').textContent(), /History shown here starts/);
     canControl = false;
     await page.getByText('Read-only session. Only its owner can send messages.').waitFor();
@@ -727,11 +737,12 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
     assert.equal(calls.filter(call => call.body.action === 'chat-state').at(-1).body.id, 'r'.repeat(32));
     const visibleMessages = await reopened.locator('[data-message-id]').count();
     termination = { reason: 'timer_no_work', closure: 'pending' };
-    await reopened.getByText('The session is closing…', { exact: true }).waitFor();
+    await reopened.locator('#statusText').getByText('Closing', { exact: true }).waitFor();
     assert.equal(await reopened.locator('#typingIndicator').isVisible(), false);
     assert.equal(await reopened.locator('#cmd').isDisabled(), true);
     termination = { reason: 'timer_no_work', closure: 'proven' };
-    await reopened.getByText('Task completed. The session was closed.', { exact: true }).waitFor();
+    await reopened.locator('#statusText').getByText('Completed', { exact: true }).waitFor();
+    assert.equal(await reopened.locator('.coding-chat-notice').isVisible(), false);
     assert.equal(await reopened.locator('#typingIndicator').isVisible(), false, 'closed chats must not display Thinking');
     assert.equal(await reopened.locator('#statusText').textContent(), 'Completed');
     assert.equal(await reopened.locator('#connBanner').evaluate(node => node.classList.contains('show') || node.classList.contains('error')), false);
