@@ -174,7 +174,7 @@ export function decide(program, state) {
         // A path-only entry learned while the answer was awaited: the Router's final reason is recorded on it, so that a later
         // fingerprint of that path is judged as for any entry learned for a final reason.
         const item = sameName.find((candidate) => candidate.key === key && ((fingerprintFinal(program.exe) && !candidate.exeSha256 && !candidate.exeUnavailable) || (fingerprintFinal(program.script) && !candidate.scriptSha256 && !candidate.scriptUnavailable)));
-        if (item) return { action: 'known', reason: 'known-final-reason-recorded', upgrade: { key } };
+        if (item) return { action: 'known', reason: 'known-final-reason-recorded', upgrade: { key }, provisional: awaited(program) };
     }
     if (known?.exact?.(key)) return awaited(program) ? { action: 'known', reason: 'known', provisional: true } : { action: 'known', reason: 'known' };
     // An entry from before the script part carried the path: the first run that matches it gives it its path (D4).
@@ -188,7 +188,10 @@ export function decide(program, state) {
         if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };
         const provisional = awaited(program);
         const upgrade = upgradable(program, sameName);
-        if (upgrade && !upgrade.exeUnavailable && !upgrade.scriptUnavailable) return { action: 'learn', reason: 'learning', upgrade: { key: upgrade.key ?? null }, provisional };
+        if (upgrade && !(fingerprintOf(program.exe) && upgrade.exeUnavailable)
+            && !(fingerprintOf(program.script) && upgrade.scriptUnavailable)) {
+            return { action: 'learn', reason: 'learning', upgrade: { key: upgrade.key ?? null }, provisional };
+        }
         return provisional ? { action: 'learn', reason: 'learning', provisional: true } : { action: 'learn', reason: 'learning' };
     }
     if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };

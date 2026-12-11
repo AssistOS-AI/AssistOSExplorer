@@ -50,7 +50,7 @@
       "description": "A five-second inert marker tool for A34 scanner proof.",
       "command": "sh",
       "args": [
-        "tools/slow-marker.sh"
+        "/code/tools/slow-marker.sh"
       ],
       "cwd": "/code",
       "timeoutMs": 30000,

@@ -66,6 +66,8 @@ cmd_fixtures_prepare() {
     [ ! -e "$target" ] || die "$target exists already; this run never reuses a fixture folder"
     mkdir -p "$RUN_DIR"
     cp -R "$HERE/fixtures/secmonFixture" "$target"
+    # The marker is unique to this fixture commit, including the managed checkout installed from it.
+    node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); fs.appendFileSync(process.argv[1], "\n# " + crypto.randomBytes(16).toString("hex") + "\n");' "$target/strictAgent/tools/slow-marker.sh"
     (
         cd "$target"
         git init -q

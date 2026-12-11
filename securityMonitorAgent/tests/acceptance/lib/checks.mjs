@@ -113,12 +113,24 @@ export async function probeCurrentMonitor(world, options) {
 }
 
 export function resumeVerdict(ended, resumed) {
-    if (!ended.ok || !ended.first?.lastCursor || ended.first?.status !== 200 || ended.first?.ended !== 'closed') return 'the original stream did not end with a cursor after the enable';
-    if (!resumed.ok || resumed.first?.status !== 200) return 'the resumed stream did not connect successfully';
-    const records = resumed.first?.records || [];
-    if (!records.some((r) => r.t !== 'hello')) return 'the resumed stream returned no data records';
-    const gaps = records.filter((r) => r.t === 'gap' && r.to - r.from > 5000);
-    return gaps.length ? `${gaps.length} gap records after the resume` : undefined;
+    const first = ended.first;
+    if (!ended.ok || !first?.lastCursor || first.status !== 200 || first.ended !== 'closed' || first.error || first.badLines || first.dropped) return 'the original stream did not end with a cursor after the enable';
+    const next = resumed.first;
+    if (!resumed.ok || next?.status !== 200 || next.error && next.error !== 'aborted' || !['deadline', 'closed'].includes(next.ended) || next.badLines || next.dropped) return 'the resumed stream did not connect successfully';
+    const cursor = /^(.*)\.(\d+)$/.exec(first.lastCursor);
+    if (!cursor || !Number.isSafeInteger(Number(cursor[2]))) return 'the original cursor is invalid';
+    const records = next.records || [];
+    const hello = records.find((r) => r.t === 'hello');
+    const helloIndex = records.indexOf(hello);
+    const numbered = records.filter((r, index) => r.t !== 'hello' && !(index === helloIndex + 1 && hello && r.t === 'gap' && r.e === hello.e && r.s === hello.s));
+    if (!numbered.length || !numbered.some((r) => r.t !== 'gap')) return 'the resumed stream returned no data records';
+    let expected = Number(cursor[2]) + 1;
+    for (const record of numbered) {
+        if (record.t === 'gap') return 'a gap appeared after the resume';
+        if (record.e !== cursor[1] || !Number.isSafeInteger(record.s) || record.s !== expected) return `the resumed sequence is not contiguous at ${expected}`;
+        expected += 1;
+    }
+    return undefined;
 }
 
 export function cleanToolsVerdict({ writable, slowSighted, quickSighted, fresh }) {
@@ -126,4 +138,9 @@ export function cleanToolsVerdict({ writable, slowSighted, quickSighted, fresh }
     if (!slowSighted) return 'the five-second tool was not seen in the stream';
     if (!writable) return fresh.length ? `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}` : undefined;
     return toolsVerdict({ fresh, quickSighted }).problem || undefined;
+}
+
+export function freshMarkerFinding(f, agent, sha, prior, started) {
+    return f.rule === 'R8' && f.agent === agent && f.facts?.which === 'script' && f.facts?.sha256 === sha
+        && (f.firstAt >= started && !prior.has(f.id) || f.lastAt >= started && f.count > (prior.get(f.id) ?? 0));
 }

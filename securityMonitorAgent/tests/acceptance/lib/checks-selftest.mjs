@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict, probeCurrentMonitor, resumeVerdict, cleanToolsVerdict } from './checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict, probeCurrentMonitor, resumeVerdict, cleanToolsVerdict, freshMarkerFinding } from './checks.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
 import { wouldBeMasked } from '../steps/common.mjs';
@@ -152,11 +152,16 @@ test('A29 resolves the replacement monitor and rejects empty or failed resumes',
     const ended = await probeCurrentMonitor(world, {});
     name = 'new';
     const resumed = await probeCurrentMonitor(world, {});
+    resumed.first.records = [{ t: 'hello', e: 'e', s: 1 }, { t: 'gap', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }];
     assert.deepEqual(used, ['old', 'new']);
     assert.equal(resumeVerdict(ended, resumed), undefined);
-    assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, records: [{ t: 'hello' }] } }), /no data/);
+    assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'deadline', records: [{ t: 'hello' }] } }), /no data/);
     assert.match(resumeVerdict({ ok: true, first: { status: 200, ended: 'read-error', lastCursor: 'e.1' } }, resumed), /did not end/);
     assert.match(resumeVerdict(ended, { ok: false }), /did not connect/);
+    for (const records of [[{ t: 'started', e: 'e', s: 1 }], [{ t: 'started', e: 'other', s: 2 }], [{ t: 'started', e: 'e', s: 3 }], [{ t: 'gap', e: 'e', s: 2 }]]) {
+        assert.ok(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'deadline', records } }));
+    }
+    assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'read-error', records: [{ t: 'started', e: 'e', s: 2 }] } }), /did not connect/);
 });
 
 test('A34 clean controls require known writability, slow sighting and the appropriate findings', () => {
@@ -167,4 +172,17 @@ test('A34 clean controls require known writability, slow sighting and the approp
     assert.match(cleanToolsVerdict({ ...base, fresh: [{ rule: 'R8', severity: 'high' }] }), /findings/);
     assert.match(cleanToolsVerdict({ ...base, writable: true }), /no Low/);
     assert.equal(cleanToolsVerdict({ ...base, writable: true, fresh: [{ rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } }] }), undefined);
+});
+
+test('A34 marker tool uses the exact script path and rejects stale or wrong scan facts', () => {
+    const config = JSON.parse(fs.readFileSync(new URL('../fixtures/secmonFixture/strictAgent/mcp-config.json', import.meta.url)));
+    const tool = config.tools.find((item) => item.name === 'fixture_slow_marker');
+    assert.equal(tool.command, 'sh');
+    assert.deepEqual(tool.args, ['/code/tools/slow-marker.sh']);
+    const prior = new Map([[7, 2]]);
+    const finding = { id: 7, rule: 'R8', agent: 'a', facts: { which: 'script', sha256: 'sha' }, firstAt: 1, lastAt: 10, count: 2 };
+    assert.equal(freshMarkerFinding(finding, 'a', 'sha', prior, 10), false);
+    assert.equal(freshMarkerFinding({ ...finding, count: 3 }, 'a', 'sha', prior, 10), true);
+    assert.equal(freshMarkerFinding({ ...finding, count: 3, facts: { which: 'exe', sha256: 'sha' } }, 'a', 'sha', prior, 10), false);
+    assert.equal(freshMarkerFinding({ ...finding, count: 3, facts: { which: 'script', sha256: 'other' } }, 'a', 'sha', prior, 10), false);
 });

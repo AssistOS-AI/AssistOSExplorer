@@ -322,8 +322,16 @@ test('M7: pressing "Confirm: remove" twice removes once', async (t) => {
 test('M8: a 2xx answer that does not say ok:true is not recorded as "disabled"', async () => {
     for (const data of [{}, { ok: 'yes' }, { status: 'queued' }]) {
         const events = [];
-        const result = await runStop(normalizeFinding(findingFixture()), {
-            callMonitor: async (name, input) => { events.push(input); return { ok: true }; },
+        const finding = normalizeFinding(findingFixture());
+        const requestId = 'c0acdc68-b779-45cc-94bf-bdcc8ee08ca4';
+        const result = await runStop(finding, {
+            callMonitor: async (_name, input) => {
+                events.push(input);
+                if (input.action === 'stop_requested') {
+                    return { requestId, finding: { agent: finding.agent, stop: { requestId, target: finding.owner } } };
+                }
+                return { applied: true };
+            },
             disable: async () => ({ status: 200, ok: true, data }),
         });
         assert.notEqual(result.outcome, 'disabled', JSON.stringify(data));

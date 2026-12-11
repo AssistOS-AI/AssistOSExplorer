@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { cleanToolsVerdict, toolsVerdict } from '../lib/checks.mjs';
+import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
 
@@ -327,28 +327,23 @@ export async function A34(ctx, { world, admin }) {
     const missing = await requireScanner(ctx, world, session);
     if (missing) ctx.notRun('[4] the five-second tool script is scanned', missing);
     else {
-        // A separate marker tool preserves the unconditional clean negative control above. Change its task-owned source
-        // for each attempt so an old finding or scan cache entry cannot satisfy the positive control.
+        // Fixture preparation commits a unique marker before installation, so the managed checkout has the same bytes.
         const source = path.join(ctx.config.workspace, ctx.config.fixtureRepo, 'strictAgent', 'tools', 'slow-marker.sh');
         if (!fs.existsSync(source)) ctx.notRun('[4] the five-second tool script is scanned', 'the task-owned fixture source is unavailable');
         else {
-            const original = fs.readFileSync(source, 'utf8');
-            const nonce = crypto.randomBytes(16).toString('hex');
-            try {
-                fs.writeFileSync(source, `${original}\n# ${nonce}\n`);
-                const strict = await world.container('strictAgent');
-                const sha = await world.sha256In(strict, '/code/tools/slow-marker.sh');
-                const expected = crypto.createHash('sha256').update(`${original}\n# ${nonce}\n`).digest('hex');
-                const priorIds = new Set((await world.allFindings(session)).map((f) => f.id));
-                await ctx.check('[4] the five-second marker tool script is scanned', async () => {
-                    if (sha !== expected) return 'the deployed marker does not match the fresh fixture';
-                    const observation = await world.observe(20, () => session.tool('fixture_slow_marker', {}, 'strictAgent'));
-                    if (!programsOf(observation.records).some((p) => p.owner?.agent === ref && p.script?.path === '/code/tools/slow-marker.sh')) return 'the marker tool was not sighted';
-                    const finding = await world.waitFinding(session, (f) => f.rule === 'R8' && f.agent === ref && f.facts?.which === 'script' && f.facts?.sha256 === sha && !priorIds.has(f.id), { timeoutMs: 60_000, label: 'fresh marker script scan' });
-                    if (finding.severity !== 'high') return `marker severity ${finding.severity}`;
-                    ctx.writeJson('a34-marker', { sha256: sha, findingId: finding.id, which: finding.facts?.which });
-                });
-            } finally { fs.writeFileSync(source, original); }
+            const expected = crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+            const strict = await world.container('strictAgent');
+            const sha = await world.sha256In(strict, '/code/tools/slow-marker.sh');
+            const prior = countsOf(await world.allFindings(session));
+            const started = Date.now();
+            await ctx.check('[4] the five-second marker tool script is scanned', async () => {
+                if (sha !== expected) return 'the deployed marker does not match the committed fixture source';
+                const observation = await world.observe(20, () => session.tool('fixture_slow_marker', {}, 'strictAgent'));
+                if (!programsOf(observation.records).some((p) => p.owner?.agent === ref && p.script?.path === '/code/tools/slow-marker.sh')) return 'the marker tool was not sighted';
+                const finding = await world.waitFinding(session, (f) => freshMarkerFinding(f, ref, sha, prior, started), { timeoutMs: 60_000, label: 'fresh marker script scan', statuses: ['open', 'acknowledged', 'dismissed'] });
+                if (finding.severity !== 'high') return `marker severity ${finding.severity}`;
+                ctx.writeJson('a34-marker', { sha256: sha, findingId: finding.id, which: finding.facts?.which, priorCount: prior.get(finding.id) ?? 0, count: finding.count });
+            });
         }
     }
     ctx.reserved('[3] local-llm: a stand-in that uses a full core for six minutes from its own process tree; no High R6 by default, R6 fires when enabled', 'The program must start from local-llm\'s own start program, which this run does not change (a stop or edit of an agent it did not create is not allowed), and local-llm is not part of every fresh Box. The R6 rule itself is covered by tests/rules.test.mjs (A20) and the "burn" order of the test agent.');

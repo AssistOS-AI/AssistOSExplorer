@@ -263,3 +263,120 @@ test('two late fingerprints upgrade one learning entry in either order', async (
         assert.equal(rows[0].scriptSha256, SHA_B);
     }
 });
+
+test('a parked identity keeps waiting after either file receives its first answer', async (t) => {
+    for (const first of ['exe', 'script']) {
+        for (const unavailable of [true, false]) {
+            const w = await rig(t);
+            const script = { status: 'found', path: '/opt/app/main.js', location: 'code' };
+            const prog = program(91, { name: 'node', exe: '/usr/bin/node', script });
+            w.settle(prog);
+            w.feed([w.stream.exited(prog)]);
+            w.feed([unavailable ? w.stream.unavailable(prog, first, 'too-large') : w.stream.fingerprint(prog, first, SHA_A)]);
+            const second = first === 'exe' ? 'script' : 'exe';
+            w.feed([w.stream.fingerprint(prog, second, SHA_B)]);
+            const rows = w.store.loadKnown();
+            assert.equal(rows.length, 1);
+            assert.equal(rows[0][second + 'Sha256'], SHA_B, `${first} received first, unavailable=${unavailable}`);
+            assert.equal(rows[0][first + (unavailable ? 'Unavailable' : 'Sha256')], unavailable ? 'too-large' : SHA_A);
+        }
+    }
+});
+
+test('rollback restores provisional eviction order before retry', async (t) => {
+    async function run(fail) {
+        const w = await rig(t, { maxProvisional: 2 });
+        const programs = [101, 102, 103].map((pid) => program(pid, { name: `p${pid}`, exe: `/opt/p${pid}` }));
+        for (const prog of programs.slice(0, 2)) { w.settle(prog); w.feed([w.stream.exited(prog)]); }
+        w.settle(programs[2]);
+        const exit = w.stream.exited(programs[2]);
+        if (fail) {
+            const original = w.store.setCursor;
+            w.store.setCursor = () => { throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR' }); };
+            assert.throws(() => w.feed([exit]), /disk I\/O/);
+            w.store.setCursor = original;
+        }
+        w.feed([exit]);
+        for (const prog of programs) w.feed([w.stream.fingerprint(prog, 'exe', SHA_A)]);
+        return { rows: w.store.loadKnown().map((row) => [row.name, row.exeSha256]).sort(), orphans: w.processor.status().orphans };
+    }
+    assert.deepEqual(await run(true), await run(false));
+});
+
+test('repeated unchanged executable change does not repeat an existing R2 finding', async (t) => {
+    const w = await rig(t);
+    const prog = program(110, { name: 'tool', exe: '/tmp/tool', fingerprint: SHA_A });
+    w.feed([w.stream.started(prog), w.stream.changed(prog, 'executable'), w.stream.changed(prog, 'executable')]);
+    assert.equal(w.store.listFindings({ rule: 'R2' })[0].count, 1);
+});
+
+test('same generation script replacement is judged and scanned with its new fingerprint', async (t) => {
+    for (const delivery of ['snapshot', 'changed']) {
+        const requests = [];
+        const w = await rig(t, { scans: { request: (r) => { if (r.which === 'script') requests.push([r.program.script.path, r.program.script.fingerprint?.sha256]); return { events: [] }; } } });
+        const script = { status: 'found', path: '/opt/app/old.js', location: 'agent-root', fingerprint: { sha256: SHA_A, bytes: 10 } };
+        const prog = program(120, { name: 'node', fingerprint: SHA_A, script });
+        w.feed([w.stream.started(prog)]);
+        w.endLearning();
+        const replacement = structuredClone(prog);
+        replacement.script = { status: 'found', path: '/opt/app/new.js', location: 'agent-root' };
+        if (delivery === 'snapshot') {
+            replacement.script.fingerprint = { sha256: SHA_B, bytes: 10 };
+            w.feed([w.stream.snapshot([replacement]), w.stream.snapshot([replacement])]);
+        } else {
+            w.feed([w.stream.changed(replacement, 'executable'), w.stream.fingerprint(replacement, 'script', SHA_B)]);
+        }
+        assert.ok(w.rulesNoR7().includes('new-program/medium'), delivery);
+        assert.deepEqual(requests, [['/opt/app/old.js', SHA_A], ['/opt/app/new.js', SHA_B]], delivery);
+    }
+});
+
+test('replacement script settles without an answer and does not duplicate its late verdict', async (t) => {
+    const w = await rig(t);
+    const old = { status: 'found', path: '/opt/app/old.js', location: 'agent-root', fingerprint: { sha256: SHA_A, bytes: 10 } };
+    const prog = program(130, { name: 'node', fingerprint: SHA_A, script: old });
+    w.feed([w.stream.started(prog)]);
+    w.endLearning();
+    const replacement = structuredClone(prog);
+    replacement.script = { status: 'found', path: '/opt/app/new.js', location: 'agent-root' };
+    w.feed([w.stream.changed(replacement, 'executable')]);
+    assert.deepEqual(w.rulesNoR7(), []);
+    w.stream.advance(SETTLE + 1);
+    w.processor.tick(w.stream.at);
+    assert.deepEqual(w.rulesNoR7(), ['new-program/medium']);
+    w.feed([w.stream.fingerprint(replacement, 'script', SHA_B)]);
+    assert.deepEqual(w.rulesNoR7(), ['new-program/medium']);
+    assert.equal(w.store.listFindings({ rule: 'new-program' })[0].count, 1);
+});
+
+test('known replacement script remains provisional through settlement and detects a late changed hash', async (t) => {
+    const w = await rig(t);
+    const script = (path, sha) => ({ status: 'found', path, location: 'agent-root', fingerprint: { sha256: sha, bytes: 10 } });
+    const old = program(140, { name: 'node', fingerprint: SHA_A, script: script('/opt/app/old.js', SHA_A) });
+    const known = program(141, { name: 'node', fingerprint: SHA_A, script: script('/opt/app/new.js', SHA_B) });
+    w.feed([w.stream.started(old), w.stream.started(known)]);
+    w.endLearning();
+    const replacement = structuredClone(old);
+    replacement.script = { status: 'found', path: '/opt/app/new.js', location: 'agent-root' };
+    w.feed([w.stream.changed(replacement, 'executable')]);
+    w.stream.advance(SETTLE + 1);
+    w.processor.tick(w.stream.at);
+    assert.deepEqual(w.rulesNoR7(), []);
+    w.feed([w.stream.fingerprint(replacement, 'script', 'c'.repeat(64))]);
+    assert.deepEqual(w.rulesNoR7(), ['program-changed/medium']);
+});
+
+test('a replacement script still awaiting its answer is settled when a snapshot retires the process', async (t) => {
+    const w = await rig(t);
+    const old = { status: 'found', path: '/opt/app/old.js', location: 'agent-root', fingerprint: { sha256: SHA_A, bytes: 10 } };
+    const prog = program(150, { name: 'node', fingerprint: SHA_A, script: old });
+    w.feed([w.stream.started(prog)]);
+    w.endLearning();
+    const replacement = structuredClone(prog);
+    replacement.script = { status: 'found', path: '/opt/app/new.js', location: 'agent-root' };
+    w.feed([w.stream.changed(replacement, 'executable'), w.stream.snapshot([])]);
+    assert.deepEqual(w.rulesNoR7(), ['new-program/medium']);
+    w.feed([w.stream.fingerprint(replacement, 'script', SHA_B)]);
+    assert.deepEqual(w.rulesNoR7(), ['new-program/medium']);
+    assert.equal(w.processor.status().orphans, 0);
+});
