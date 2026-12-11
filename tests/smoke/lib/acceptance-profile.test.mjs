@@ -33,8 +33,9 @@ const regressionCohorts = [
     'webmeet-four-user-recovery', 'csv-mail-launch', 'qa-cache-edge',
 ];
 const agentLogsCohort = 'dedicated-agent-logs-98';
-const expectedIdentityCount = 46 + regressionCohorts.length + 2;
-const isHistorical = entry => entry.cohort !== 'fresh-live-sessions' && entry.cohort !== agentLogsCohort && !regressionCohorts.includes(entry.cohort);
+const securityMonitorCohort = 'dedicated-security-monitor-99';
+const expectedIdentityCount = 46 + regressionCohorts.length + 2 + 4;
+const isHistorical = entry => entry.cohort !== 'fresh-live-sessions' && entry.cohort !== agentLogsCohort && entry.cohort !== securityMonitorCohort && !regressionCohorts.includes(entry.cohort);
 
 const record = entry => ({ identity: entry.identity, expectedStatus: 'passed', outcome: 'expected', results: [{ status: 'passed', retry: 0 }] });
 
@@ -89,6 +90,13 @@ test('ledger retains the historical identities and inventories each added regres
         assert.equal(entry.disposition, 'separate-profile');
         assert.equal(entry.observedStatus, 'not-run');
         assert.deepEqual(entry.requiredFlags, { SMOKE_AGENT_LOGS: '1' });
+    }
+    const securityMonitor = acceptanceLedger.identities.filter(entry => entry.cohort === securityMonitorCohort);
+    assert.equal(securityMonitor.length, 4);
+    for (const entry of securityMonitor) {
+        assert.equal(entry.disposition, 'separate-profile');
+        assert.equal(entry.observedStatus, 'not-run');
+        assert.deepEqual(entry.requiredFlags, { SMOKE_SECURITY_MONITOR: '1' });
     }
     assert.equal(acceptanceLedger.identities.filter(entry => entry.disposition === 'required-local-acceptance').length, 24);
     assert.equal(new Set(acceptanceLedger.identities.map(entry => entry.identity)).size, acceptanceLedger.identities.length);

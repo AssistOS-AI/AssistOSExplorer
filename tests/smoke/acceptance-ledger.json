@@ -22,7 +22,8 @@
     "fresh-live-sessions": 2,
     "browserRegressionIdentities": 6,
     "agentLogsIdentities": 2,
-    "currentIdentityCount": 54,
+    "securityMonitorIdentities": 4,
+    "currentIdentityCount": 58,
     "note": "The original counts and provenance describe the historical baseline only. Added identities have no prior execution result."
   },
   "commonControls": {
@@ -1382,6 +1383,134 @@
       "expectedExecutionOutcome": "passed",
       "executionAllowedByThisPlan": false,
       "acceptanceRule": "Both identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
+    },
+    {
+      "identity": "99-security-monitor-admin.spec.mjs::admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page",
+      "file": "99-security-monitor-admin.spec.mjs",
+      "sourceLine": 116,
+      "title": "admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-security-monitor-99",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/99-security-monitor-admin.spec.mjs",
+        "title": "admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:security-monitor wrapper selects all identities."
+      },
+      "requiredFlags": {
+        "SMOKE_SECURITY_MONITOR": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_SECURITY_MONITOR_SETUP",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "The dedicated acceptance Box of securityMonitorAgent/tests/acceptance (README.md): the Security Monitor and its fixture agent plainAgent running, and browser-setup.json written by step B0. Administrator and ordinary-user accounts.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "All identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
+    },
+    {
+      "identity": "99-security-monitor-admin.spec.mjs::A26: a finding whose program name and command line hold HTML and script text is shown as plain text and nothing runs",
+      "file": "99-security-monitor-admin.spec.mjs",
+      "sourceLine": 160,
+      "title": "A26: a finding whose program name and command line hold HTML and script text is shown as plain text and nothing runs",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-security-monitor-99",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/99-security-monitor-admin.spec.mjs",
+        "title": "A26: a finding whose program name and command line hold HTML and script text is shown as plain text and nothing runs",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:security-monitor wrapper selects all identities."
+      },
+      "requiredFlags": {
+        "SMOKE_SECURITY_MONITOR": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_SECURITY_MONITOR_SETUP",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "The dedicated acceptance Box of securityMonitorAgent/tests/acceptance (README.md): the Security Monitor and its fixture agent plainAgent running, and browser-setup.json written by step B0. Administrator and ordinary-user accounts.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "All identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
+    },
+    {
+      "identity": "99-security-monitor-admin.spec.mjs::A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button",
+      "file": "99-security-monitor-admin.spec.mjs",
+      "sourceLine": 192,
+      "title": "A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-security-monitor-99",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/99-security-monitor-admin.spec.mjs",
+        "title": "A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:security-monitor wrapper selects all identities."
+      },
+      "requiredFlags": {
+        "SMOKE_SECURITY_MONITOR": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_SECURITY_MONITOR_SETUP",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "The dedicated acceptance Box of securityMonitorAgent/tests/acceptance (README.md): the Security Monitor and its fixture agent plainAgent running, and browser-setup.json written by step B0. Administrator and ordinary-user accounts.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "All identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
+    },
+    {
+      "identity": "99-security-monitor-admin.spec.mjs::a non-administrator has no menu entry, cannot open the page, and gets 403 from the monitor tools and the Marketplace call",
+      "file": "99-security-monitor-admin.spec.mjs",
+      "sourceLine": 271,
+      "title": "a non-administrator has no menu entry, cannot open the page, and gets 403 from the monitor tools and the Marketplace call",
+      "observedStatus": "not-run",
+      "cohort": "dedicated-security-monitor-99",
+      "runner": "npm test -- --project=chromium --workers=1 --retries=0",
+      "selection": {
+        "spec": "specs/99-security-monitor-admin.spec.mjs",
+        "title": "a non-administrator has no menu entry, cannot open the page, and gets 403 from the monitor tools and the Marketplace call",
+        "note": "Use full spec filename plus escaped title grep when selecting one identity; never file:line. The npm run test:security-monitor wrapper selects all identities."
+      },
+      "requiredFlags": {
+        "SMOKE_SECURITY_MONITOR": "1"
+      },
+      "privateInputNamesOrCategories": [
+        "SMOKE_BASE_URL",
+        "SMOKE_WORKSPACE_ROOT",
+        "SMOKE_SECURITY_MONITOR_SETUP",
+        "SMOKE_LOGIN_EMAIL",
+        "SMOKE_SIGN_IN_METHOD",
+        "SMOKE_SECONDARY_LOGIN_EMAIL",
+        "SMOKE_SECONDARY_SIGN_IN_METHOD",
+        "Account passwords or other sign-in inputs for the selected methods; no values in the ledger"
+      ],
+      "prerequisite": "The dedicated acceptance Box of securityMonitorAgent/tests/acceptance (README.md): the Security Monitor and its fixture agent plainAgent running, and browser-setup.json written by step B0. Administrator and ordinary-user accounts.",
+      "disposition": "separate-profile",
+      "expectedExecutionOutcome": "passed",
+      "executionAllowedByThisPlan": false,
+      "acceptanceRule": "All identities must pass on attempt zero with no skip; a skipped or missing spec is never a pass."
     }
   ]
 }
