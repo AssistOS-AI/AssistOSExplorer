@@ -30,8 +30,10 @@ async function rig(t, { scans = null, maxProvisional } = {}) {
     w.feed = (records) => { processor.processBatch(asItems(records)); clock.set(Math.max(clock.now(), stream.at)); };
     // The program is started, and the settle time passes without an answer for its executable.
     w.settle = (prog) => { w.feed([stream.started(prog)]); stream.advance(SETTLE + 1000); processor.tick(stream.at); clock.set(stream.at); };
-    // R7 (a known name under another fingerprint) fires together with program-changed and is not what these tests are about.
-    w.rules = () => store.listFindings({ limit: 500 }).filter((finding) => finding.rule !== 'R7').map((finding) => `${finding.rule}/${finding.severity}`).sort();
+    w.rules = () => store.listFindings({ limit: 500 }).map((finding) => `${finding.rule}/${finding.severity}`).sort();
+    // R7 (a known name under another fingerprint) fires together with program-changed: the tests that are specifically about
+    // program-changed leave it out.
+    w.rulesNoR7 = () => store.listFindings({ limit: 500 }).filter((finding) => finding.rule !== 'R7').map((finding) => `${finding.rule}/${finding.severity}`).sort();
     w.keys = () => store.loadKnown().map((entry) => entry.key).sort();
     // Ends the learning window of the agent (after its first program has opened it).
     w.endLearning = () => { stream.advance(25 * MS_HOUR); clock.set(stream.at); };
@@ -88,7 +90,7 @@ test('after learning, a row learned with a sha and the same path with another sh
     w.feed([w.stream.started(program(10, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
     w.endLearning();
     w.feed([w.stream.started(program(11, { name: 'tool', exe: EXE, fingerprint: SHA_B }))]);
-    assert.deepEqual(w.rules(), ['program-changed/medium']);
+    assert.deepEqual(w.rulesNoR7(), ['program-changed/medium']);
 });
 
 test('after learning, a row learned with a sha and the same path with another sha after the settle time: program-changed', async (t) => {
@@ -97,9 +99,9 @@ test('after learning, a row learned with a sha and the same path with another sh
     w.endLearning();
     const late = program(12, { name: 'tool', exe: EXE });
     w.settle(late);
-    assert.deepEqual(w.rules(), [], 'known by path while the answer is awaited');
+    assert.deepEqual(w.rulesNoR7(), [], 'known by path while the answer is awaited');
     w.feed([w.stream.fingerprint(late, 'exe', SHA_B)]);
-    assert.deepEqual(w.rules(), ['program-changed/medium']);
+    assert.deepEqual(w.rulesNoR7(), ['program-changed/medium']);
 });
 
 test('after learning, a row learned path-only (the answer never came) and later a run with a sha: the row takes the sha, no finding', async (t) => {
@@ -110,11 +112,11 @@ test('after learning, a row learned path-only (the answer never came) and later 
     assert.deepEqual(w.keys(), [pathKey]);
     w.endLearning();
     w.feed([w.stream.started(program(11, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
-    assert.deepEqual(w.rules(), [], 'DS004: the first fingerprint of a program known by path is taken, not judged against nothing');
+    assert.deepEqual(w.rulesNoR7(), [], 'DS004: the first fingerprint of a program known by path is taken, not judged against nothing');
     assert.deepEqual(w.keys(), [shaKey(SHA_A)]);
     // From then on another file at that path is a change.
     w.feed([w.stream.started(program(12, { name: 'tool', exe: EXE, fingerprint: SHA_B }))]);
-    assert.deepEqual(w.rules(), ['program-changed/medium']);
+    assert.deepEqual(w.rulesNoR7(), ['program-changed/medium']);
 });
 
 test('after learning, a restart of a known program with a late sha: no finding, the row is touched and not duplicated, in and after the window', async (t) => {
@@ -153,4 +155,52 @@ test('a path-only row awaiting its answer is held in the bounded provisional map
     w.processor.tick(w.stream.at);
     w.feed(progs.map((prog) => w.stream.exited(prog)));
     assert.equal(w.processor.status().provisionalEvicted, 2);
+});
+
+test('R7(a) parity, in learning: a restart awaited at the settle time whose late sha is another file than the known one raises as the timely sha does', async (t) => {
+    const timely = await rig(t);
+    timely.feed([timely.stream.started(program(10, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
+    timely.feed([timely.stream.started(program(11, { name: 'tool', exe: EXE, fingerprint: SHA_B }))]);
+    assert.ok(timely.rules().includes('R7/high'), 'the timely swap raises R7');
+    const late = await rig(t);
+    late.feed([late.stream.started(program(10, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
+    const restart = program(11, { name: 'tool', exe: EXE });
+    late.settle(restart);
+    late.feed([late.stream.fingerprint(restart, 'exe', SHA_B)]);
+    assert.deepEqual(late.rules(), timely.rules());
+    assert.equal(late.store.listFindings({ rule: 'R7' }).length, 1, 'raised once');
+});
+
+test('R7(a) parity, after learning: a path-only row upgraded by a late sha while the name is known with a sha elsewhere raises as the timely sha does', async (t) => {
+    const OTHER = '/opt/other/tool';
+    const make = async () => {
+        const w = await rig(t);
+        const first = program(10, { name: 'tool', exe: EXE });
+        w.settle(first);
+        w.feed([w.stream.exited(first)]);
+        w.feed([w.stream.started(program(12, { name: 'tool', exe: OTHER, fingerprint: SHA_A }))]);
+        w.endLearning();
+        return w;
+    };
+    const timely = await make();
+    timely.feed([timely.stream.started(program(20, { name: 'tool', exe: EXE, fingerprint: SHA_B }))]);
+    assert.ok(timely.rules().includes('R7/high'), 'the timely run raises R7');
+    const late = await make();
+    const run = program(21, { name: 'tool', exe: EXE });
+    late.settle(run);
+    late.feed([late.stream.fingerprint(run, 'exe', SHA_B)]);
+    assert.deepEqual(late.rules(), timely.rules());
+    assert.deepEqual(late.keys(), timely.keys());
+});
+
+test('a late final answer is recorded on the entry learned path-only: a later run with a sha is program-unverifiable, as for the timely answer', async (t) => {
+    const w = await rig(t);
+    const first = program(10, { name: 'tool', exe: EXE });
+    w.settle(first);
+    w.feed([w.stream.unavailable(first, 'exe', 'restricted')]);
+    assert.deepEqual(w.keys(), [pathKey], 'still one row');
+    assert.equal(w.store.loadKnown()[0].exeUnavailable, 'restricted');
+    w.endLearning();
+    w.feed([w.stream.started(program(11, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
+    assert.deepEqual(w.rulesNoR7(), ['program-unverifiable/medium']);
 });

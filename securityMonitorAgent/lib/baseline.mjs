@@ -160,12 +160,18 @@ export function decide(program, state) {
     if (ownerKind === 'pending') return { action: 'record', reason: 'owner-pending' };
     // A program matched by a key made from its path alone, while its executable fingerprint is still awaited, is judged again
     // when the late answer arrives: the entry then takes the fingerprint (or the file is found to have changed).
+    const sameName = program?.name && program.name !== '***' ? (known?.byName?.(program.name) || []) : [];
+    if (known?.exact?.(key) && fingerprintFinal(program.exe)) {
+        // A path-only entry learned while the answer was awaited: the Router's final reason is recorded on it, so that a later
+        // fingerprint of that path is judged as for any entry learned for a final reason.
+        const item = sameName.find((candidate) => candidate.key === key && !candidate.exeSha256 && !candidate.exeUnavailable);
+        if (item) return { action: 'known', reason: 'known-final-reason-recorded', upgrade: { key } };
+    }
     if (known?.exact?.(key)) return awaited(program) ? { action: 'known', reason: 'known', provisional: true } : { action: 'known', reason: 'known' };
     // An entry from before the script part carried the path: the first run that matches it gives it its path (D4).
     const legacy = legacyKeyOf(program);
     if (legacy && known?.exact?.(legacy)) return { action: 'known', reason: 'legacy-key-rewritten', upgrade: { key: legacy } };
     if (ownerKind === 'unknown') return entry('unknown-owner', 'owner-not-determined');
-    const sameName = program?.name && program.name !== '***' ? (known?.byName?.(program.name) || []) : [];
     if (Number.isFinite(state?.learningUntil) && Number.isFinite(state?.now) && state.now < state.learningUntil) {
         // The Router sends a boot-time program's fingerprint some seconds after the settle time. A program with the same paths
         // as a known one is that program; otherwise it is learned by its path and judged again when the fingerprint arrives,

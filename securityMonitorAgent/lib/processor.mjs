@@ -480,7 +480,7 @@ export function createProcessor({
     // M1: the entry of a program learned without a fingerprint takes this program's key and fingerprints.
     function upgradeKnown(entry, oldKey, at) {
         const row = knownRow(entry, at);
-        if (oldKey && oldKey !== row.key) {
+        if (oldKey) {
             store.upgradeKnown(entry.agent, oldKey, row);
             unindexKnown(entry.agent, oldKey);
         } else {
@@ -659,7 +659,7 @@ export function createProcessor({
         let counted = true;
         if (decision.action === 'learn') {
             // A late fingerprint for an entry learned by path: the entry takes the key and the fingerprint (no second entry).
-            if (decision.upgrade && !knownApi(entry.agent).exact(entry.key)) { upgradeKnown(entry, decision.upgrade.key, at); counted = true; }
+            if (decision.upgrade) { upgradeKnown(entry, decision.upgrade.key, at); counted = true; }
             else counted = addKnown(entry, at);
         } else if (decision.action === 'known') {
             if (decision.upgrade) upgradeKnown(entry, decision.upgrade.key, at);
@@ -691,7 +691,11 @@ export function createProcessor({
         entry.provisional = false;
         provisional.delete(entry.idKey);
         entry.key = baseline.programKey(entry.program);
-        judge(entry, agentRow(entry.agent, at), at);
+        const row = agentRow(entry.agent, at);
+        // As in `finalize`: the fingerprint rules see the normal list as it was before this answer changes it (R7(a), R9).
+        const sha = entry.program.exe?.fingerprint?.sha256;
+        const hits = sha ? [...rules.evaluateFingerprintRules(entry.program, 'exe', sha, ctxFor(entry.agent, entry.program, row))] : [];
+        judge(entry, row, at, hits);
     }
 
     // What a `changed` record publishes is taken over (B1). The Router's record never carries fingerprints. Within one
@@ -956,9 +960,11 @@ export function createProcessor({
             return;
         }
         // Late: the program was judged without it. A program that was known only by its path is judged again (B3).
-        if (which === 'exe' && entry.provisional) rejudge(entry, at);
+        // Its fingerprint rules ran inside the re-judge, against the list as it was before the answer.
+        const rejudged = which === 'exe' && entry.provisional;
+        if (rejudged) rejudge(entry, at);
         // The fingerprint rules still apply (R9, R7(a)).
-        if (fingerprint.sha256) {
+        if (fingerprint.sha256 && !rejudged) {
             const row = agentRow(entry.agent, at);
             for (const hit of rules.evaluateFingerprintRules(entry.program, which, fingerprint.sha256, ctxFor(entry.agent, entry.program, row))) {
                 raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
