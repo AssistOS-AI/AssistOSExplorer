@@ -110,7 +110,8 @@ function changedAgainst(program, known) {
 
 // The executable has a path and no answer for its fingerprint yet (a final `unavailable` answer is an answer).
 function awaited(program) {
-    return !program?.exe?.fingerprint && pathOf(program?.exe) !== null;
+    return (!program?.exe?.fingerprint && pathOf(program?.exe) !== null)
+        || (program?.script?.status === 'found' && !program.script.fingerprint && pathOf(program.script) !== null);
 }
 
 function samePaths(program, item) {
@@ -122,15 +123,20 @@ function samePaths(program, item) {
 // fingerprint is still awaited (the settle window). Treated as known until the answer arrives; the processor judges the
 // program again then. A final "unavailable" answer is not "awaited" (see `unverifiable`).
 function knownByPath(program, known) {
-    if (program?.exe?.fingerprint) return false;
-    return known.some((item) => samePaths(program, item));
+    if (!awaited(program)) return false;
+    const exeSha = fingerprintOf(program?.exe);
+    const scriptSha = fingerprintOf(program?.script);
+    return known.some((item) => samePaths(program, item)
+        && !(exeSha && item.exeSha256 && exeSha !== item.exeSha256)
+        && !(scriptSha && item.scriptSha256 && scriptSha !== item.scriptSha256));
 }
 
 // Same paths as a known program that has a fingerprint, while the Router said that this executable will never get one:
 // the file may have been replaced, and nothing can show it was not.
 function unverifiable(program, known) {
-    if (!fingerprintFinal(program?.exe)) return false;
-    return known.some((item) => samePaths(program, item) && Boolean(item.exeSha256));
+    return known.some((item) => samePaths(program, item)
+        && ((fingerprintFinal(program?.exe) && Boolean(item.exeSha256))
+            || (fingerprintFinal(program?.script) && Boolean(item.scriptSha256))));
 }
 
 // A known program learned before its executable had a fingerprint (an entry with the same paths and no executable
@@ -138,9 +144,12 @@ function unverifiable(program, known) {
 // program's fingerprints instead of raising. An entry that has an executable fingerprint is never replaced.
 function upgradable(program, known) {
     const exeSha = fingerprintOf(program?.exe);
-    if (exeSha === null) return null;
     const scriptSha = fingerprintOf(program?.script);
-    return known.find((item) => samePaths(program, item) && !item.exeSha256 && !(item.scriptSha256 && item.scriptSha256 !== scriptSha)) || null;
+    return known.find((item) => samePaths(program, item)
+        && (program?.script?.status !== 'found' || !item.key || item.key.includes('|script=path:') || item.key.includes('|script=sha256:'))
+        && !(exeSha && item.exeSha256 && item.exeSha256 !== exeSha)
+        && !(scriptSha && item.scriptSha256 && item.scriptSha256 !== scriptSha)
+        && ((exeSha && !item.exeSha256) || (scriptSha && !item.scriptSha256))) || null;
 }
 
 // Where the scan entries are a finding (plan 4.3 "Further entries"): a strict agent's own process tree.
@@ -161,10 +170,10 @@ export function decide(program, state) {
     // A program matched by a key made from its path alone, while its executable fingerprint is still awaited, is judged again
     // when the late answer arrives: the entry then takes the fingerprint (or the file is found to have changed).
     const sameName = program?.name && program.name !== '***' ? (known?.byName?.(program.name) || []) : [];
-    if (known?.exact?.(key) && fingerprintFinal(program.exe)) {
+    if (known?.exact?.(key) && (fingerprintFinal(program.exe) || fingerprintFinal(program.script))) {
         // A path-only entry learned while the answer was awaited: the Router's final reason is recorded on it, so that a later
         // fingerprint of that path is judged as for any entry learned for a final reason.
-        const item = sameName.find((candidate) => candidate.key === key && !candidate.exeSha256 && !candidate.exeUnavailable);
+        const item = sameName.find((candidate) => candidate.key === key && ((fingerprintFinal(program.exe) && !candidate.exeSha256 && !candidate.exeUnavailable) || (fingerprintFinal(program.script) && !candidate.scriptSha256 && !candidate.scriptUnavailable)));
         if (item) return { action: 'known', reason: 'known-final-reason-recorded', upgrade: { key } };
     }
     if (known?.exact?.(key)) return awaited(program) ? { action: 'known', reason: 'known', provisional: true } : { action: 'known', reason: 'known' };
@@ -178,8 +187,8 @@ export function decide(program, state) {
         // and the entry then takes it (no second entry is left behind). An entry learned for a final reason is not replaced.
         if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };
         const provisional = awaited(program);
-        const upgrade = provisional ? null : upgradable(program, sameName);
-        if (upgrade && !upgrade.exeUnavailable) return { action: 'learn', reason: 'learning', upgrade: { key: upgrade.key ?? null } };
+        const upgrade = upgradable(program, sameName);
+        if (upgrade && !upgrade.exeUnavailable && !upgrade.scriptUnavailable) return { action: 'learn', reason: 'learning', upgrade: { key: upgrade.key ?? null }, provisional };
         return provisional ? { action: 'learn', reason: 'learning', provisional: true } : { action: 'learn', reason: 'learning' };
     }
     if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };
@@ -189,7 +198,7 @@ export function decide(program, state) {
     }
     if (changedAgainst(program, sameName)) return entry('program-changed', 'file-fingerprint-changed');
     const upgrade = upgradable(program, sameName);
-    if (upgrade && upgrade.exeUnavailable) {
+    if (upgrade && ((fingerprintOf(program.exe) && upgrade.exeUnavailable) || (fingerprintOf(program.script) && upgrade.scriptUnavailable))) {
         // Learned path-only because the Router said it would never fingerprint the file (too large, budget, queue full):
         // a fingerprint now means the file may have been replaced. The entry is still updated, so later runs are quiet (D1).
         const reason = 'known-path-unavailable-now-fingerprinted';

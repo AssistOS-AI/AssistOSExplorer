@@ -344,6 +344,7 @@ export class SecurityMonitorFindings {
             message = stopOutcomeMessage(result.outcome, result.code);
             warn = result.outcome !== STOP_OUTCOMES.disabled;
             if (!result.recorded) message = `${message} ${STOP_MESSAGES.unrecorded}`;
+            else if (!result.applied) { message = `${message} ${STOP_MESSAGES.ignored}`; warn = true; }
         }
         this.setFlow(finding.id, { state: 'result', message, warn });
         this.setStatus(message);

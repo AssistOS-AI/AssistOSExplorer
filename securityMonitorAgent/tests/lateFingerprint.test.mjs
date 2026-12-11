@@ -204,3 +204,62 @@ test('a late final answer is recorded on the entry learned path-only: a later ru
     w.feed([w.stream.started(program(11, { name: 'tool', exe: EXE, fingerprint: SHA_A }))]);
     assert.deepEqual(w.rulesNoR7(), ['program-unverifiable/medium']);
 });
+
+test('late script fingerprint upgrades learning and detects a later changed script', async (t) => {
+    const w = await rig(t);
+    const script = { status: 'found', path: '/opt/app/main.js', location: 'code' };
+    const first = program(40, { name: 'node', fingerprint: SHA_A, script });
+    w.settle(first);
+    w.feed([w.stream.fingerprint(first, 'script', SHA_A)]);
+    assert.equal(w.store.loadKnown()[0].scriptSha256, SHA_A);
+    w.endLearning();
+    const next = program(41, { name: 'node', fingerprint: SHA_A, script });
+    w.settle(next);
+    assert.deepEqual(w.rulesNoR7(), []);
+    w.feed([w.stream.fingerprint(next, 'script', SHA_B)]);
+    assert.ok(w.rulesNoR7().includes('program-changed/medium'));
+});
+
+test('snapshot adopts changed facts and handles late fingerprint once', async (t) => {
+    const requests = [];
+    const w = await rig(t, { scans: { request: (r) => { requests.push(r.which); return { events: [] }; } } });
+    const first = program(50, { name: 'tool', exe: EXE });
+    w.settle(first);
+    const changed = structuredClone(first);
+    changed.exe.deleted = true;
+    changed.exe.fingerprint = { sha256: SHA_A, bytes: 10 };
+    w.feed([w.stream.gap({}), w.stream.snapshot([changed]), w.stream.snapshot([changed])]);
+    const findings = w.store.listFindings({ rule: 'R1' });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].count, 1);
+    assert.deepEqual(requests, ['exe']);
+    assert.equal(first.exe.fingerprint, undefined);
+});
+
+test('late unavailable script is recorded and a later hash is unverifiable', async (t) => {
+    const w = await rig(t);
+    const script = { status: 'found', path: '/opt/app/main.js', location: 'code' };
+    const first = program(60, { name: 'node', fingerprint: SHA_A, script });
+    w.settle(first);
+    w.feed([w.stream.unavailable(first, 'script', 'too-large')]);
+    assert.equal(w.store.loadKnown()[0].scriptUnavailable, 'too-large');
+    w.endLearning();
+    const next = program(61, { name: 'node', fingerprint: SHA_A, script: { ...script, fingerprint: { sha256: SHA_B, bytes: 10 } } });
+    w.feed([w.stream.started(next)]);
+    assert.ok(w.rulesNoR7().includes('program-unverifiable/medium'));
+    assert.equal(w.store.loadKnown()[0].scriptSha256, SHA_B);
+});
+
+test('two late fingerprints upgrade one learning entry in either order', async (t) => {
+    for (const order of [['exe', 'script'], ['script', 'exe']]) {
+        const w = await rig(t);
+        const script = { status: 'found', path: '/opt/app/main.js', location: 'code' };
+        const prog = program(90, { name: 'node', exe: '/usr/bin/node', script });
+        w.settle(prog);
+        for (const which of order) w.feed([w.stream.fingerprint(prog, which, which === 'exe' ? SHA_A : SHA_B)]);
+        const rows = w.store.loadKnown();
+        assert.equal(rows.length, 1, order.join(','));
+        assert.equal(rows[0].exeSha256, SHA_A);
+        assert.equal(rows[0].scriptSha256, SHA_B);
+    }
+});

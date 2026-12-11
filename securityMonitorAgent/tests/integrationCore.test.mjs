@@ -243,8 +243,8 @@ test('a disabled agent that comes back raises a High finding, which opens again 
     const stream = createStream({ at: clock.now() });
     core.processor.processBatch(asItems([stream.started({ ...program(6, { agent: AGENT, name: 'xmrig', exe: '/usr/bin/xmrig', fingerprint: 'b'.repeat(64) }) })]));
     const [miner] = core.store.listFindings({ rule: 'R3' });
-    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_requested' });
-    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_outcome', outcome: 'disabled' });
+    const firstStop = await call('security_monitor_finding_update', { id: miner.id, action: 'stop_requested' });
+    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_outcome', requestId: firstStop.requestId, outcome: 'disabled' });
     // The agent is seen again after the grace time.
     clock.advance(STOP_GRACE_MS + 1000);
     stream.set(clock.now());
@@ -254,9 +254,9 @@ test('a disabled agent that comes back raises a High finding, which opens again 
 
     // The administrator dismisses it, stops the agent again, and it comes back again: a new occurrence of the same finding.
     await call('security_monitor_finding_update', { id: again.id, action: 'dismiss' });
-    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_requested' });
+    const secondStop = await call('security_monitor_finding_update', { id: miner.id, action: 'stop_requested' });
     clock.advance(1000);
-    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_outcome', outcome: 'disabled' });
+    await call('security_monitor_finding_update', { id: miner.id, action: 'stop_outcome', requestId: secondStop.requestId, outcome: 'disabled' });
     clock.advance(STOP_GRACE_MS + 1000);
     stream.set(clock.now());
     core.processor.processBatch(asItems([stream.started(program(10, { agent: AGENT, name: 'back-again', exe: '/usr/bin/back2', fingerprint: 'f'.repeat(64) }))]));

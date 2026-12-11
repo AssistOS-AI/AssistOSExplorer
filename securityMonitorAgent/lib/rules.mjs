@@ -288,6 +288,11 @@ function idKey(id) {
 export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6_THRESHOLD_SECONDS } = {}) {
     const series = new Map();
     let latest = 0;
+    let undo = null;
+    let oldLatest = 0;
+    function remember(key) {
+        if (undo && !undo.has(key)) undo.set(key, series.has(key) ? series.get(key).map((point) => ({ ...point })) : null);
+    }
 
     function prune(points) {
         const edge = points[points.length - 1].at - windowMs;
@@ -297,6 +302,15 @@ export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6
     }
 
     return {
+        beginTransaction() { undo = new Map(); oldLatest = latest; },
+        commitTransaction() { undo = null; },
+        rollbackTransaction() {
+            for (const [key, points] of undo || []) {
+                if (points === null) series.delete(key); else series.set(key, points);
+            }
+            latest = oldLatest;
+            undo = null;
+        },
         add(samples, at) {
             if (!Array.isArray(samples) || !Number.isFinite(at)) return;
             latest = Math.max(latest, at);
@@ -305,6 +319,7 @@ export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6
                 const cpu = Number(sample[3]);
                 if (!Number.isFinite(cpu)) continue;
                 const key = idKey(sample);
+                remember(key);
                 let points = series.get(key);
                 if (!points) {
                     points = [];
@@ -319,7 +334,7 @@ export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6
                 prune(points);
             }
             for (const [key, points] of series) {
-                if (latest - points[points.length - 1].at > windowMs) series.delete(key);
+                if (latest - points[points.length - 1].at > windowMs) { remember(key); series.delete(key); }
             }
         },
         busy(id) {
@@ -339,6 +354,7 @@ export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6
             return used >= thresholdSeconds;
         },
         forget(id) {
+            remember(idKey(id));
             series.delete(idKey(id));
         },
     };

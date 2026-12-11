@@ -152,6 +152,10 @@
               "not_sent"
             ]
           },
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
           "code": {
             "type": "string",
             "maxLength": 64

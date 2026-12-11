@@ -7,6 +7,11 @@ import { Element, deferred, finding, flush, installDocument, makeRoot } from './
 
 const ALLOWED_TAGS = new Set(['tr', 'td', 'span', 'button', 'dl', 'dt', 'dd', 'section', 'h2', 'h3', 'h4', 'header', 'pre', 'p', 'ul', 'li', 'textarea']);
 
+function stopAnswer(args) {
+    if (args.action === 'stop_requested') return { requestId: 'request-1', finding: { agent: finding().agent, stop: { requestId: 'request-1', target: finding().owner } } };
+    return { ok: true, applied: true };
+}
+
 function setup(t, { findings = [finding()], callMonitor, disable } = {}) {
     const created = installDocument(t);
     const root = makeRoot({ 'findings-filters': 'div', 'findings-rows': 'tbody', 'findings-empty': 'p', 'finding-detail': 'article' });
@@ -17,7 +22,7 @@ function setup(t, { findings = [finding()], callMonitor, disable } = {}) {
         callMonitor: callMonitor || (async (name, args) => {
             calls.push([name, args]);
             if (name === 'security_monitor_findings_list') return { ok: true, findings: state.findings.filter((item) => item.status === args.status) };
-            return { ok: true };
+            return stopAnswer(args);
         }),
         disable: disable || (async () => ({ status: 200, ok: true, data: { ok: true } })),
         setStatus: (message) => statuses.push(message),
@@ -169,7 +174,7 @@ test('confirmed press: audit write, then the Marketplace call, then the outcome;
     const env = setup(t, {
         callMonitor: async (name, args) => {
             order.push(`${name}:${args.action || args.status}`);
-            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : { ok: true };
+            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : stopAnswer(args);
         },
         disable: async (body) => { order.push(`marketplace:${body.action}`); return { status: 200, ok: true, data: { ok: true } }; },
     });
@@ -207,7 +212,7 @@ test('when the outcome cannot be written the page says the entry stays "outcome 
     const env = setup(t, {
         callMonitor: async (name, args) => {
             if (args.action === 'stop_outcome') throw new Error('monitor down');
-            return name.endsWith('_list') ? { ok: true, findings: [finding({ stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: '', outcomeAt: null } })] } : { ok: true };
+            return name.endsWith('_list') ? { ok: true, findings: [finding({ stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: '', outcomeAt: null } })] } : stopAnswer(args);
         },
     });
     await select(env);
@@ -223,7 +228,7 @@ test('when the audit write fails nothing is sent to the Marketplace and the admi
     const env = setup(t, {
         callMonitor: async (name, args) => {
             if (args.action === 'stop_requested') throw new Error('monitor down');
-            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : { ok: true };
+            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : stopAnswer(args);
         },
         disable: async (body) => { marketplace.push(body); return { status: 200, ok: true, data: {} }; },
     });

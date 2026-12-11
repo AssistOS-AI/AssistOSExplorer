@@ -64,23 +64,38 @@ function outcomeOf(result) {
 export async function runStop(finding, { callMonitor, disable }) {
     const eligibility = stopEligibility(finding);
     if (!eligibility.allowed) return { phase: 'refused', outcome: null, recorded: false, message: eligibility.reason };
+    let requestId;
+    let target;
     try {
-        await callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, 'stop_requested'));
+        const request = await callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, 'stop_requested'));
+        requestId = request?.requestId;
+        target = stopEligibility({ agent: request?.finding?.agent, owner: request?.finding?.stop?.target });
+        if (typeof requestId !== 'string' || !requestId || request?.finding?.stop?.requestId !== requestId) throw new Error('Invalid stop request response.');
+        if (!target.allowed || JSON.stringify(target.body) !== JSON.stringify(eligibility.body)) {
+            let recorded = false;
+            try {
+                const result = await callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, 'stop_outcome', { requestId, outcome: STOP_OUTCOMES.notSent }));
+                recorded = result?.applied === true;
+            } catch { /* No Marketplace call was made. */ }
+            return { phase: 'refused', outcome: null, recorded, message: 'The stop target changed. Nothing was sent to Ploinky; refresh the finding before retrying.' };
+        }
     } catch (error) {
         return { phase: 'audit', outcome: null, recorded: false, message: STOP_MESSAGES.auditFailed, error };
     }
     let outcome;
     let code = '';
     try {
-        ({ outcome, code } = outcomeOf(await disable(eligibility.body)));
+        ({ outcome, code } = outcomeOf(await disable(target.body)));
     } catch (error) {
         outcome = error instanceof MarketplaceSendError && error.sent === false ? STOP_OUTCOMES.notSent : STOP_OUTCOMES.noAnswer;
     }
     let recorded = true;
+    let applied = false;
     try {
-        await callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, 'stop_outcome', { outcome, ...(code ? { code } : {}) }));
+        const result = await callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, 'stop_outcome', { requestId, outcome, ...(code ? { code } : {}) }));
+        applied = result?.applied === true;
     } catch {
         recorded = false;
     }
-    return { phase: 'done', outcome, code, recorded };
+    return { phase: 'done', outcome, code, recorded, applied };
 }

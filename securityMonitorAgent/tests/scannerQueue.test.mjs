@@ -237,3 +237,55 @@ test('requests made before start() finished are not duplicated by the reload, an
     assert.equal(second.server.requests.length, 1, 'one hand-over for the file');
     assert.equal(second.scans.stats.scanned, 1);
 });
+
+test('a finding joining a clean lease without keep gets a durable copy job', async (t) => {
+    const rig = rigOf(t, tempDir(t, 'sm-lease-copy-'));
+    const file = files(1)[0];
+    const run = await rig.start({ entries: new Map([[keyOf(ID(302), 'script'), file]]) });
+    await run.worker.once();
+    ask(run, rig.clock, programOf(301, file.sha256));
+    const lease = run.scans.next({ available: true, ruleSetVersion: 'forge-test:aaaa' }).job;
+    assert.equal(lease.keep, false);
+    const finding = run.core.store.upsertFinding({ agent: AGENT, rule: 'R2', key: 'lease', severity: 'high', title: 't', at: rig.clock.now() });
+    ask(run, rig.clock, programOf(302, file.sha256), 'script', { findingIds: [Number(finding.id)] });
+    await run.scans.report({ jobId: lease.jobId, outcome: 'scanned', rulesVersion: 'forge-test:aaaa', bytes: file.size, matches: [] });
+    assert.equal(run.rows().length, 1);
+    assert.equal(await run.drain(), 1);
+    assert.equal(run.scans.evidence.has(file.sha256), true);
+    assert.deepEqual(run.scans.evidence.linkedFindings(file.sha256), [Number(finding.id)]);
+});
+
+test('scanner rollback restores an existing lease and discards new queued requests', async (t) => {
+    const rig = rigOf(t, tempDir(t, 'sm-scan-rollback-'));
+    const [file, other] = files(2);
+    const run = await rig.start();
+    await run.worker.once();
+    ask(run, rig.clock, programOf(401, file.sha256));
+    const lease = run.scans.next({ available: true, ruleSetVersion: 'forge-test:aaaa' }).job;
+    run.scans.beginTransaction();
+    assert.throws(() => run.core.store.transaction(() => {
+        ask(run, rig.clock, programOf(402, file.sha256));
+        ask(run, rig.clock, programOf(403, other.sha256));
+        throw new Error('rollback');
+    }), /rollback/);
+    run.scans.rollbackTransaction();
+    assert.equal(run.scans.health().inFlight, 1);
+    assert.equal(run.scans.health().queued, 0);
+    assert.equal(JSON.parse(run.rows()[0].requesters).length, 1);
+    assert.equal(lease.ids.length, 1);
+});
+
+test('lease-time cached overflow with a finding obtains and links a copy', async (t) => {
+    const rig = rigOf(t, tempDir(t, 'sm-overflow-copy-'));
+    const file = files(1)[0];
+    const entries = new Map([[keyOf(ID(501), 'script'), file], [keyOf(ID(502), 'script'), file]]);
+    const run = await rig.start({ entries, options: { requestersPerJob: 1 } });
+    await run.worker.once();
+    ask(run, rig.clock, programOf(501, file.sha256));
+    const finding = run.core.store.upsertFinding({ agent: AGENT, rule: 'R2', key: 'overflow', severity: 'high', title: 't', at: rig.clock.now() });
+    ask(run, rig.clock, programOf(502, file.sha256), 'script', { findingIds: [Number(finding.id)] });
+    assert.equal(await run.drain(), 2);
+    assert.equal(run.scans.evidence.has(file.sha256), true);
+    assert.deepEqual(run.scans.evidence.linkedFindings(file.sha256), [Number(finding.id)]);
+    assert.equal(run.rows().length, 0);
+});

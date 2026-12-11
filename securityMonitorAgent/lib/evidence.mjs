@@ -149,7 +149,16 @@ export function createEvidenceStore({
         return Number(stmt(`SELECT COALESCE(SUM(bytes), 0) AS n FROM evidence e WHERE ${PROTECTED}`).get().n);
     }
 
+    const reserved = new Set();
+    let pending = Promise.resolve();
+    function exclusive(fn) {
+        const result = pending.then(fn);
+        pending = result.catch(() => {});
+        return result;
+    }
+
     function link(sha256, findingIds) {
+        if (reserved.has(sha256)) return 0;
         let linked = 0;
         for (const id of findingIds || []) {
             const number = Number(id);
@@ -161,15 +170,108 @@ export function createEvidenceStore({
 
     async function unlinkFiles(shas) {
         for (const sha256 of shas) {
-            try { await fsImpl.rm(pathOf(sha256), { force: true }); } catch { /* reconcile finds it later */ }
+            try { await fsImpl.rm(pathOf(sha256), { force: true }); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
         }
+    }
+
+    async function adoptLocked({ scratchName, sha256, bytes, which = null, context = null, rulesVersion = null, findingIds = [] }) {
+        checkSha(sha256);
+        if (!SCRATCH_NAME.test(String(scratchName))) throw new MonitorError('bad_request', 'Not a scratch file name.');
+        const source = path.join(scratchDir, scratchName);
+        const drop = async () => { try { await fsImpl.rm(source, { force: true }); } catch { /* the worker purges at start */ } };
+        let stat;
+        try { stat = await fsImpl.lstat(source); } catch { return { state: 'invalid', evicted: [], reason: 'missing' }; }
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size !== Number(bytes) || !Number.isSafeInteger(stat.size)) {
+            await drop();
+            return { state: 'invalid', evicted: [], reason: 'not-a-plain-file-of-the-reported-size' };
+        }
+        await ensure();
+        const at = now();
+        let outcome;
+        transaction(() => {
+            const existing = stmt('SELECT * FROM evidence WHERE sha256 = ?').get(sha256);
+            if (existing) {
+                stmt('UPDATE evidence SET touched_at = ?, rules_version = COALESCE(?, rules_version) WHERE sha256 = ?').run(at, rulesVersion, sha256);
+                link(sha256, findingIds);
+                outcome = { state: 'exists', evicted: [] };
+                return;
+            }
+            const used = totalBytes();
+            const need = stat.size;
+            let free = limitBytes - used;
+            const evicted = [];
+            if (need > limitBytes) {
+                outcome = { state: 'storage-full', evicted: [], reason: 'larger-than-the-limit' };
+                return;
+            }
+            if (free < need) {
+                // Oldest first, never a copy tied to an open finding. The candidates are chosen before anything is deleted,
+                // so a refusal evicts nothing.
+                const candidates = stmt(`SELECT sha256, bytes FROM evidence e WHERE NOT ${PROTECTED} ORDER BY touched_at, stored_at, sha256`).all();
+                for (const candidate of candidates) {
+                    if (free >= need) break;
+                    evicted.push(candidate.sha256);
+                    free += Number(candidate.bytes);
+                }
+                if (free < need) {
+                    outcome = { state: 'storage-full', evicted: [], reason: 'protected-copies-fill-the-limit' };
+                    return;
+                }
+            }
+            outcome = { state: 'stored', evicted };
+        });
+        if (outcome.state === 'storage-full') { await drop(); return outcome; }
+        if (outcome.state === 'exists') { await drop(); return outcome; }
+        for (const oldSha of outcome.evicted) {
+            // Recheck protection after every await, then reserve before yielding to the filesystem.
+            const candidate = stmt(`SELECT sha256 FROM evidence e WHERE sha256 = ? AND NOT ${PROTECTED}`).get(oldSha);
+            if (!candidate) { await drop(); return { state: 'storage-full', evicted: [], reason: 'protected-copies-fill-the-limit' }; }
+            await removeLocked(oldSha);
+        }
+        reserved.add(sha256);
+        try {
+            transaction(() => {
+                stmt('INSERT INTO evidence (sha256, bytes, stored_at, touched_at, rules_version, which, context) VALUES (?, ?, ?, ?, ?, ?, ?)')
+                    .run(sha256, stat.size, at, at, rulesVersion, which, json(context));
+                reserved.delete(sha256);
+                link(sha256, findingIds);
+                reserved.add(sha256);
+            });
+            // Mode first, then the move: the file never exists in the evidence area with other rights.
+            await fsImpl.chmod(source, 0o600);
+            await fsImpl.rename(source, pathOf(sha256));
+        } catch (error) {
+            transaction(() => {
+                stmt('DELETE FROM evidence WHERE sha256 = ?').run(sha256);
+                stmt('DELETE FROM evidence_findings WHERE sha256 = ?').run(sha256);
+            });
+            await drop();
+            return { state: 'invalid', evicted: outcome.evicted, reason: `move-failed:${error?.code || 'error'}` };
+        } finally { reserved.delete(sha256); }
+        return outcome;
+        }
+
+
+
+    async function removeLocked(sha256) {
+        checkSha(sha256);
+        reserved.add(sha256);
+        try {
+            await unlinkFiles([sha256]);
+            let removed = false;
+            transaction(() => {
+                removed = Number(stmt('DELETE FROM evidence WHERE sha256 = ?').run(sha256).changes) > 0;
+                stmt('DELETE FROM evidence_findings WHERE sha256 = ?').run(sha256);
+            });
+            return removed;
+        } finally { reserved.delete(sha256); }
     }
 
     const api = {
         dir,
         pathOf,
         ensure,
-        has: (sha256) => Boolean(stmt('SELECT 1 AS found FROM evidence WHERE sha256 = ?').get(checkSha(sha256))),
+        has: (sha256) => !reserved.has(checkSha(sha256)) && Boolean(stmt('SELECT 1 AS found FROM evidence WHERE sha256 = ?').get(sha256)),
         get: (sha256) => rowFrom(stmt('SELECT * FROM evidence WHERE sha256 = ?').get(checkSha(sha256))),
         list: ({ limit = 500 } = {}) => stmt('SELECT * FROM evidence ORDER BY stored_at, sha256 LIMIT ?').all(limit).map(rowFrom),
         // Copies whose last scan used another rule-set version (or none).
@@ -188,88 +290,10 @@ export function createEvidenceStore({
         // Moves the scratch file `scratchName` into the evidence area, or says why it cannot be kept. `findingIds` are the
         // findings the copy is tied to. Returns { state: 'stored' | 'exists' | 'storage-full' | 'invalid', evicted: [sha256] }.
         // A scratch file is removed in every case, so nothing is left behind by a refusal.
-        async adopt({ scratchName, sha256, bytes, which = null, context = null, rulesVersion = null, findingIds = [] }) {
-            checkSha(sha256);
-            if (!SCRATCH_NAME.test(String(scratchName))) throw new MonitorError('bad_request', 'Not a scratch file name.');
-            const source = path.join(scratchDir, scratchName);
-            const drop = async () => { try { await fsImpl.rm(source, { force: true }); } catch { /* the worker purges at start */ } };
-            let stat;
-            try { stat = await fsImpl.lstat(source); } catch { return { state: 'invalid', evicted: [], reason: 'missing' }; }
-            if (!stat.isFile() || stat.nlink !== 1 || stat.size !== Number(bytes) || !Number.isSafeInteger(stat.size)) {
-                await drop();
-                return { state: 'invalid', evicted: [], reason: 'not-a-plain-file-of-the-reported-size' };
-            }
-            await ensure();
-            const at = now();
-            let outcome;
-            transaction(() => {
-                const existing = stmt('SELECT * FROM evidence WHERE sha256 = ?').get(sha256);
-                if (existing) {
-                    stmt('UPDATE evidence SET touched_at = ?, rules_version = COALESCE(?, rules_version) WHERE sha256 = ?').run(at, rulesVersion, sha256);
-                    link(sha256, findingIds);
-                    outcome = { state: 'exists', evicted: [] };
-                    return;
-                }
-                const used = totalBytes();
-                const need = stat.size;
-                let free = limitBytes - used;
-                const evicted = [];
-                if (need > limitBytes) {
-                    outcome = { state: 'storage-full', evicted: [], reason: 'larger-than-the-limit' };
-                    return;
-                }
-                if (free < need) {
-                    // Oldest first, never a copy tied to an open finding. The candidates are chosen before anything is deleted,
-                    // so a refusal evicts nothing.
-                    const candidates = stmt(`SELECT sha256, bytes FROM evidence e WHERE NOT ${PROTECTED} ORDER BY touched_at, stored_at, sha256`).all();
-                    for (const candidate of candidates) {
-                        if (free >= need) break;
-                        evicted.push(candidate.sha256);
-                        free += Number(candidate.bytes);
-                    }
-                    if (free < need) {
-                        outcome = { state: 'storage-full', evicted: [], reason: 'protected-copies-fill-the-limit' };
-                        return;
-                    }
-                    for (const evictedSha of evicted) {
-                        stmt('DELETE FROM evidence WHERE sha256 = ?').run(evictedSha);
-                        stmt('DELETE FROM evidence_findings WHERE sha256 = ?').run(evictedSha);
-                    }
-                }
-                stmt('INSERT INTO evidence (sha256, bytes, stored_at, touched_at, rules_version, which, context) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                    .run(sha256, need, at, at, rulesVersion, which, json(context));
-                link(sha256, findingIds);
-                outcome = { state: 'stored', evicted };
-            });
-            if (outcome.state === 'storage-full') { await drop(); return outcome; }
-            if (outcome.state === 'exists') { await drop(); return outcome; }
-            await unlinkFiles(outcome.evicted);
-            try {
-                // Mode first, then the move: the file never exists in the evidence area with other rights.
-                await fsImpl.chmod(source, 0o600);
-                await fsImpl.rename(source, pathOf(sha256));
-            } catch (error) {
-                transaction(() => {
-                    stmt('DELETE FROM evidence WHERE sha256 = ?').run(sha256);
-                    stmt('DELETE FROM evidence_findings WHERE sha256 = ?').run(sha256);
-                });
-                await drop();
-                return { state: 'invalid', evicted: outcome.evicted, reason: `move-failed:${error?.code || 'error'}` };
-            }
-            return outcome;
-        },
+        async adopt(args) { return exclusive(() => adoptLocked(args)); },
 
-        // One copy: the row, its links and the file. An admin's deletion and the retention both come here.
-        async remove(sha256) {
-            checkSha(sha256);
-            let removed = false;
-            transaction(() => {
-                removed = Number(stmt('DELETE FROM evidence WHERE sha256 = ?').run(sha256).changes) > 0;
-                stmt('DELETE FROM evidence_findings WHERE sha256 = ?').run(sha256);
-            });
-            await unlinkFiles([sha256]);
-            return removed;
-        },
+        async remove(sha256) { return exclusive(() => removeLocked(sha256)); },
+
 
         // Copies older than the retention, whatever their findings say (D14: deleted after 90 days).
         async purgeExpired(retentionDays, at = now(), onRemoved = null) {

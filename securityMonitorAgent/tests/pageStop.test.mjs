@@ -95,7 +95,7 @@ function harness({ answer, auditFails = false, outcomeFails = false } = {}) {
             events.push(['monitor', name, args]);
             if (auditFails && args.action === 'stop_requested') throw new Error('monitor down');
             if (outcomeFails && args.action === 'stop_outcome') throw new Error('monitor down');
-            return { ok: true };
+            return args.action === 'stop_requested' ? { requestId: 'request-1', finding: { agent: finding().agent, stop: { requestId: 'request-1', target: finding().owner } } } : { applied: true };
         },
         disable: async (body) => {
             events.push(['marketplace', body]);
@@ -113,7 +113,7 @@ test('stop flow order: the audit write comes before the Marketplace call, the ou
     assert.deepEqual(labels(run.events), ['monitor:stop_requested', 'marketplace:disable_agent', 'monitor:stop_outcome']);
     assert.deepEqual(run.events[0], ['monitor', 'security_monitor_finding_update', { id: 'f-1', action: 'stop_requested' }]);
     assert.deepEqual(run.events[1], ['marketplace', BODY]);
-    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', outcome: 'disabled' });
+    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', requestId: 'request-1', outcome: 'disabled' });
     assert.deepEqual([result.phase, result.outcome, result.recorded], ['done', 'disabled', true]);
 });
 
@@ -123,6 +123,26 @@ test('an audit write that fails ends the flow before any Marketplace call', asyn
     assert.deepEqual(labels(run.events), ['monitor:stop_requested']);
     assert.equal(result.phase, 'audit');
     assert.equal(result.message, STOP_MESSAGES.auditFailed);
+});
+
+test('a changed server target is never sent after the administrator confirmed a different target', async () => {
+    const calls = [];
+    const result = await runStop(current(), {
+        callMonitor: async (name, args) => {
+            calls.push(args);
+            if (args.action === 'stop_requested') return { requestId: 'request-1', finding: { agent: finding().agent, stop: { requestId: 'request-1', target: { ...finding().owner, instance: 'new-instance' } } } };
+            return { applied: true };
+        },
+        disable: async () => { throw new Error('must not disable'); },
+    });
+    assert.equal(result.phase, 'refused');
+    assert.deepEqual(calls.map((args) => args.action), ['stop_requested', 'stop_outcome']);
+    assert.equal(calls[1].outcome, 'not_sent');
+});
+
+test('a missing correlation response never reaches the Marketplace', async () => {
+    const result = await runStop(current(), { callMonitor: async () => ({ ok: true }), disable: async () => { throw new Error('must not disable'); } });
+    assert.equal(result.phase, 'audit');
 });
 
 test('a finding without a button reaches neither the monitor nor the Marketplace', async () => {
@@ -138,7 +158,7 @@ test('stale_target (409): the finding is about an earlier instance; the outcome 
     const run = harness({ answer: { status: 409, ok: false, data: { ok: false, error: 'stale_target', message: 'A different instance of this agent is running now.' } } });
     const result = await runStop(current(), run);
     assert.deepEqual(labels(run.events), ['monitor:stop_requested', 'marketplace:disable_agent', 'monitor:stop_outcome']);
-    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', outcome: 'stale_target', code: 'stale_target' });
+    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', requestId: 'request-1', outcome: 'stale_target', code: 'stale_target' });
     assert.equal(result.outcome, 'stale_target');
 });
 
@@ -146,7 +166,7 @@ test('agent_instance_not_found (409) is its own outcome, and the code is read fr
     const run = harness({ answer: { status: 409, ok: false, data: { ok: false, error: 'agent_instance_not_found' } } });
     const result = await runStop(current(), run);
     assert.equal(result.outcome, 'instance_not_found');
-    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', outcome: 'instance_not_found', code: 'agent_instance_not_found' });
+    assert.deepEqual(run.events[2][2], { id: 'f-1', action: 'stop_outcome', requestId: 'request-1', outcome: 'instance_not_found', code: 'agent_instance_not_found' });
 });
 
 test('a 409 with another code, a 400 and a 403 are "refused" and keep their code', async () => {

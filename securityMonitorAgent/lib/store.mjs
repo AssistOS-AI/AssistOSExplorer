@@ -159,6 +159,10 @@ ALTER TABLE findings ADD COLUMN context TEXT;`,
             }
         },
     }),
+    Object.freeze({
+        name: 'core-007-known-script-unavailable',
+        sql: 'ALTER TABLE known_programs ADD COLUMN script_unavailable TEXT;',
+    }),
 ]);
 
 const SEVERITY_RANK = `CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`;
@@ -216,6 +220,7 @@ function knownFrom(row) {
         scriptPath: row.script_path,
         scriptSha256: row.script_sha256,
         exeUnavailable: row.exe_unavailable ?? null,
+        scriptUnavailable: row.script_unavailable ?? null,
         firstSeen: row.first_seen,
         lastSeen: row.last_seen,
     };
@@ -473,11 +478,11 @@ export function openStore({
         loadKnown: () => stmt('SELECT * FROM known_programs').all().map(knownFrom),
         countKnown: (agent) => Number(stmt('SELECT COUNT(*) AS n FROM known_programs WHERE agent = ?').get(agent).n),
         insertKnown(entry) {
-            stmt(`INSERT INTO known_programs (agent, key, exe_key, name, exe_path, exe_sha256, script_path, script_sha256, exe_unavailable, first_seen, last_seen)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            stmt(`INSERT INTO known_programs (agent, key, exe_key, name, exe_path, exe_sha256, script_path, script_sha256, exe_unavailable, script_unavailable, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(agent, key) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen)`)
                 .run(entry.agent, entry.key, entry.exeKey, entry.name ?? null, entry.exePath ?? null, entry.exeSha256 ?? null,
-                    entry.scriptPath ?? null, entry.scriptSha256 ?? null, entry.exeUnavailable ?? null, entry.at, entry.at);
+                    entry.scriptPath ?? null, entry.scriptSha256 ?? null, entry.exeUnavailable ?? null, entry.scriptUnavailable ?? null, entry.at, entry.at);
         },
         touchKnown(agent, key, at) {
             stmt('UPDATE known_programs SET last_seen = MAX(last_seen, ?) WHERE agent = ? AND key = ?').run(at, agent, key);
@@ -676,6 +681,10 @@ export function openStore({
         addAudit({ at, actorId, actorName, action, subject = null, detail = null }) {
             stmt('INSERT INTO audit (at, actor_id, actor_name, action, subject, detail) VALUES (?, ?, ?, ?, ?, ?)')
                 .run(at, actorId ?? null, actorName ?? null, action, subject, json(detail));
+        },
+        stopRequestAudit(subject, requestId, actorId) {
+            return !!stmt(`SELECT 1 FROM audit WHERE action = 'finding.stop_requested' AND subject = ? AND actor_id = ? AND json_extract(detail, '$.requestId') = ? LIMIT 1`)
+                .get(String(subject), actorId, requestId);
         },
         listAudit({ since = 0, action, limit = 200, before } = {}) {
             const clauses = ['at >= ?'];

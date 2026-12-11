@@ -358,3 +358,18 @@ test('R8 does not overlap the other rule groups: record and fingerprint rules ne
     assert.deepEqual(only(evaluateFingerprintRules(marker, 'exe', SHA, { ...strict, knownBad: new Set([SHA]) }), 'R8'), []);
     assert.deepEqual(evaluateScanRules({ which: 'exe', sha256: SHA, matches: [markerMatch] }, { ...strict, knownBad: new Set([SHA]) }).map((hit) => hit.rule), ['R8']);
 });
+
+test('CPU window restores prior samples and forgotten processes after rollback', () => {
+    const cpu = rules.createCpuWindow();
+    const id = { pid: 7, start: 70 };
+    cpu.add([[7, 70, 1, 0]], 1000);
+    cpu.beginTransaction();
+    cpu.add([[7, 70, 1, 250]], 301000);
+    assert.equal(cpu.busy(id), true);
+    cpu.forget(id);
+    cpu.rollbackTransaction();
+    cpu.add([[7, 70, 1, 100]], 301000);
+    assert.equal(cpu.busy(id), false);
+    cpu.add([[7, 70, 1, 250]], 302000);
+    assert.equal(cpu.busy(id), true);
+});

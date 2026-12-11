@@ -25,6 +25,7 @@
 <tr><td>A file on a file system an agent serves itself, and a program that runs from a memory file, are not fingerprinted or scanned</td><td>Reading such a file can hang the reader uninterruptibly. The program is still reported with its owner, path and command line, and a memory-file program is a High finding.</td></tr>
 <tr><td>Command lines, paths and names show only what is recognised as harmless</td><td>A secret given as a plain word or a path, with nothing sensitive in front, is still shown. A path or name that is not plainly one is withheld, although the file is fingerprinted.</td></tr>
 <tr><td>No network view</td><td>The inventory carries no network connections. Environment variables are never reported.</td></tr>
+<tr><td>Evidence deletion can fail</td><td>Filesystem errors are reported and the copy remains accounted for so deletion can be retried.</td></tr>
 <tr><td>YARA finds known families only</td><td>The scanner is YARA-X with a pinned rule package. No other scanner, dependency scan or image scan exists in this version.</td></tr>
 <tr><td>Nothing is stopped automatically</td><td>An intruder runs until an administrator reacts. The stop button disables the whole agent, so its service is down until an administrator enables it again.</td></tr>
 <tr><td>A stopped agent can come back without an administrator</td><td>A whole-workspace start, restart or update enables default agents again. The monitor reports it.</td></tr>

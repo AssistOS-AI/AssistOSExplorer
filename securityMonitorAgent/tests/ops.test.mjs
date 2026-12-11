@@ -105,11 +105,12 @@ test('the stop button: the request is recorded before the call, the outcome afte
     const raise = (agent, owner = { kind: 'agent', agent, canary: false }) => core.store.upsertFinding({ agent, rule: 'R2', key: agent, severity: 'high', title: 'T', owner, at: clock.now() }).id;
     const id = raise('AchillesIDE/dpuAgent');
     await assert.rejects(call('security_monitor_finding_update', { id, action: 'stop_outcome', outcome: 'disabled' }), (error) => error.code === 'no_stop_requested');
-    const requested = (await call('security_monitor_finding_update', { id, action: 'stop_requested' })).finding;
+    const request = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    const requested = request.finding;
     assert.deepEqual([requested.stop.requestedBy, requested.stop.requestedAt, requested.stop.outcome], ['ana', clock.now(), null]);
     clock.advance(2000);
     await assert.rejects(call('security_monitor_finding_update', { id, action: 'stop_outcome', outcome: 'maybe' }), (error) => error.code === 'bad_request');
-    const settled = (await call('security_monitor_finding_update', { id, action: 'stop_outcome', outcome: 'stale_target', code: 'stale_target' })).finding;
+    const settled = (await call('security_monitor_finding_update', { id, action: 'stop_outcome', requestId: request.requestId, outcome: 'stale_target', code: 'stale_target' })).finding;
     assert.deepEqual([settled.stop.outcome, settled.stop.outcomeAt, settled.stop.code], ['stale_target', clock.now(), 'stale_target']);
     assert.deepEqual((await call('security_monitor_audit_list', {})).entries.map((entry) => entry.action), ['finding.stop_outcome', 'finding.stop_requested']);
     for (const agent of ['AchillesIDE/explorer', 'AchillesIDE/userPersistoAgent', 'AchillesIDE/securityMonitorAgent', 'ploinky', 'unknown']) {
@@ -118,9 +119,57 @@ test('the stop button: the request is recorded before the call, the outcome afte
     const canary = raise('AchillesIDE/gitAgent', { kind: 'agent', agent: 'AchillesIDE/gitAgent', canary: true });
     await assert.rejects(call('security_monitor_finding_update', { id: canary, action: 'stop_requested' }), (error) => error.code === 'stop_not_allowed');
     // A disabled outcome arms the "running again" check.
-    await call('security_monitor_finding_update', { id, action: 'stop_requested' });
-    await call('security_monitor_finding_update', { id, action: 'stop_outcome', outcome: 'disabled' });
+    const second = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    await call('security_monitor_finding_update', { id, action: 'stop_outcome', requestId: second.requestId, outcome: 'disabled' });
     assert.equal(core.store.disabledStops().length, 1);
+});
+
+test('overlapping stops retain their own actor and cannot overwrite a later or observed result', async (t) => {
+    const { core, call, clock } = await open(t);
+    const other = actorFor({ sub: 'user:sso:43', actor: { kind: 'user', id: 'user:sso:43', roles: ['admin'] }, usr: { id: 'sso:43', username: 'bea', roles: ['admin'] } });
+    const agent = 'AchillesIDE/dpuAgent';
+    const owner = { kind: 'agent', agent, container: 'container', instance: 'instance', enableGeneration: '1' };
+    const id = core.store.upsertFinding({ agent, rule: 'R2', key: 'race', severity: 'high', title: 'T', owner, at: clock.now() }).id;
+    const first = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    const second = await call('security_monitor_finding_update', { id, action: 'stop_requested' }, other);
+    assert.notEqual(first.requestId, second.requestId);
+    assert.deepEqual(second.finding.stop.target, owner);
+    const outcome = (requestId, value) => ({ id, action: 'stop_outcome', requestId, outcome: value });
+    await assert.rejects(call('security_monitor_finding_update', outcome(second.requestId, 'disabled')), { code: 'bad_request' });
+    await assert.rejects(call('security_monitor_finding_update', outcome('00000000-0000-4000-8000-000000000000', 'disabled')), { code: 'bad_request' });
+    await assert.rejects(call('security_monitor_finding_update', outcome(undefined, 'disabled')), { code: 'bad_request' });
+    assert.equal((await call('security_monitor_finding_update', outcome(second.requestId, 'disabled'), other)).applied, true);
+    assert.equal((await call('security_monitor_finding_update', outcome(first.requestId, 'stale_target'))).applied, false);
+    assert.equal((await call('security_monitor_finding_update', outcome(second.requestId, 'refused'), other)).applied, false);
+    assert.equal(core.store.getFinding(id).stop.outcome, 'disabled');
+    const rows = core.store.listAudit({ action: 'finding.stop_outcome' });
+    assert.deepEqual(rows.map((row) => [row.actor.id, row.detail.requestId, row.detail.applied]), [
+        ['sso:43', second.requestId, false], ['sso:42', first.requestId, false], ['sso:43', second.requestId, true],
+    ]);
+    const third = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    const observed = { ...third.finding.stop, outcome: 'disabled', observed: 'no-programs', outcomeAt: clock.now(), resumedAt: clock.now() + 1 };
+    core.store.setFindingStop(id, observed);
+    assert.equal((await call('security_monitor_finding_update', outcome(third.requestId, 'refused'))).applied, false);
+    assert.deepEqual(core.store.getFinding(id).stop, observed);
+});
+
+test('a late answer cannot overwrite the actual stream observation of a correlated request', async (t) => {
+    const { core, call, clock, stream } = await open(t);
+    const agent = 'AchillesIDE/dpuAgent';
+    const prog = program(71, { agent, fingerprint: 'a'.repeat(64) });
+    feed(core, [stream.firstHello(), stream.snapshot([prog])]);
+    const id = core.store.upsertFinding({ agent, rule: 'R2', key: 'observed-stop', severity: 'high', title: 'T', owner: prog.owner, at: clock.now() }).id;
+    const request = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    clock.advance(2000);
+    stream.set(clock.now());
+    feed(core, [stream.snapshot([])]);
+    const observed = core.store.getFinding(id).stop;
+    assert.equal(observed.observed, 'no-programs');
+    assert.equal(observed.requestId, request.requestId);
+    assert.equal(core.store.listAudit({ action: 'finding.stop_observed' })[0].detail.requestId, request.requestId);
+    const result = await call('security_monitor_finding_update', { id, action: 'stop_outcome', requestId: request.requestId, outcome: 'refused' });
+    assert.equal(result.applied, false);
+    assert.deepEqual(core.store.getFinding(id).stop, observed);
 });
 
 test('agents: the list has Ploinky\'s row; the switch is audited, applied to the live state and offered to the Router', async (t) => {

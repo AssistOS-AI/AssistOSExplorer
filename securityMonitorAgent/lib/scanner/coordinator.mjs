@@ -96,6 +96,7 @@ export function createScanCoordinator({
     self = selfAgent(env),
     root = dataRoot(env),
     evidenceLimitBytes = EVIDENCE_LIMIT_BYTES,
+    evidenceFs = undefined,
     getRetentionDays = () => 90,
     // The processor's `onFindings`: called, outside the processor's transaction, with `[{ id, agent, rule, created, raised }]` for
     // the findings that report() and next() raise. What request() raises comes back in its result as `events`, for the processor to
@@ -109,7 +110,7 @@ export function createScanCoordinator({
     if (!store?.db) throw new Error('createScanCoordinator needs the store.');
     const cfg = { ...DEFAULTS, ...options };
     const evidence = createEvidenceStore({
-        db: store.db, transaction: store.transaction, dir: evidenceDirectory(root), scratchDir: scratchDirectory(root), limitBytes: evidenceLimitBytes, now,
+        db: store.db, transaction: store.transaction, dir: evidenceDirectory(root), scratchDir: scratchDirectory(root), limitBytes: evidenceLimitBytes, now, fsImpl: evidenceFs,
     });
     const db = store.db;
     const statements = new Map();
@@ -158,6 +159,34 @@ export function createScanCoordinator({
     const tied = new Set();
     let lastFetchError = null;
     const events = [];
+
+    let transactionJournal = null;
+    function beginTransaction() {
+        if (transactionJournal) throw new Error('Scanner transaction already active');
+        transactionJournal = { stats: { ...stats }, counter, gapPending, events: [...events], gaps: new Map([...gaps].map(([k, v]) => [k, { ...v }])), gapRows: new Map(), jobs: new Map(), newJobs: [], clean: [], tied: [] };
+    }
+    function rememberJob(job) {
+        if (transactionJournal && !transactionJournal.jobs.has(job) && !transactionJournal.newJobs.includes(job)) {
+            transactionJournal.jobs.set(job, job.requesters.map((req) => ({ ...req, findingIds: [...req.findingIds] })));
+        }
+    }
+    function commitTransaction() { transactionJournal = null; }
+    function rollbackTransaction() {
+        const journal = transactionJournal;
+        if (!journal) return;
+        Object.assign(stats, journal.stats); counter = journal.counter; gapPending = journal.gapPending;
+        events.splice(0, events.length, ...journal.events);
+        gaps.clear(); for (const [k, v] of journal.gaps) gaps.set(k, v);
+        for (const [k, v] of journal.gapRows) { if (v === undefined) gapRows.delete(k); else gapRows.set(k, v); }
+        for (const [job, requesters] of journal.jobs) job.requesters = requesters;
+        for (const job of journal.newJobs) { dequeue(job); jobs.delete(job.key); overflowKeys.delete(job.key); }
+        for (const [set, key, had] of [...journal.clean, ...journal.tied].reverse()) { if (had) set.add(key); else set.delete(key); }
+        transactionJournal = null;
+    }
+    function setMembership(set, key, present, log) {
+        if (transactionJournal) transactionJournal[log].push([set, key, set.has(key)]);
+        if (present) set.add(key); else set.delete(key);
+    }
 
     function track(agent, rule, saved) {
         if (saved.created || saved.raised) events.push({ id: saved.id, agent, rule, created: saved.created === true, raised: saved.raised === true });
@@ -264,6 +293,7 @@ export function createScanCoordinator({
             }
             if (rows >= cfg.gapRowsPerAgent) key = `(many programs: ${reason})`;
             else rows += 1;
+            if (transactionJournal && !transactionJournal.gapRows.has(req.agent)) transactionJournal.gapRows.set(req.agent, gapRows.get(req.agent));
             gapRows.set(req.agent, rows);
         }
         stmt(`INSERT INTO scan_entries (agent, key, which, kind, sha256, detail, count, first_at, last_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
@@ -348,8 +378,8 @@ export function createScanCoordinator({
     }
 
     function rememberClean(version, sha256) {
-        if (clean.size >= CLEAN_CACHE_MAX) clean.delete(clean.values().next().value);
-        clean.add(`${version}:${sha256}`);
+        if (clean.size >= CLEAN_CACHE_MAX) setMembership(clean, clean.values().next().value, false, 'clean');
+        setMembership(clean, `${version}:${sha256}`, true, 'clean');
     }
 
     function storeResult({ sha256, rulesVersion, matches, bytes, at }) {
@@ -363,8 +393,8 @@ export function createScanCoordinator({
     // A result that is already known (the cache, or a copy the report just made): findings for every requester, evidence state
     // from what is held.
     function markTied(sha256, ids) {
-        if (tied.size > 100_000) tied.clear();
-        for (const id of ids) tied.add(`${sha256}:${id}`);
+        if (tied.size > 100_000 && !transactionJournal) tied.clear();
+        for (const id of ids) setMembership(tied, `${sha256}:${id}`, true, 'tied');
     }
 
     // A result that is already known (the cache, or a copy the report just made): findings for every requester, and the copy
@@ -474,6 +504,7 @@ export function createScanCoordinator({
         }
         queue.push(job);
         jobs.set(job.key, job);
+        if (transactionJournal) transactionJournal.newJobs.push(job);
         persistJob(job);
         return true;
     }
@@ -542,7 +573,7 @@ export function createScanCoordinator({
             return { queued: false, reason: 'cached' };
         }
         const ids = (input.findingIds || []).map(Number);
-        if (!fingerprint.unavailable && ids.length && ids.every((id) => tied.has(`${fingerprint.sha256}:${id}`))) {
+        if (!fingerprint.unavailable && SHA256_PATTERN.test(fingerprint.sha256 || '') && ids.length && evidence.has(fingerprint.sha256) && ids.every((id) => tied.has(`${fingerprint.sha256}:${id}`))) {
             stats.cachedHits += 1;
             return { queued: false, reason: 'tied' };
         }
@@ -580,6 +611,7 @@ export function createScanCoordinator({
             for (const job of family) {
                 const same = job.requesters.find((other) => other.id.pid === req.id.pid && other.id.start === req.id.start && other.id.gen === req.id.gen);
                 if (same) {
+                    rememberJob(job);
                     for (const id of req.findingIds) if (!same.findingIds.includes(id)) same.findingIds.push(id);
                     persistJob(job);
                     return { queued: true, job: job.id, joined: true };
@@ -587,6 +619,7 @@ export function createScanCoordinator({
             }
             const room = family.find((job) => job.requesters.length < cfg.requestersPerJob);
             if (room) {
+                rememberJob(room);
                 room.requesters.push(req);
                 persistJob(room);
                 return { queued: true, job: room.id, joined: true };
@@ -631,8 +664,9 @@ export function createScanCoordinator({
         const key = `fetch:${sha256}:${which}`;
         const copyRequester = { ...req, findingIds: ids, evidenceOnly: true };
         const family = familyOf(key);
-        const room = family.find((job) => job.requesters.length < cfg.requestersPerJob);
+        const room = family.find((job) => !leased.has(job.id) && job.requesters.length < cfg.requestersPerJob);
         if (room) {
+            rememberJob(room);
             room.requesters.push(copyRequester);
             persistJob(room);
             return { queued: true, job: room.id, joined: true, copy: true };
@@ -718,7 +752,10 @@ export function createScanCoordinator({
                     queue.splice(i, 1);
                     finishJob(job);
                     stats.cachedHits += 1;
-                    applyKnownResult(job.requesters, cached, { sha256: job.sha256, which: job.which, cached: true });
+                    for (const req of job.requesters) {
+                        const applied = applyKnownResult([req], cached, { sha256: job.sha256, which: job.which, cached: true });
+                        if (applied.ids.length && !evidence.has(job.sha256)) enqueueCopy(req, applied.ids, job.sha256, job.which, at);
+                    }
                     i -= 1;
                     continue;
                 }
@@ -950,7 +987,10 @@ export function createScanCoordinator({
             } else {
                 view = { state: 'not-kept', note: `evidence not kept: ${adopted.reason || 'copy refused'}` };
             }
-        } else if (matched) {
+        } else if (!scratch && everyId.length && !evidence.has(job.sha256) && !job.refetch) {
+            for (const plan of plans) if (plan.ids.length) enqueueCopy(plan.req, plan.ids, job.sha256, job.which, at);
+            view = { state: 'not-kept', note: 'evidence copy pending' };
+        } else if (matched || everyId.length) {
             view = evidence.has(job.sha256) ? { state: 'stored', bytes: evidence.get(job.sha256).bytes } : { state: 'not-kept', note: 'evidence not kept: no copy was handed over' };
             if (view.state === 'stored' && everyId.length) evidence.link(job.sha256, everyId);
         }
@@ -1076,6 +1116,7 @@ export function createScanCoordinator({
         try {
             for (const { sha } of plan) {
                 await evidence.remove(sha);
+                for (const key of tied) if (key.startsWith(`${sha}:`)) tied.delete(key);
                 deleted.push(sha);
             }
         } catch (error) {
@@ -1118,7 +1159,7 @@ export function createScanCoordinator({
     }
 
     return {
-        request, next, report, maintain, removeEvidence, start,
+        request, next, report, maintain, removeEvidence, start, beginTransaction, commitTransaction, rollbackTransaction,
         health: healthView,
         evidence,
         get ruleSetVersion() { return health.ruleSetVersion; },

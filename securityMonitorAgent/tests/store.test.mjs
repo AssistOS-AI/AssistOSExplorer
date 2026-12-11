@@ -197,3 +197,19 @@ test('the size that counts is live pages plus the log, not the file: deleting ro
     store.reclaim();
     assert.ok(fs.statSync(file).size < full.liveBytes / 2, 'the incremental vacuum returned the space');
 });
+
+test('legacy known-program rows survive the script unavailable migration', async (t) => {
+    const directory = await tempDir(t);
+    const file = path.join(directory, 'old.sqlite');
+    let store = openStore({ path: file });
+    store.insertKnown({ agent: 'a/b', key: 'old', exeKey: 'exe=path:/x', name: 'x', exePath: '/x', at: 123 });
+    store.db.exec("ALTER TABLE known_programs DROP COLUMN script_unavailable; DELETE FROM schema_migrations WHERE name = 'core-007-known-script-unavailable'");
+    store.close();
+    store = openStore({ path: file });
+    t.after(() => store.close());
+    const row = store.getKnown('a/b', 'old');
+    assert.equal(row.firstSeen, 123);
+    assert.equal(row.scriptUnavailable, null);
+    store.insertKnown({ agent: 'a/b', key: 'new', exeKey: 'exe=path:/x', name: 'x', exePath: '/x', scriptUnavailable: 'too-large', at: 124 });
+    assert.equal(store.getKnown('a/b', 'new').scriptUnavailable, 'too-large');
+});

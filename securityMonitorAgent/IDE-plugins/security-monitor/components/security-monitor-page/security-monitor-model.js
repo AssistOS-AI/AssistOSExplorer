@@ -183,6 +183,7 @@ export const STOP_MESSAGES = Object.freeze({
     notSent: 'The request was not sent: the page could not get Marketplace authorisation. Sign in again and retry.',
     auditFailed: 'The stop request could not be recorded in the monitor\'s audit trail, so nothing was sent to Ploinky.',
     unrecorded: 'The result could not be written to the audit trail, so the entry stays "outcome unknown". The result shown here is what Ploinky answered.',
+    ignored: 'The result was audited but did not change the current stop state. Refresh the finding to see the latest state.',
 });
 
 export function stopOutcomeMessage(outcome, code = '') {

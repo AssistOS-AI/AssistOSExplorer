@@ -1,6 +1,7 @@
 // Findings tools: list, get, and the actions an administrator takes on one (acknowledge, dismiss, note, and the two
 // records of the stop button). Every mutation writes its audit row, with the administrator's verified identity, in the
 // same transaction and before the answer.
+import { randomUUID } from 'node:crypto';
 import { fail } from '../errors.mjs';
 import { SELF_AGENT } from '../settings.mjs';
 import { parseFindingId } from '../store.mjs';
@@ -58,6 +59,9 @@ export function findingUpdate(args, ctx) {
     if (!finding) throw fail('not_found', 'The finding does not exist.');
     const at = ctx.now();
     const by = ctx.identity(actor);
+    let requestId;
+    let applied = true;
+    let auditDetail = {};
     store.transaction(() => {
         switch (action) {
             case 'acknowledge':
@@ -77,25 +81,33 @@ export function findingUpdate(args, ctx) {
             }
             case 'stop_requested':
                 if (NO_STOP.has(finding.agent) || finding.owner?.canary === true) throw fail('stop_not_allowed', 'There is no stop action for this finding.');
-                store.setFindingStop(id, { requestedAt: at, requestedBy: by.name, outcome: null, outcomeAt: null });
+                requestId = randomUUID();
+                auditDetail = { requestId, target: finding.owner };
+                store.setFindingStop(id, { requestId, requestedAt: at, requestedBy: by.name, requestedById: by.id, target: finding.owner, outcome: null, outcomeAt: null });
                 break;
             case 'stop_outcome': {
                 if (!finding.stop) throw fail('no_stop_requested', 'No stop was requested for this finding.');
                 if (!STOP_OUTCOMES.includes(args.outcome)) throw fail('bad_request', 'The outcome is not one of the known stop outcomes.');
+                requestId = args.requestId;
+                if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)
+                    || !store.stopRequestAudit(id, requestId, by.id)) throw fail('bad_request', 'The stop request does not match this administrator.');
+                applied = finding.stop.requestId === requestId && finding.stop.requestedById === by.id
+                    && finding.stop.outcome == null && !finding.stop.observed && !finding.stop.resumedAt;
+                auditDetail = { requestId, outcome: args.outcome, applied };
+                if (!applied) break;
                 const stop = { ...finding.stop, outcome: args.outcome, outcomeAt: at };
                 if (typeof args.code === 'string' && args.code) stop.code = args.code.slice(0, 64);
-                delete stop.resumedAt;
                 store.setFindingStop(id, stop);
                 break;
             }
             default:
                 throw fail('bad_request', 'Unknown finding action.');
         }
-        ctx.audit(actor, `finding.${action}`, { subject: String(id), agent: finding.agent, rule: finding.rule, ...(action === 'stop_outcome' ? { outcome: args.outcome } : {}) });
+        ctx.audit(actor, `finding.${action}`, { subject: String(id), agent: finding.agent, rule: finding.rule, ...auditDetail });
     });
     // A stop request without an outcome is one the stream can settle (P2): the processor learns of it at once.
     if (action === 'stop_outcome' || action === 'stop_requested') ctx.processor.refreshStops();
-    return { finding: publishedFinding(store.getFinding(id)) };
+    return { finding: publishedFinding(store.getFinding(id)), ...(requestId ? { requestId } : {}), ...(action === 'stop_outcome' ? { applied } : {}) };
 }
 
 export const findingsOps = Object.freeze({

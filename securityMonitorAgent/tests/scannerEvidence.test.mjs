@@ -13,14 +13,14 @@ import { SCANNER_MIGRATIONS } from '../lib/scanner/migrations.mjs';
 import { createClock, tempDir } from './helpers.mjs';
 import { sha256Of } from './scannerHelpers.mjs';
 
-async function world(t, { limitBytes = 1000 } = {}) {
+async function world(t, { limitBytes = 1000, fsImpl = fs } = {}) {
     const root = await tempDir(t, 'sm-evidence-');
     const clock = createClock();
     const store = openStore({ path: path.join(root, 'db.sqlite'), now: clock.now, migrations: SCANNER_MIGRATIONS });
     t.after(() => store.close());
     const scratch = createScratch({ dir: scratchDirectory(root) });
     await scratch.ensure();
-    const evidence = createEvidenceStore({ db: store.db, transaction: store.transaction, dir: evidenceDirectory(root), scratchDir: scratchDirectory(root), limitBytes, now: clock.now });
+    const evidence = createEvidenceStore({ db: store.db, transaction: store.transaction, dir: evidenceDirectory(root), scratchDir: scratchDirectory(root), limitBytes, now: clock.now, fsImpl });
     let counter = 0;
     // A scratch file as the worker leaves it: 0600, named scan-<hex>.tmp.
     async function stage(content, { mode = 0o600 } = {}) {
@@ -219,4 +219,52 @@ test('the scratch area is bounded, named safely, and emptied at start', async (t
     assert.equal((await modeOf(scratch.dir)) & 0o077, 0);
     assert.throws(() => scratch.pathOf('../x'), /scratch file name/);
     assert.equal(await scratch.remove('../x'), false);
+});
+
+
+test('filesystem removal errors preserve the evidence row, links and bytes for retry', async (t) => {
+    let fail = true;
+    const fsImpl = { ...fs, rm: async (target, options) => {
+        if (fail && /^[a-f0-9]{64}$/.test(path.basename(target))) throw Object.assign(new Error('disk error'), { code: 'EIO' });
+        return fs.rm(target, options);
+    } };
+    const w = await world(t, { fsImpl });
+    const file = await w.stage('retryable evidence');
+    const id = w.finding();
+    await adopt(w, file, { findingIds: [id] });
+    await assert.rejects(w.evidence.remove(file.sha256), { code: 'EIO' });
+    assert.equal(w.evidence.usage().bytes, file.bytes);
+    assert.deepEqual(w.evidence.linkedFindings(file.sha256), [id]);
+    assert.equal(await fs.readFile(w.evidence.pathOf(file.sha256), 'utf8'), 'retryable evidence');
+    fail = false;
+    assert.equal(await w.evidence.remove(file.sha256), true);
+    assert.equal(w.evidence.usage().bytes, 0);
+});
+
+test('a removal reserves its copy until unlink completes and a concurrent adoption waits', async (t) => {
+    let release;
+    let started;
+    const entered = new Promise((resolve) => { started = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    let block = false;
+    const fsImpl = { ...fs, rm: async (target, options) => {
+        if (block && /^[a-f0-9]{64}$/.test(path.basename(target))) { started(); await gate; }
+        return fs.rm(target, options);
+    } };
+    const w = await world(t, { fsImpl });
+    const file = await w.stage('concurrent copy');
+    const replacement = await w.stage('concurrent copy');
+    const id = w.finding();
+    await adopt(w, file);
+    block = true;
+    const removing = w.evidence.remove(file.sha256);
+    await entered;
+    assert.equal(w.evidence.has(file.sha256), false);
+    assert.equal(w.evidence.link(file.sha256, [id]), 0);
+    const adopting = adopt(w, replacement, { findingIds: [id] });
+    release();
+    await removing;
+    assert.equal((await adopting).state, 'stored');
+    assert.deepEqual(w.evidence.linkedFindings(file.sha256), [id]);
+    assert.equal(await fs.readFile(w.evidence.pathOf(file.sha256), 'utf8'), 'concurrent copy');
 });

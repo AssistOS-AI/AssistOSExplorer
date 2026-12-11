@@ -122,8 +122,19 @@ export function createProcessor({
 
     const agents = new Map();
     const known = new Map();
-    const live = new Map();
-    const pending = new Map();
+    let journal = null;
+    class TransactionMap extends Map {
+        remember(key) {
+            if (!journal) return;
+            let changes = journal.maps.get(this);
+            if (!changes) { changes = new Map(); journal.maps.set(this, changes); }
+            if (!changes.has(key)) changes.set(key, this.has(key) ? { present: true, value: this.get(key) } : { present: false });
+        }
+        set(key, value) { this.remember(key); return super.set(key, value); }
+        delete(key) { this.remember(key); return super.delete(key); }
+    }
+    const live = new TransactionMap();
+    const pending = new TransactionMap();
     const counters = new Map();
     const touched = new Map();
     // Stops whose agent may reappear: `{ id, outcomeAt, dueAt }` per agent. Stops whose outcome is not known yet (no outcome
@@ -134,16 +145,50 @@ export function createProcessor({
     const counterKeys = new Map();
     const capRaised = new Set();
     // B3: a program judged known by path stays findable until the answer for its executable arrives, also once it is gone.
-    const provisional = new Map();
+    const provisional = new TransactionMap();
     // Whether the live table holds every program: after a complete snapshot (of everything, or of one agent) since the
     // state was last rebuilt. Only then is "no program of an instance is left" evidence that the instance is gone.
     const coverage = { all: false, agents: new Set() };
     const exceptionSets = new WeakMap();
-    const signatures = new Map();
+    const signatures = new TransactionMap();
     let cpu = rules.createCpuWindow();
     let collecting = null;
     // Findings raised in the transaction that is open; they are announced once it has committed and dropped on a rollback.
     const emitted = new Map();
+
+    function touchEntry(entry) {
+        if (journal && entry && !journal.entries.has(entry)) journal.entries.set(entry, structuredClone(entry));
+    }
+    function beginMemory() {
+        journal = { maps: new Map(), entries: new Map(), cursor, cursorDirty, lastRecordAt, stats: { ...stats },
+            collecting, coverage: structuredClone(coverage),
+            stopped: structuredClone(stopped), unsettled: structuredClone(unsettled) };
+        cpu.beginTransaction?.();
+        scans?.beginTransaction?.();
+    }
+    function commitMemory() {
+        cpu.commitTransaction?.();
+        scans?.commitTransaction?.();
+        journal = null;
+    }
+    function rollbackMemory() {
+        scans?.rollbackTransaction?.();
+        cpu.rollbackTransaction?.();
+        const saved = journal;
+        journal = null;
+        for (const [entry, prior] of saved.entries) Object.assign(entry, prior);
+        for (const [map, changes] of saved.maps) for (const [key, prior] of changes) {
+            if (prior.present) map.set(key, prior.value); else map.delete(key);
+        }
+        cursor = saved.cursor; cursorDirty = saved.cursorDirty; lastRecordAt = saved.lastRecordAt;
+        Object.assign(stats, saved.stats);
+        collecting = saved.collecting;
+        coverage.all = saved.coverage.all; coverage.agents = saved.coverage.agents;
+        counters.clear(); touched.clear(); emitted.clear();
+        loadState();
+        stopped.clear(); for (const [key, value] of saved.stopped) stopped.set(key, value);
+        unsettled.clear(); for (const [key, value] of saved.unsettled) unsettled.set(key, value);
+    }
 
     // ----- state the database holds, kept in memory -----
 
@@ -224,12 +269,13 @@ export function createProcessor({
         unsettled.clear();
         for (const finding of store.disabledStops()) {
             const list = stopped.get(finding.agent) || [];
-            list.push({ id: finding.id, outcomeAt: Number(finding.stop.outcomeAt) || 0, dueAt: dueAt(finding.stop) });
+            list.push({ id: finding.id, requestId: finding.stop.requestId, outcomeAt: Number(finding.stop.outcomeAt) || 0, dueAt: dueAt(finding.stop) });
             stopped.set(finding.agent, list);
         }
         for (const finding of store.unsettledStops()) {
             const list = unsettled.get(finding.agent) || [];
-            list.push({ id: finding.id, instance: typeof finding.owner?.instance === 'string' ? finding.owner.instance : '', requestedAt: Number(finding.stop.requestedAt) });
+            const target = finding.stop.target || finding.owner;
+            list.push({ id: finding.id, requestId: finding.stop.requestId, instance: typeof target?.instance === 'string' ? target.instance : '', requestedAt: Number(finding.stop.requestedAt) });
             unsettled.set(finding.agent, list);
         }
     }
@@ -241,14 +287,14 @@ export function createProcessor({
         const finding = store.getFinding(item.id);
         const rest = (unsettled.get(agent) || []).filter((other) => other !== item);
         if (rest.length) unsettled.set(agent, rest); else unsettled.delete(agent);
-        if (!finding?.stop || finding.stop.resumedAt) return;
+        if (!finding?.stop || finding.stop.resumedAt || finding.stop.requestId !== item.requestId) return;
         const stop = { ...finding.stop, outcome, observed, outcomeAt: at };
         store.setFindingStop(item.id, stop);
-        store.addAudit({ at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.stop_observed', subject: String(item.id), detail: { agent, outcome, observed, previousOutcome: finding.stop.outcome ?? null } });
+        store.addAudit({ at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.stop_observed', subject: String(item.id), detail: { agent, requestId: item.requestId ?? null, outcome, observed, previousOutcome: finding.stop.outcome ?? null } });
         // "Not disabled": the agent never stopped, so nothing it runs later is a reappearance.
         if (outcome !== 'disabled') return;
         const list = stopped.get(agent) || [];
-        list.push({ id: item.id, outcomeAt: at, dueAt: dueAt(stop) });
+        list.push({ id: item.id, requestId: item.requestId, outcomeAt: at, dueAt: dueAt(stop) });
         stopped.set(agent, list);
     }
 
@@ -500,6 +546,7 @@ export function createProcessor({
             scriptSha256: program.script?.status === 'found' ? (program.script.fingerprint?.sha256 ?? null) : null,
             // Why there is no executable fingerprint: the Router's final reason, or null while the answer had not come (D1).
             exeUnavailable: program.exe?.fingerprint?.sha256 ? null : text(program.exe?.fingerprint?.unavailable, 64),
+            scriptUnavailable: program.script?.fingerprint?.sha256 ? null : text(program.script?.fingerprint?.unavailable, 64),
             firstSeen: at, lastSeen: at, at,
         };
     }
@@ -559,14 +606,14 @@ export function createProcessor({
             updateAgentSeen(ref, at);
         }
         if (existing) {
-            if (via === 'snapshot') mergeFingerprints(existing, program, at);
+            if (via === 'snapshot') { touchEntry(existing); reconcileSnapshot(existing, program, at); }
             return existing;
         }
         // Ploinky's disable never selects canary records (plan 4.4): a canary that keeps running after a stop of the primary
         // is expected and is not the disabled agent running again.
         if (program.owner?.canary !== true) checkRunningAgain(ref, at);
         const entry = {
-            id: { pid: program.pid, start: program.start, gen: program.gen ?? 1 }, idKey, program, agent: ref, epoch: record.e, seq: record.s,
+            id: { pid: program.pid, start: program.start, gen: program.gen ?? 1 }, idKey, program: structuredClone(program), agent: ref, epoch: record.e, seq: record.s,
             seenAt: at, startedAt: at, exitAt: null, finalized: false, key: null, counterKey: null, fp: expected(program),
             recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, findingIds: new Set(), scansRequested: false, provisional: false,
         };
@@ -586,19 +633,24 @@ export function createProcessor({
         if (row && (row.lastSeen === null || at - row.lastSeen >= 60_000)) updateAgent(ref, { lastSeen: at });
     }
 
-    function mergeFingerprints(entry, program, at) {
-        let changed = false;
-        for (const which of ['exe', 'script']) {
-            const fingerprint = program[which]?.fingerprint;
-            if (fingerprint && !entry.program[which]?.fingerprint) {
-                entry.program[which] = { ...(entry.program[which] || {}), fingerprint };
-                if (entry.fp[which] === 'wait') entry.fp[which] = 'done';
-                changed = true;
+    function reconcileSnapshot(entry, program, at) {
+        const row = agentRow(entry.agent, at);
+        const beforeHits = entry.finalized ? rules.evaluateRecordRules(entry.program, ctxFor(entry.agent, entry.program, row)) : [];
+        const before = entry.program;
+        adoptPublished(entry, program);
+        if (entry.finalized) {
+            const previous = new Map(beforeHits.map((hit) => [hit.rule, hit.severity]));
+            const rank = { low: 0, medium: 1, high: 2 };
+            for (const hit of rules.evaluateRecordRules(entry.program, ctxFor(entry.agent, entry.program, row))) {
+                if (!previous.has(hit.rule) || rank[hit.severity] > rank[previous.get(hit.rule)]) raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
             }
         }
-        if (changed && !entry.finalized && entry.fp.exe !== 'wait' && entry.fp.script !== 'wait') finalize(entry, at);
-        // The answer for a program judged known by path can come in a snapshot as well (B3).
-        else if (changed && entry.finalized && entry.provisional && entry.program.exe?.fingerprint) rejudge(entry, at);
+        for (const which of ['exe', 'script']) {
+            const fingerprint = program[which]?.fingerprint;
+            if (fingerprint && JSON.stringify(fingerprint) !== JSON.stringify(entry.program[which]?.fingerprint)) {
+                applyFingerprint(entry, which, fingerprint, at);
+            }
+        }
     }
 
     function stateFor(entry, row, at) {
@@ -687,14 +739,14 @@ export function createProcessor({
 
     // The late answer for the executable of a program that was judged known by path: it is judged again with it, under the
     // key the answer gives it.
-    function rejudge(entry, at) {
+    function rejudge(entry, at, which) {
         entry.provisional = false;
         provisional.delete(entry.idKey);
         entry.key = baseline.programKey(entry.program);
         const row = agentRow(entry.agent, at);
         // As in `finalize`: the fingerprint rules see the normal list as it was before this answer changes it (R7(a), R9).
-        const sha = entry.program.exe?.fingerprint?.sha256;
-        const hits = sha ? [...rules.evaluateFingerprintRules(entry.program, 'exe', sha, ctxFor(entry.agent, entry.program, row))] : [];
+        const sha = entry.program[which]?.fingerprint?.sha256;
+        const hits = sha ? [...rules.evaluateFingerprintRules(entry.program, which, sha, ctxFor(entry.agent, entry.program, row))] : [];
         judge(entry, row, at, hits);
     }
 
@@ -713,7 +765,8 @@ export function createProcessor({
             if (kept) next.fingerprint = kept;
             return next;
         };
-        entry.program = { ...program, exe: file('exe'), script: file('script') };
+        entry.program = { ...structuredClone(program), exe: file('exe'), script: file('script') };
+        if (!sameFile(before?.script, program.script)) entry.fp.script = expected(entry.program).script;
     }
 
     function rerunRecordRules(entry, at) {
@@ -762,7 +815,7 @@ export function createProcessor({
                 facts: { findingId: item.id, stoppedAt: item.outcomeAt }, event: `${item.id}:${item.outcomeAt}`, reopen: true, at,
             });
             const finding = store.getFinding(item.id);
-            if (finding?.stop) store.setFindingStop(item.id, { ...finding.stop, resumedAt: at });
+            if (finding?.stop && finding.stop.requestId === item.requestId) store.setFindingStop(item.id, { ...finding.stop, resumedAt: at });
         }
         const rest = list.filter((item) => !due.includes(item));
         if (rest.length) stopped.set(ref, rest); else stopped.delete(ref);
@@ -827,6 +880,7 @@ export function createProcessor({
     }
 
     function onSnapshot(record, at) {
+        if (journal && collecting && collecting === journal.collecting) collecting = structuredClone(collecting);
         const programs = Array.isArray(record.programs) ? record.programs : [];
         if (!collecting || collecting.e !== record.e || collecting.asOf !== record.asOf || record.part === 1) {
             collecting = { e: record.e, asOf: record.asOf, scope: record.scope ?? null, parts: record.parts, got: new Set(), ids: new Set(), instances: new Set(), agents: new Set(), firstSeq: record.s };
@@ -855,6 +909,7 @@ export function createProcessor({
                 if (collecting.ids.has(entry.idKey)) continue;
                 if (collecting.scope && entry.agent !== collecting.scope) continue;
                 if (entry.epoch === collecting.e && entry.seq >= collecting.firstSeq) continue;
+                touchEntry(entry);
                 if (!entry.finalized) {
                     if (entry.exitAt === null) entry.exitAt = at;
                     try {
@@ -897,6 +952,7 @@ export function createProcessor({
         if (!id || !Number.isSafeInteger(id.pid)) return;
         const entry = lookup(id);
         if (!entry) { stats.orphans += 1; return; }
+        touchEntry(entry);
         entry.exitAt = at;
         if (entry.finalized) completeExit(entry);
         live.delete(entry.idKey);
@@ -914,6 +970,7 @@ export function createProcessor({
             // The same process runs another program now: the old generation ends, the new one is judged afresh.
             for (const older of [...live.values(), ...pending.values()]) {
                 if (older.id.pid === id.pid && older.id.start === id.start && older.id.gen !== id.gen) {
+                    touchEntry(older);
                     older.exitAt = at;
                     if (older.finalized) completeExit(older);
                     live.delete(older.idKey);
@@ -924,6 +981,7 @@ export function createProcessor({
             // record rules run again (B1); a new file's fingerprint arrives in its own record.
             const same = lookup(id);
             if (same && isMonitored(same.agent)) {
+                touchEntry(same);
                 adoptPublished(same, program);
                 if (same.finalized) rerunRecordRules(same, at);
                 return;
@@ -934,6 +992,7 @@ export function createProcessor({
         let entry = lookup(id);
         if (!entry) entry = seen(program, 'changed', record, at);
         if (!entry) return;
+        touchEntry(entry);
         adoptPublished(entry, program);
         entry.argRewrites += Number.isFinite(record.count) ? record.count : 1;
         if (!entry.finalized) return;
@@ -953,17 +1012,20 @@ export function createProcessor({
         const fingerprint = typeof record.sha256 === 'string'
             ? { sha256: record.sha256, bytes: record.bytes ?? null }
             : { unavailable: text(record.unavailable, 64), reason: text(record.reason, 300) };
-        entry.program[which] = { ...(entry.program[which] || {}), fingerprint };
+        touchEntry(entry);
+        applyFingerprint(entry, which, fingerprint, at);
+    }
+
+    function applyFingerprint(entry, which, fingerprint, at) {
+        if (JSON.stringify(entry.program[which]?.fingerprint) === JSON.stringify(fingerprint)) return;
+        entry.program[which] = { ...(entry.program[which] || {}), fingerprint: structuredClone(fingerprint) };
         if (entry.fp[which] === 'wait') entry.fp[which] = 'done';
         if (!entry.finalized) {
             if (entry.fp.exe !== 'wait' && entry.fp.script !== 'wait') finalize(entry, at);
             return;
         }
-        // Late: the program was judged without it. A program that was known only by its path is judged again (B3).
-        // Its fingerprint rules ran inside the re-judge, against the list as it was before the answer.
-        const rejudged = which === 'exe' && entry.provisional;
-        if (rejudged) rejudge(entry, at);
-        // The fingerprint rules still apply (R9, R7(a)).
+        const rejudged = entry.provisional;
+        if (rejudged) rejudge(entry, at, which);
         if (fingerprint.sha256 && !rejudged) {
             const row = agentRow(entry.agent, at);
             for (const hit of rules.evaluateFingerprintRules(entry.program, which, fingerprint.sha256, ctxFor(entry.agent, entry.program, row))) {
@@ -979,6 +1041,7 @@ export function createProcessor({
         cpu.add(samples, Number.isFinite(record.sampledAt) ? record.sampledAt : at);
         for (const sample of samples) {
             const entry = live.get(`${sample[0]}:${sample[1]}:${sample[2]}`);
+            touchEntry(entry);
             if (entry && Number.isFinite(sample[3])) entry.cpuSeconds = sample[3];
             if (!entry || !entry.finalized || !entry.outsideNormal || entry.r6Raised || !isMonitored(entry.agent)) continue;
             if (!cpu.busy({ pid: sample[0], start: sample[1] })) continue;
@@ -987,7 +1050,7 @@ export function createProcessor({
             const facts = { cpuSeconds: sample[3], windowSeconds: 300 };
             const hits = typeof rules.evaluateCpuRule === 'function' ? rules.evaluateCpuRule(entry.program, ctx, facts) : (ctx.r6Enabled && !ctx.exceptions.has('R6') ? [{ rule: 'R6', severity: 'high', title: 'Sustained high CPU use', facts }] : []);
             for (const hit of hits) raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
-            entry.r6Raised = true;
+            if (hits.length) entry.r6Raised = true;
         }
     }
 
@@ -1021,26 +1084,8 @@ export function createProcessor({
 
     // ----- public -----
 
-    // Nothing of a failed transaction was kept, so what is held in memory is rebuilt from the database. The programs that
-    // are live come back with the next snapshot.
-    function resetAfterRollback() {
-        cursor = store.getCursor();
-        cursorDirty = false;
-        counters.clear();
-        touched.clear();
-        live.clear();
-        pending.clear();
-        provisional.clear();
-        emitted.clear();
-        signatures.clear();
-        collecting = null;
-        coverage.all = false;
-        coverage.agents.clear();
-        cpu = rules.createCpuWindow();
-        loadState();
-    }
-
     function processBatch(items) {
+        beginMemory();
         try {
             store.transaction(() => {
                 for (const item of items) {
@@ -1056,9 +1101,10 @@ export function createProcessor({
                 if (cursorDirty) { store.setCursor(cursor); cursorDirty = false; }
             });
         } catch (error) {
-            resetAfterRollback();
+            rollbackMemory();
             throw error;
         }
+        commitMemory();
         announce();
         const clock = Math.max(lastRecordAt, now());
         if (clock - lastLimitCheck >= checkEveryMs) maintain(clock);
@@ -1069,17 +1115,19 @@ export function createProcessor({
         const due = [];
         for (const entry of pending.values()) if (at - entry.seenAt >= settleMs) due.push(entry);
         if (!due.length) return 0;
+        beginMemory();
         try {
             store.transaction(() => {
                 for (const entry of due) {
-                    try { if (pending.has(entry.idKey)) finalize(entry, at); } catch (error) { if (isDatabaseError(error)) throw error; stats.errors += 1; }
+                    try { if (pending.has(entry.idKey)) { touchEntry(entry); finalize(entry, at); } } catch (error) { if (isDatabaseError(error)) throw error; stats.errors += 1; }
                 }
                 flushCounters();
             });
         } catch (error) {
-            resetAfterRollback();
+            rollbackMemory();
             throw error;
         }
+        commitMemory();
         announce();
         return due.length;
     }

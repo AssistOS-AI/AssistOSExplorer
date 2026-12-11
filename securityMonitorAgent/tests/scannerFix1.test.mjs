@@ -29,12 +29,12 @@ const AGENT = 'AchillesIDE/testAgent';
 const SECRET = 'fix1-secret';
 const HELLO = { worker: 'w1', available: true, ruleSetVersion: 'forge-test:aaaa', yaraVersion: 'x' };
 
-async function rig(t, { entries = new Map(), options = {}, yaraOptions = {}, evidenceLimitBytes = 1 << 20 } = {}) {
+async function rig(t, { entries = new Map(), options = {}, yaraOptions = {}, evidenceLimitBytes = 1 << 20, evidenceFs = undefined } = {}) {
     const dir = await tempDir(t, 'sm-fix1-');
     const clock = createClock();
     const env = { ...process.env, SECURITY_MONITOR_DATA_ROOT: dir, PLOINKY_AGENT_ID: SELF };
     const socketPath = path.join(dir, 'c.sock');
-    const scanOptions = { now: clock.now, env, root: dir, self: SELF, evidenceLimitBytes, options };
+    const scanOptions = { now: clock.now, env, root: dir, self: SELF, evidenceLimitBytes, evidenceFs, options };
     const core = await startCore({ env, now: clock.now, startStream: false, timers: false, migrations: SCANNER_MIGRATIONS, extraOps: scannerOps, socketPath, secret: SECRET, scanOptions });
     t.after(() => core.stop());
     const scans = scansFor(core.store, scanOptions);
@@ -666,4 +666,28 @@ test('F4: the per-agent count of gap rows follows the retention: rows that were 
     ask(w, prog(180, 'c'.repeat(64), 5, '/tmp/n1.js'));
     ask(w, prog(181, 'd'.repeat(64), 5, '/tmp/n2.js'));
     assert.deepEqual(w.rows('SELECT key FROM scan_entries').map((row) => row.key).filter((key) => key.startsWith('(many programs')), [], 'named again, not aggregated');
+});
+
+
+test('evidence delete reports a real filesystem EIO and keeps the copy retryable', async (t) => {
+    let failing = false;
+    const evidenceFs = { ...fs, rm: async (target, options) => {
+        if (failing && /^[a-f0-9]{64}$/.test(path.basename(target))) throw Object.assign(new Error('disk error'), { code: 'EIO' });
+        return fs.rm(target, options);
+    } };
+    const file = marker('real-eio');
+    const w = await rig(t, { entries: new Map([[keyOf(ID(701), 'script'), file]]), evidenceFs });
+    ask(w, prog(701, file.sha256, file.size, '/tmp/real-eio.js'));
+    await w.drain();
+    const [finding] = w.findings({ rule: 'R8' });
+    failing = true;
+    const call = () => w.core.dispatch({ op: 'security_monitor_evidence_delete', args: { findingId: finding.id }, actor: admin });
+    await assert.rejects(call, { code: 'EIO' });
+    assert.equal(w.store.listAudit({ action: 'evidence.delete.failed' }).length, 1);
+    assert.equal(w.store.listAudit({ action: 'evidence.delete' }).length, 0);
+    assert.equal(w.scans.evidence.usage().bytes, file.size);
+    assert.deepEqual(w.scans.evidence.linkedFindings(file.sha256), [Number(finding.id)]);
+    assert.equal(await fs.access(path.join(evidenceDirectory(w.dir), file.sha256)).then(() => true, () => false), true);
+    failing = false;
+    assert.deepEqual(await call(), { deleted: [file.sha256] });
 });

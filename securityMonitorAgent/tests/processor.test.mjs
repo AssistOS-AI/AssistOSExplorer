@@ -482,3 +482,38 @@ test('after a restart the same program is judged the same way: R6 keeps its mean
     again.processBatch(asItems([stream.advance(10_000).usage([[30, 300, 1, 200, 1]])]));
     assert.equal(store.listFindings({ rule: 'R6' })[0].count, 2, 'the finding is found again, not lost');
 });
+
+test('rollback preserves the committed start for a retried fingerprint and exit', async (t) => {
+    const requests = [];
+    const { store, processor, stream, fakes } = await setup(t, { processorOptions: { scans: { request: (r) => { requests.push(r.which); return { events: [] }; } } } });
+    const prog = program(70, { name: 'transient' });
+    fakes.hitsFor.set('transient', [{ rule: 'R2', severity: 'high', title: 'test', facts: {} }]);
+    feed(processor, [stream.started(prog)]);
+    const fingerprint = stream.fingerprint(prog, 'exe', 'a'.repeat(64));
+    const original = store.setCursor;
+    store.setCursor = () => { throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR' }); };
+    assert.throws(() => feed(processor, [fingerprint]), /disk I\/O/);
+    store.setCursor = original;
+    assert.equal(processor.status().pending, 1);
+    assert.equal(processor.status().orphans, 0);
+    feed(processor, [fingerprint, stream.exited(prog)]);
+    assert.equal(store.listFindings({ rule: 'R2' }).length, 1);
+    assert.deepEqual({ ...store.counterTotals() }, { starts: 1, exits: 1 });
+    assert.equal(processor.status().orphans, 0);
+    assert.equal(requests.length, 2, 'scan requested on failed and retried transaction');
+});
+
+test('R6 is reconsidered when an administrator enables it for a busy process', async (t) => {
+    const { store, processor, stream, fakes, clock } = await setup(t);
+    feed(processor, [stream.started(program(1, { name: 'seed', fingerprint: '0'.repeat(64) }))]);
+    stream.set(clock.now() + 2 * MS_DAY);
+    const prog = program(80, { name: 'busy', fingerprint: '1'.repeat(64) });
+    feed(processor, [stream.started(prog)]);
+    fakes.busy.add(`${prog.pid}:${prog.start}`);
+    processor.agents.update('AchillesIDE/explorer', { r6Enabled: false });
+    feed(processor, [stream.usage([[80, 800, 1, 200]])]);
+    assert.equal(store.listFindings({ rule: 'R6' }).length, 0);
+    processor.agents.update('AchillesIDE/explorer', { r6Enabled: true });
+    feed(processor, [stream.usage([[80, 800, 1, 250]]), stream.usage([[80, 800, 1, 260]])]);
+    assert.equal(store.listFindings({ rule: 'R6' })[0].count, 1);
+});
