@@ -1,0 +1,18 @@
+import { setTimeout } from 'node:timers/promises';
+import { removeExpiredSessions } from './intake-storage.mjs';
+import { cleanupScans, dispatchScans } from './submission-scans.mjs';
+import { dispatchObjectives } from './intake.mjs';
+
+let nextCleanup = 0;
+for (;;) {
+    try {
+        await dispatchScans();
+        await dispatchObjectives();
+        if (Date.now() >= nextCleanup) {
+            await removeExpiredSessions();
+            await cleanupScans();
+            nextCleanup = Date.now() + 5 * 60_000;
+        }
+    } catch { console.error('Could not maintain securityFirewall intake'); }
+    await setTimeout(1000);
+}

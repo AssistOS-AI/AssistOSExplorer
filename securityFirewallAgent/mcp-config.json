@@ -1,0 +1,48 @@
+{
+  "tools": [
+    {
+      "name": "securityFirewall_inspect_input",
+      "description": "Inspect an authenticated caller\u2019s workflow objective or check a queued ScriptaHub submission.",
+      "command": "node",
+      "args": [
+        "tools/securityFirewall.mjs"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 70000,
+      "tags": [
+        "internal"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "inspect",
+              "discard",
+              "scan"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 0
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

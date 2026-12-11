@@ -1,0 +1,31 @@
+{
+  "name": "securityFirewallAgent",
+  "about": "Inspects workflow input in a networkless sandbox.",
+  "container": "docker.io/assistos/security-firewall-agent:runtime",
+  "start": "sh /Agent/server/AgentServer.sh",
+  "agent": "node /code/tools/intake-worker.mjs",
+  "enableModes": [
+    "isolated"
+  ],
+  "profiles": {
+    "default": {
+      "mounts": {
+        "code": "ro"
+      },
+      "llmRuntime": {
+        "enabled": false
+      }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
+  },
+  "volumes": {
+    ".data/scriptahubAgent/security-firewall-input": "/quarantine-input"
+  },
+  "volumeOptions": {
+    "/quarantine-input": {
+      "readOnly": true
+    }
+  }
+}

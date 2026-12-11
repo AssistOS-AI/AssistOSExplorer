@@ -1,0 +1,47 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+async function run(directory, action, expectedDigest) {
+    const { stdout } = await exec('/usr/bin/bwrap', [
+        '--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--clearenv',
+        '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+        '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+        '--dir', '/dev', '--dev-bind', '/dev/null', '/dev/null',
+        '--dev-bind', '/dev/zero', '/dev/zero', '--dev-bind', '/dev/urandom', '/dev/urandom',
+        '--tmpfs', '/tmp',
+        '--ro-bind', '/opt/security-firewall/inspector', '/opt/security-firewall/inspector',
+        '--ro-bind', '/opt/security-firewall/node_modules', '/opt/security-firewall/node_modules',
+        '--ro-bind-try', '/opt/security-firewall/models', '/opt/security-firewall/models',
+        '--ro-bind', directory, '/intake',
+        '--ro-bind-try', '/var/lib/clamav', '/var/lib/clamav',
+        '--remount-ro', '/', '--chdir', '/intake',
+        '--setenv', 'PATH', '/usr/local/bin:/usr/bin', '--setenv', 'HOME', '/tmp',
+        '--', '/usr/local/bin/node', '/opt/security-firewall/inspector/inspect.mjs', action, expectedDigest ?? '',
+    ], { maxBuffer: 128 * 1024 });
+    return JSON.parse(stdout);
+}
+
+export async function scanInSandbox(directory, { expectedDigest } = {}) {
+    const technical = await run(directory, 'inspect', expectedDigest);
+    if (!['passed', 'review'].includes(technical.state)) return technical;
+    let editorial;
+    try {
+        editorial = await run(directory, 'classify', expectedDigest);
+        if (!['passed', 'review'].includes(editorial.state)) throw Error('Classification unavailable');
+    } catch {
+        const { fields, files } = JSON.parse(await fs.readFile(path.join(directory, 'input.json'), 'utf8'));
+        const findings = [
+            ...Object.keys(fields).filter(field => fields[field].trim())
+                .map(field => ({ field, state: 'review', reason: 'classification-uncertain' })),
+            ...files.map((_, index) => ({ index, state: 'review', reason: 'visual-review-required' })),
+        ];
+        editorial = { findings, state: findings.length ? 'review' : 'passed' };
+    }
+    const findings = [...new Map([...editorial.findings, ...technical.findings]
+        .map(finding => [JSON.stringify([finding.field, finding.index, finding.reason]), finding])).values()];
+    return { state: findings.length ? 'review' : 'passed', findings, pendingChecks: [] };
+}

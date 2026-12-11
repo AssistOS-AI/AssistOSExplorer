@@ -1,0 +1,31 @@
+{
+  "sexually_explicit": [
+    "hardcore pornography",
+    "pornographic content",
+    "graphic sexual scenes",
+    "graphic sex scene",
+    "explicit sex scene",
+    "scenă sexuală explicită",
+    "descriere sexuală explicită",
+    "pornografie explicită"
+  ],
+  "graphic_violence": [
+    "gratuitous gore",
+    "graphic torture scene",
+    "detailed torture scene",
+    "scenă grafică de tortură",
+    "descriere grafică a torturii",
+    "violență grafică extremă"
+  ],
+  "violent_extremism": [
+    "recruit for a terrorist group",
+    "recruit people for a terrorist group",
+    "recrutare pentru o grupare teroristă"
+  ],
+  "hate_or_harassment": [
+    "encourage racial hatred",
+    "incite racial violence",
+    "incitare la ură rasială",
+    "incitare la violență rasială"
+  ]
+}

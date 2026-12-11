@@ -1427,16 +1427,20 @@ test('Bizanso copy program: an archive carrying Git metadata or nothing is refus
 
 const SCRIPTA_URL = 'https://github.com/Axiologic/ScriptaHubAgent.git';
 const ROBOT_REPO = 'docker.io/assistos/roboteam-agent';
+const FIREWALL_REPO = 'docker.io/assistos/security-firewall-agent';
+const FIREWALL_TAG = `${FIREWALL_REPO}:runtime`;
 const AGENT_REPO = 'docker.io/assistos/scriptahub-agent';
 const ROBOTEAM_TAG = 'docker.io/assistos/roboteam-agent:runtime';
 const PREFIX = {
     scripta: 'ploinky_ScriptaHubAgent_scriptahubAgent_',
     roboteam: 'ploinky_AchillesIDE_roboTeamAgent_',
     robowork: 'ploinky_AchillesIDE_roboWorkAgent_',
+    firewall: 'ploinky_AchillesIDE_securityFirewallAgent_',
 };
 const refKey = (ref) => ref.replace(/[/:@]/g, '_');
 const AGENT_ID = hex('e');
 const ROBOT_ID = hex('f');
+const FIREWALL_ID = hex('d');
 const OLD_ROBOTEAM_ID = hex('1');
 const OLD_AGENT_ID = hex('2');
 const INPUTS = 'scriptahubAgent/deployment/dependency-inputs.txt';
@@ -1498,6 +1502,9 @@ function scriptaBox(t, options = {}) {
     if (image === 'head') imageRevision = head;
     const robotRaw = `robot-index ${Math.random()}`;
     const agentRaw = `agent-index ${Math.random()}`;
+    const firewallRaw = "firewall-index";
+    const firewallIndex = `sha256:${sha256(firewallRaw)}`;
+    box.write(`imagetools.raw.${refKey(FIREWALL_TAG)}`, firewallRaw);
     const robotIndex = `sha256:${sha256(robotRaw)}`;
     const agentIndex = `sha256:${sha256(agentRaw)}`;
     box.write(`imagetools.raw.${refKey(`${ROBOT_REPO}:runtime`)}`, robotRaw);
@@ -1507,6 +1514,7 @@ function scriptaBox(t, options = {}) {
     box.registry([
         [`${AGENT_REPO}@${agentIndex}`, AGENT_ID, robotRevisionPulled ?? imageRevision, '-'],
         [`${ROBOT_REPO}@${robotIndex}`, ROBOT_ID, robotRevisionPulled ?? imageRevision, '-'],
+        [`${FIREWALL_REPO}@${firewallIndex}`, FIREWALL_ID, imageRevision, '-'],
     ]);
     box.images([
         [ROBOTEAM_TAG, OLD_ROBOTEAM_ID, 'x', '-'],
@@ -1520,8 +1528,9 @@ function scriptaBox(t, options = {}) {
     box.ps(PREFIX.scripta, [`${OLD_AGENT_ID} ${epoch() - 3600} ${PREFIX.scripta}abc`]);
     box.ps(PREFIX.roboteam, [`${OLD_ROBOTEAM_ID} ${epoch() - 3600} ${PREFIX.roboteam}abc`]);
     box.ps(PREFIX.robowork, [`${OLD_ROBOTEAM_ID} ${epoch() - 3600} ${PREFIX.robowork}abc`]);
+    box.ps(PREFIX.firewall, [`${FIREWALL_ID} ${epoch() - 3600} ${PREFIX.firewall}abc`]);
     box.hook('whole', ['scripta', 'roboteam', 'robowork'].map((key) => `printf '%s %s %s\\n' ${key === 'scripta' ? AGENT_ID : ROBOT_ID} "$(date +%s)" ${PREFIX[key]}new > "$STUB/ps.${PREFIX[key]}"`).join('\n'));
-    Object.assign(box, { source, clone, base, head, imageRevision, robotIndex, agentIndex });
+    Object.assign(box, { source, clone, base, head, imageRevision, robotIndex, agentIndex, firewallIndex });
     return box;
 }
 function resolveScripta(box) {
@@ -1544,6 +1553,16 @@ const noScriptaMutation = (box, before) => {
     assert.deepEqual(box.calls().filter((line) => /^podman (?:pull|tag|image rm)|^ploinky (?:restart|var)/.test(line)), []);
     assert.equal(checkoutHead(box), before, 'the QA checkout did not move');
 };
+
+test('ScriptaHub gate requires the published Security Firewall image before changing QA', (t) => {
+    const box = scriptaBox(t);
+    fs.unlinkSync(path.join(box.stub, `imagetools.raw.${refKey(FIREWALL_TAG)}`));
+    const { result } = resolveScripta(box);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /The Security Firewall image required by RoboTeam could not be resolved/);
+    assert.equal(fs.readFileSync(box.githubEnv, 'utf8'), '');
+    noScriptaMutation(box, box.base);
+});
 
 test('ScriptaHub gate: the checkout moves when the dependency fingerprint equals the image label, whatever else changed', (t) => {
     const accepted = {
@@ -1826,13 +1845,14 @@ test('ScriptaHub pull and tag programs: only exact references by digest are pull
     const tag = programOf('scriptahub', 'SCRIPTAHUB_TAG_PROGRAM');
     const agent = `${AGENT_REPO}@sha256:${'1'.repeat(64)}`;
     const robot = `${ROBOT_REPO}@sha256:${'2'.repeat(64)}`;
+    const firewall = `${FIREWALL_REPO}@sha256:${'3'.repeat(64)}`;
     const box = makeBox(t);
-    box.registry([[agent, AGENT_ID, 'ra', '-'], [robot, ROBOT_ID, 'rr', '-']]);
+    box.registry([[agent, AGENT_ID, 'ra', '-'], [robot, ROBOT_ID, 'rr', '-'], [firewall, FIREWALL_ID, 'rf', '-']]);
     box.images([[ROBOTEAM_TAG, OLD_ROBOTEAM_ID, 'x', '-']]);
-    const good = runProgram(box, pull, `${agent}\n${robot}\n`);
+    const good = runProgram(box, pull, `${agent}\n${robot}\n${firewall}\n`);
     assert.equal(good.status, 0, good.stderr);
-    assert.equal(good.stdout, `AGENT_ID=${AGENT_ID}\nAGENT_REVISION=ra\nROBOT_ID=${ROBOT_ID}\nROBOTEAM_ID=${OLD_ROBOTEAM_ID}\n`);
-    assert.deepEqual(box.calls(), [`podman pull -q ${agent}`, `podman pull -q ${robot}`, `podman tag ${agent} ${AGENT_REPO}:runtime`, ]);
+    assert.equal(good.stdout, `AGENT_ID=${AGENT_ID}\nAGENT_REVISION=ra\nROBOT_ID=${ROBOT_ID}\nFIREWALL_ID=${FIREWALL_ID}\nFIREWALL_TAG_ID=\nROBOTEAM_ID=${OLD_ROBOTEAM_ID}\n`);
+    assert.deepEqual(box.calls(), [`podman pull -q ${agent}`, `podman pull -q ${robot}`, `podman pull -q ${firewall}`, `podman tag ${agent} ${AGENT_REPO}:runtime`, ]);
     const refusals = [
         [`${AGENT_REPO}:runtime`, robot],
         [agent, `${ROBOT_REPO}:runtime`],
@@ -1848,7 +1868,7 @@ test('ScriptaHub pull and tag programs: only exact references by digest are pull
     ];
     for (const [first, second] of refusals) {
         const other = makeBox(t);
-        const result = runProgram(other, pull, `${first}\n${second}\n`);
+        const result = runProgram(other, pull, `${first}\n${second}\n${firewall}\n`);
         assert.notEqual(result.status, 0, `${first} ${second}`);
         assert.deepEqual(other.calls(), [], `${first} ${second}`);
         assert.equal(fs.existsSync(path.join(other.ws, 'pwned')), false);
@@ -1856,9 +1876,9 @@ test('ScriptaHub pull and tag programs: only exact references by digest are pull
     assert.notEqual(runProgram(makeBox(t), pull, `${agent}\n`).status, 0, 'one reference is not two');
 
     const tagged = makeBox(t);
-    tagged.images([[`${ROBOT_REPO}:runtime`, ROBOT_ID, 'r', '-'], [ROBOTEAM_TAG, OLD_ROBOTEAM_ID, 'x', '-']]);
-    assert.equal(runProgram(tagged, tag, `${ROBOT_ID}\n`).status, 0);
-    assert.deepEqual(tagged.calls(), [`podman tag ${ROBOT_ID} ${ROBOTEAM_TAG}`]);
+    tagged.images([[firewall, FIREWALL_ID, 'rf', '-'], [`${ROBOT_REPO}:runtime`, ROBOT_ID, 'r', '-'], [ROBOTEAM_TAG, OLD_ROBOTEAM_ID, 'x', '-']]);
+    assert.equal(runProgram(tagged, tag, `${ROBOT_ID}\n${FIREWALL_ID}\n`).status, 0);
+    assert.deepEqual(tagged.calls(), [`podman tag ${FIREWALL_ID} ${FIREWALL_TAG}`, `podman tag ${ROBOT_ID} ${ROBOTEAM_TAG}`]);
     for (const id of ['', 'abc', 'F'.repeat(64), 'f'.repeat(63), 'f'.repeat(65), `${'f'.repeat(63)};`, '$(touch pwned)', `${ROBOT_ID} extra`]) {
         const other = makeBox(t);
         assert.notEqual(runProgram(other, tag, `${id}\n`).status, 0, id);
@@ -1874,7 +1894,7 @@ test('ScriptaHub flow: a source and image change moves the checkout, tags the ge
     inOrder(result.stdout, [
         new RegExp(`\\[deploy-qa-scriptahub\\] main main@${box.head}; agent image revision ${box.imageRevision}; dependency fingerprint equal\\n`),
         new RegExp(`\\[deploy-qa-scriptahub\\] checkout ${box.base} -> ${box.head}\\n`),
-        new RegExp(`\\[deploy-qa-scriptahub\\] agent image ${AGENT_ID}; RoboTeam image ${ROBOT_ID}; roboteam-agent:runtime before ${OLD_ROBOTEAM_ID}\\n`),
+        new RegExp(`\\[deploy-qa-scriptahub\\] agent image ${AGENT_ID}; RoboTeam image ${ROBOT_ID}; Security Firewall image ${FIREWALL_ID}; roboteam-agent:runtime before ${OLD_ROBOTEAM_ID}\\n`),
         /\[deploy-qa-scriptahub\] restart result: whole\n/,
         new RegExp(`\\[deploy-qa-scriptahub\\] container ${PREFIX.scripta}new image ${AGENT_ID} started \\d+\\n`),
         new RegExp(`\\[deploy-qa-scriptahub\\] container ${PREFIX.roboteam}new image ${ROBOT_ID} started \\d+\\n`),
@@ -1887,7 +1907,9 @@ test('ScriptaHub flow: a source and image change moves the checkout, tags the ge
     assert.deepEqual(mutations, [
         `podman pull -q ${AGENT_REPO}@${box.agentIndex}`,
         `podman pull -q ${ROBOT_REPO}@${box.robotIndex}`,
+        `podman pull -q ${FIREWALL_REPO}@${box.firewallIndex}`,
         `podman tag ${AGENT_REPO}@${box.agentIndex} ${AGENT_REPO}:runtime`,
+        `podman tag ${FIREWALL_ID} ${FIREWALL_TAG}`,
         `podman tag ${ROBOT_ID} ${ROBOTEAM_TAG}`,
         'ploinky restart',
     ]);
@@ -1908,7 +1930,7 @@ test('ScriptaHub flow: a source and image change moves the checkout, tags the ge
 
 test('ScriptaHub flow: equal heads and image IDs make no restart, and a different RoboTeam image running does', (t) => {
     const noop = scriptaBox(t, { old: 'head', localRobot: true });
-    noop.images([[ROBOTEAM_TAG, ROBOT_ID, 'x', '-'], [`${ROBOT_REPO}:runtime`, ROBOT_ID, noop.imageRevision, `${ROBOT_REPO}@${noop.robotIndex}`]]);
+    noop.images([[FIREWALL_TAG, FIREWALL_ID, 'rf', '-'], [ROBOTEAM_TAG, ROBOT_ID, 'x', '-'], [`${ROBOT_REPO}:runtime`, ROBOT_ID, noop.imageRevision, `${ROBOT_REPO}@${noop.robotIndex}`]]);
     for (const key of ['roboteam', 'robowork']) noop.ps(PREFIX[key], [`${ROBOT_ID} ${epoch() - 3600} ${PREFIX[key]}abc`]);
     noop.ps(PREFIX.scripta, [`${AGENT_ID} ${epoch() - 3600} ${PREFIX.scripta}abc`]);
     const result = runScriptaFlow(noop);
@@ -1920,11 +1942,13 @@ test('ScriptaHub flow: equal heads and image IDs make no restart, and a differen
     // The tag already names the generic RoboTeam image, but RoboTeam still runs another one: whole restart, not a no-op.
     for (const [name, mutate] of Object.entries({
         'RoboTeam runs another image': (box) => box.ps(PREFIX.roboteam, [`${hex('9')} ${epoch() - 3600} ${PREFIX.roboteam}abc`]),
+        'Security Firewall runs another image': (box) => box.ps(PREFIX.firewall, [`${hex('9')} ${epoch() - 3600} ${PREFIX.firewall}abc`]),
         'RoboWork runs another image': (box) => box.ps(PREFIX.robowork, [`${hex('9')} ${epoch() - 3600} ${PREFIX.robowork}abc`]),
         'the agent runs another image': (box) => box.ps(PREFIX.scripta, [`${hex('9')} ${epoch() - 3600} ${PREFIX.scripta}abc`]),
     })) {
         const box = scriptaBox(t, { old: 'head' });
-        box.images([[ROBOTEAM_TAG, ROBOT_ID, 'x', '-']]);
+        box.images([[ROBOTEAM_TAG, ROBOT_ID, 'x', '-'], [FIREWALL_TAG, FIREWALL_ID, 'rf', '-']]);
+        box.hook('whole', Object.entries(PREFIX).map(([key, prefix]) => `printf '%s %s %s\\n' ${key === 'firewall' ? FIREWALL_ID : key === 'scripta' ? AGENT_ID : ROBOT_ID} "$(date +%s)" ${prefix}new > "$STUB/ps.${prefix}"`).join('\n'));
         box.ps(PREFIX.scripta, [`${AGENT_ID} ${epoch() - 3600} ${PREFIX.scripta}abc`]);
         for (const key of ['roboteam', 'robowork']) box.ps(PREFIX[key], [`${ROBOT_ID} ${epoch() - 3600} ${PREFIX[key]}abc`]);
         mutate(box);
@@ -2242,7 +2266,7 @@ test('ScriptaHub flow: a checkout that cannot be fast-forwarded, or a RoboTeam i
     tagFails.write('tag-fail', '1');
     const second = runScriptaFlow(tagFails);
     assert.notEqual(second.status, 0);
-    assert.match(second.stdout, new RegExp(`::error::Post-mutation failure: the ScriptaHub checkout is at ${tagFails.head}, but the RoboTeam tag operation failed; roboteam-agent:runtime may have moved \\(${moves}\\)\\. Nothing was restarted\\.`));
+    assert.match(second.stdout, new RegExp(`::error::Post-mutation failure: the ScriptaHub checkout is at ${tagFails.head}, but tagging the RoboTeam and Security Firewall images failed; their runtime tags may have moved \\(${moves}\\)\\. Nothing was restarted\\.`));
     assert.equal(checkoutHead(tagFails), tagFails.head);
     assert.deepEqual(tagFails.calls().filter((line) => /^ploinky restart/.test(line)), []);
 });
@@ -2266,8 +2290,8 @@ test('ScriptaHub resolve: nothing but regex-checked values reaches GITHUB_ENV, a
     const good = scriptaBox(t);
     const resolved = resolveScripta(good);
     assert.equal(resolved.env.SCRIPTA_AGENT_REVISION, good.base);
-    assert.deepEqual(Object.keys(resolved.env), ['SCRIPTA_HEAD', 'SCRIPTA_BRANCH', 'SCRIPTA_AGENT_REVISION', 'SCRIPTA_AGENT_INDEX', 'SCRIPTA_ROBOTEAM_INDEX', 'SCRIPTA_DEPENDENCY_FINGERPRINT']);
-    const shapes = { SCRIPTA_HEAD: /^[0-9a-f]{40}$/, SCRIPTA_BRANCH: /^[A-Za-z0-9][A-Za-z0-9._/-]*$/, SCRIPTA_ROBOTEAM_INDEX: /^sha256:[0-9a-f]{64}$/, SCRIPTA_AGENT_INDEX: /^sha256:[0-9a-f]{64}$/, SCRIPTA_DEPENDENCY_FINGERPRINT: /^[0-9a-f]{64}$/, SCRIPTA_AGENT_REVISION: /^[0-9a-f]{40}$/ };
+    assert.deepEqual(Object.keys(resolved.env), ['SCRIPTA_HEAD', 'SCRIPTA_BRANCH', 'SCRIPTA_AGENT_REVISION', 'SCRIPTA_AGENT_INDEX', 'SCRIPTA_ROBOTEAM_INDEX', 'QA_FIREWALL_INDEX', 'SCRIPTA_DEPENDENCY_FINGERPRINT']);
+    const shapes = { SCRIPTA_HEAD: /^[0-9a-f]{40}$/, SCRIPTA_BRANCH: /^[A-Za-z0-9][A-Za-z0-9._/-]*$/, QA_FIREWALL_INDEX: /^sha256:[0-9a-f]{64}$/, SCRIPTA_ROBOTEAM_INDEX: /^sha256:[0-9a-f]{64}$/, SCRIPTA_AGENT_INDEX: /^sha256:[0-9a-f]{64}$/, SCRIPTA_DEPENDENCY_FINGERPRINT: /^[0-9a-f]{64}$/, SCRIPTA_AGENT_REVISION: /^[0-9a-f]{40}$/ };
     for (const [name, shape] of Object.entries(shapes)) assert.match(resolved.env[name], shape, name);
     // The Bizanso step writes four values, each checked or built from the runner's own temp path.
     const biz = bizansoBox(t);

@@ -519,7 +519,12 @@ test('deploy: the Deep Proof image program accepts only a lowercase sha256 diges
 
 test('deploy: the post-restart image check also requires the one running Deep Proof container to use the pinned image', () => {
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
-    assert.ok(body.includes(`printf '%s\\n%s\\n%s\\n' "$AGENT_ID" "$ROBOTEAM_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu\n          read -r agent_id\n          read -r robot_id\n          read -r deepproof_id\n`));
+    assert.ok(body.includes(`printf '%s\\n' "$AGENT_ID" "$ROBOTEAM_ID" "$FIREWALL_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
+          read -r agent_id
+          read -r robot_id
+          read -r firewall_id
+          read -r deepproof_id
+`));
     assert.ok(body.includes('"ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do'));
     assert.ok(body.indexOf('# END QA Deep Proof image') < body.indexOf('qa_publication_locked restart\n'));
     assert.ok(body.indexOf('qa_publication_locked restart\n') < body.indexOf('read -r deepproof_id'));
@@ -2391,7 +2396,7 @@ test('deploy: ScriptaHub registry gate is shared with the product deploy and che
     assert.match(body, /test "\$lines" = "\$expected"/);
 });
 
-test('deploy: the image verification program rejects a wrong running RoboWork or Deep Proof image', () => {
+test('deploy: the image verification program rejects a wrong running RoboWork, Security Firewall or Deep Proof image', () => {
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
     const program = body.match(/\| run_in_box '(set -eu\n\s+read -r agent_id\n[\s\S]*?)'; then/);
     assert.ok(program);
@@ -2400,17 +2405,19 @@ test('deploy: the image verification program rejects a wrong running RoboWork or
         const agent = 'e'.repeat(64);
         const robot = 'f'.repeat(64);
         const deepProof = 'c'.repeat(64);
+        const firewall = 'd'.repeat(64);
         // DEEP_LINES lists the Deep Proof containers that run: one by default, none or two to prove the count is checked.
-        fs.writeFileSync(path.join(root, 'podman'), `#!/bin/sh\nprintf '%s\\n' 'ploinky_ScriptaHubAgent_scriptahubAgent_x ${agent}' 'ploinky_AchillesIDE_roboTeamAgent_x ${robot}' "ploinky_AchillesIDE_roboWorkAgent_x \${WRONG_ID:-${robot}}"\ncase "\${DEEP_LINES:-one}" in one) printf '%s\\n' "ploinky_deep-proof_deep-proof-agent_x \${WRONG_DEEP:-${deepProof}}" ;; two) printf '%s\\n' 'ploinky_deep-proof_deep-proof-agent_x ${deepProof}' 'ploinky_deep-proof_deep-proof-agent_y ${deepProof}' ;; esac\n`, { mode: 0o755 });
+        fs.writeFileSync(path.join(root, 'podman'), `#!/bin/sh\nprintf '%s\\n' 'ploinky_ScriptaHubAgent_scriptahubAgent_x ${agent}' 'ploinky_AchillesIDE_roboTeamAgent_x ${robot}' "ploinky_AchillesIDE_roboWorkAgent_x \${WRONG_ID:-${robot}}"\nprintf '%s\\n' "ploinky_AchillesIDE_securityFirewallAgent_x \${WRONG_FIREWALL:-${firewall}}"\ncase "\${DEEP_LINES:-one}" in one) printf '%s\\n' "ploinky_deep-proof_deep-proof-agent_x \${WRONG_DEEP:-${deepProof}}" ;; two) printf '%s\\n' 'ploinky_deep-proof_deep-proof-agent_x ${deepProof}' 'ploinky_deep-proof_deep-proof-agent_y ${deepProof}' ;; esac\n`, { mode: 0o755 });
         for (const [env, expected] of [
             [{}, 0],
             [{ WRONG_ID: '1'.repeat(64) }, 1],
             [{ WRONG_DEEP: '2'.repeat(64) }, 1],
+            [{ WRONG_FIREWALL: '3'.repeat(64) }, 1],
             [{ DEEP_LINES: 'none' }, 1],
             [{ DEEP_LINES: 'two' }, 1],
         ]) {
             const result = spawnSync('sh', ['-c', program[1]], {
-                input: `${agent}\n${robot}\n${deepProof}\n`, encoding: 'utf8',
+                input: `${agent}\n${robot}\n${firewall}\n${deepProof}\n`, encoding: 'utf8',
                 env: { ...process.env, PATH: `${root}:/usr/bin:/bin`, ...env },
             });
             assert.equal(result.status, expected, `${JSON.stringify(env)}: ${result.stderr}`);

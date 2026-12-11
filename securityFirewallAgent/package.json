@@ -1,0 +1,11 @@
+{
+  "name": "security-firewall-agent",
+  "private": true,
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "@napi-rs/canvas": "1.2.1",
+    "pdfjs-dist": "6.5.438",
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
+  }
+}
