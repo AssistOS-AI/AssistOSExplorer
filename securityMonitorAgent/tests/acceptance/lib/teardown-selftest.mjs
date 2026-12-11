@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../run.sh', import.meta.url));
-function execute({ invalid = false, ignored = false, discoveryFail = false, problem = '', crossRun = false, action = 'teardown' }) {
+function execute({ invalid = false, physical = false, ignored = false, discoveryFail = false, problem = '', crossRun = false, action = 'teardown' }) {
     const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'secmon-teardown-'));
     try {
         const workspace = path.join(root, 'secmon-acceptance-offline');
@@ -27,7 +27,7 @@ function execute({ invalid = false, ignored = false, discoveryFail = false, prob
         if (ignored) { fs.writeFileSync(path.join(fixture, '.git', 'info', 'exclude'), 'ignored\n'); fs.writeFileSync(path.join(fixture, 'ignored'), 'keep'); }
         const base = `ploinky_secmonFixture_plainAgent_${path.basename(workspace)}_${crypto.createHash('sha256').update(workspace).digest('hex').slice(0, 8)}`;
         const record = { type: 'agent', repoName: 'secmonFixture', agentName: 'plainAgent', containerId: 'a'.repeat(64), ...(invalid ? { alias: 'unowned' } : {}) };
-        fs.writeFileSync(path.join(workspace, '.ploinky', 'agents.json'), JSON.stringify(invalid ? { [base]: record } : {}));
+        fs.writeFileSync(path.join(workspace, '.ploinky', 'agents.json'), JSON.stringify(invalid || physical ? { [base]: record } : {}));
         const box = 'ploinky-box-secmon-acceptance-offline-0123456789ab';
         const ownerDir = path.join(evidence, 'run');
         fs.writeFileSync(path.join(ownerDir, 'fixture-provenance.json'), JSON.stringify({ workspace, repo: 'secmonFixture', path: fixture, commit: git('rev-parse', 'HEAD'), box, boxId: 'b'.repeat(64) }));
@@ -39,7 +39,7 @@ function execute({ invalid = false, ignored = false, discoveryFail = false, prob
         if (problem === 'symlink') { fs.renameSync(fixture, `${fixture}-real`); fs.symlinkSync(`${fixture}-real`, fixture); }
         if (problem === 'box') { const receipt = JSON.parse(fs.readFileSync(path.join(ownerDir, 'fixture-provenance.json'))); receipt.boxId = 'c'.repeat(64); fs.writeFileSync(path.join(ownerDir, 'fixture-provenance.json'), JSON.stringify(receipt)); }
         const fake = path.join(bin, 'podman');
-        fs.writeFileSync(fake, `#!/bin/sh\ncase "$*" in\n  'container inspect '*) printf '%s\\n' '${JSON.stringify([{ Name: box, Id: 'b'.repeat(64), State: { Running: true }, Mounts: [{ Source: workspace, Destination: workspace }] }])}' ;;\n  *' ps -a '*) ${discoveryFail ? 'exit 1' : `printf '%s\\n' '${invalid ? base : ''}'`} ;;\n  *' container inspect '*) printf '%s\\n' '${JSON.stringify([{ Name: base, Id: 'a'.repeat(64) }])}' ;;\n  *) exit 2 ;;\nesac\n`); fs.chmodSync(fake, 0o755);
+        fs.writeFileSync(fake, `#!/bin/sh\ncase "$*" in\n  'container inspect '*) printf '%s\\n' '${JSON.stringify([{ Name: box, Id: 'b'.repeat(64), State: { Running: true }, Mounts: [{ Source: workspace, Destination: workspace }] }])}' ;;\n  *' ps -a '*) ${discoveryFail ? 'exit 1' : `printf '%s\\n' '${invalid || physical ? base : ''}'`} ;;\n  *' container inspect '*) printf '%s\\n' '${JSON.stringify([{ Name: base, Id: 'a'.repeat(64) }])}' ;;\n  *) exit 2 ;;\nesac\n`); fs.chmodSync(fake, 0o755);
         const cli = path.join(bin, 'ploinky'); const calls = path.join(root, 'calls');
         fs.writeFileSync(cli, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`); fs.chmodSync(cli, 0o755);
         const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SECMON_ACCEPTANCE_AUTHORIZED: '1', SECMON_BOX_NAME: box, SECMON_WORKSPACE: workspace, SECMON_BASE_URL: 'http://localhost:18091', SECMON_EVIDENCE_ROOT: evidence, SECMON_RUN_ID: crossRun ? 'other-run' : 'run', SECMON_FIXTURE_OWNER_RUN_ID: problem === 'owner' ? '../run' : crossRun ? 'run' : '', SECMON_PLOINKY_BIN: cli };
@@ -87,4 +87,10 @@ test('actual fixture preparation records the inspected Box identity and created 
     const result = execute({ action: 'prepare' });
     assert.equal(result.status, 0, result.stderr); assert.equal(result.calls, ''); assert.equal(result.receipt.boxId, 'b'.repeat(64));
     assert.match(result.receipt.commit, /^[a-f0-9]{40,64}$/); assert.equal(result.receipt.repo, 'secmonFixture');
+});
+
+
+test('actual teardown refuses before disabling an otherwise valid physical target when receipt is missing', () => {
+    const result = execute({ physical: true, problem: 'creation' });
+    assert.notEqual(result.status, 0); assert.equal(result.calls, ''); assert.equal(result.exists, true);
 });
