@@ -21,7 +21,7 @@ export const CPU_PERIOD_US = 100000;
 export const MIN_MEMORY_BYTES = 64 * MIB;
 
 // The complete Explorer graph of the E2E workspace (plan C2, E2E-A).
-export const EXPECTED_GRAPH_RUNTIMES = 16;
+export const EXPECTED_GRAPH_RUNTIMES = 17;
 
 // The three names Apply gives a share client, and the product's own CUDA cache variable.
 export const MPS_RUNNER_NAMES = Object.freeze(['CUDA_MPS_ACTIVE_THREAD_PERCENTAGE', 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT', 'CUDA_MPS_PIPE_DIRECTORY']);

@@ -134,6 +134,7 @@ This keeps similarly named files from different repositories from colliding unde
 - [DPU agent documentation](../dpuAgent/docs/index.html)
 - [OnlyOffice agent documentation](https://assistos-ai.github.io/OnlyOfficeAgent/onlyOffice/docs/index.html)
 - [Workspace Monitor documentation](../workspaceMonitorAgent/docs/index.html)
+- [Security Monitor documentation](../securityMonitorAgent/docs/index.html)
 
 
 <!-- {"achilles-ide-chapter":{"id":"chapter-314577f2-f72c-47f2-bed6-8844715ad50b","title":"Troubleshooting","anchorId":"chapter-chapter-314577f2-f72c-47f2-bed6-8844715ad50b"}} -->

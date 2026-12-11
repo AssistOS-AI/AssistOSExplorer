@@ -77,7 +77,7 @@ const SHARED = {
     node: [`${I}# BEGIN QA isolated Node runtime`, `${I}# END QA isolated Node runtime`],
     helpers: [`${I}ploinky_locked() {`, `/healthz/' >/dev/null"\n${I}}`],
     cleanup: [`${I}# BEGIN QA image cleanup`, `${I}# END QA image cleanup`],
-    graph: [`${I}GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent local-llm'`,
+    graph: [`${I}GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent securityMonitorAgent local-llm'`,
         `Timed out waiting for the graph runtimes to stay ready."\n            return 1\n${I}}`],
     extend: [`${I}GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"`, `${I}GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"`],
     runinbox: [`${I}run_in_box() {`, `\n${I}}`],
@@ -378,7 +378,7 @@ test('every refusal comes before the first mutation, in the specified order', ()
 // Stub Box
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
-const GRAPH = ['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'local-llm', 'bizanso', 'promotionScout', 'scriptahubAgent'];
+const GRAPH = ['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'local-llm', 'bizanso', 'promotionScout', 'scriptahubAgent'];
 const GIB_KIB = 1048576;
 const hex = (char) => char.repeat(64);
 

@@ -9,7 +9,7 @@
 // check would pass trivially. It belongs to the dedicated workspace C3-v (plan C8b, N-5).
 //
 // Four tests (the gate requires `4 passed`, zero skipped). The teardown (afterAll) disables the fixture agents and
-// the fixture repository through the Ploinky CLI and proves the 16-runtime graph again before E2E-E.
+// the fixture repository through the Ploinky CLI and proves the 17-runtime graph again before E2E-E.
 import path from 'node:path';
 
 import { test, expect } from '../lib/fixtures.mjs';
@@ -303,7 +303,7 @@ test.describe('Hardware limits fixture graph @hardware-limits', () => {
     evidence.write('92-static-terminal.json', { status: json.status(), code: body.code, state: body.state, settled, afterWait });
   });
 
-  // Teardown: remove the fixture through the Ploinky CLI and prove the 16-runtime Explorer graph again before E2E-E.
+  // Teardown: remove the fixture through the Ploinky CLI and prove the 17-runtime Explorer graph again before E2E-E.
   test.afterAll(async ({ browser }) => {
     test.setTimeout(3 * APPLY_BOUND_MS);
     const context = await browser.newContext({ baseURL: smokeConfig.baseURL, ignoreHTTPSErrors: true });

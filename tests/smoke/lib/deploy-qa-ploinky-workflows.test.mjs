@@ -725,7 +725,7 @@ function runRecreate(t, { recreate, registry, tree }) {
     const from = body.indexOf('BOX_STATE=present\n');
     const callText = 'qa_registry_check "Bizanso was not copied; the Box may have been started." need_box || exit 1\n';
     const slice = body.slice(from, body.indexOf(callText) + callText.length);
-    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'local-llm'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
+    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'local-llm'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
     const prelude = `LOG="$CALLS"; ROUTER_PORT=8097
 prune_images() { :; }
 require_free_disk() { :; }
@@ -2135,7 +2135,7 @@ test('deploy: the image prune removes only listed, validated IDs with `podman im
     // The host lists only dangling images; the Box lists every image and keeps tagged ones (see the Box prune test).
     assert.match(prune, /filter='--filter dangling=true'\n\s+\[ "\$scope" = host \] \|\| filter=''\n/);
     assert.match(prune, /image ls \$filter --format "'\{\{\.ID\}\} \{\{\.Containers\}\} \{\{\.Dangling\}\} \{\{\.Names\}\}'"/);
-    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent docker\.io\/assistos\/deep-proof-agent'\n/);
+    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent docker\.io\/assistos\/security-monitor docker\.io\/assistos\/deep-proof-agent'\n/);
     assert.match(prune, /if \[\[ ! "\$ref" =~ \^\(\[a-z0-9\.\/_-\]\+\)@sha256:\[a-f0-9\]\{64\}\$ \]\]; then/);
     assert.match(prune, /\^\[a-f0-9\]\{12,64\}\$/);
     assert.match(prune, /\[ "\$containers" != 0 \]/);

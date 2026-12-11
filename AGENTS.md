@@ -18,6 +18,7 @@ AchillesIDE provides the Explorer workspace shell and its coupled domain agents.
 - `dpuAgent/` — confidential data, secret storage, research data, provenance, ACL behavior.
 - `gitAgent/` — workspace Git operations, MCP tooling, auth integration.
 - `emailAgent/`, `userPersistoAgent/`, `workspaceMonitorAgent/` — domain-specific workflows.
+- `securityMonitorAgent/` — Security Monitor: watches the programs that run in Ploinky and in every agent, applies fixed rules and alerts administrators. Read its `AGENTS.md` and `docs/index.html` before editing.
 - `roboTeamAgent/` — RoboTeam, the workspace robot and Copilot agent (moved here from AchillesCLI, with history). Its tests are `roboTeamAgent/tests/`, `roboTeamAgent/copilot/tests/` and the former AchillesCLI root tests in `roboTeamAgent/tests/cli/`.
 - `roboWorkAgent/` — Resident execution and private homes for RoboTeam robots. Read its `AGENTS.md` and `docs/index.html` before changing robot storage, native launch, GUI, Environment or terminal boundaries. RoboTeam keeps registry, UI, workflows and conversations; RoboWork alone starts robot processes and owns nested Podman.
 - `soul-gateway/` — Soul Gateway, the local LLM hub (moved here from `proxies`, with history). Its MIT `LICENSE` is in the folder.
