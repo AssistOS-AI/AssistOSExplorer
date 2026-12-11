@@ -11,9 +11,12 @@
 //   mode "file"    reads the body as bytes, hashes it while it streams and reports size and digest (never buffers it)
 //   mode "once"    reads a small JSON answer
 //   repeatAssertion  sends the SAME signed assertion a second time after the first call ended (a replay)
+import { pathToFileURL } from 'node:url';
+
+const calledAsScript = !process.argv[1] || process.argv[1] === '-' || pathToFileURL(process.argv[1]).href === import.meta.url;
 const PRIVATE_PATH = '/api/edge/workspace-processes';
 
-const spec = JSON.parse(process.argv[2] || '{}');
+const spec = calledAsScript ? JSON.parse(process.argv[2] || '{}') : {};
 const method = spec.method === 'POST' ? 'POST' : 'GET';
 const query = typeof spec.query === 'string' ? spec.query : '';
 const bodyBytes = spec.body === null || spec.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(spec.body));
@@ -22,14 +25,17 @@ const maxSeconds = Number.isFinite(spec.maxSeconds) ? Math.min(Math.max(spec.max
 const maxRecords = Number.isFinite(spec.maxRecords) ? Math.min(Math.max(spec.maxRecords, 1), 200000) : 5000;
 const routerUrl = String(process.env.PLOINKY_INTERNAL_ROUTER_URL || '').replace(/\/$/, '');
 
-function projectProgram(program) {
+export function projectProgram(program) {
     if (!program || typeof program !== 'object') return undefined;
+    const reinstall = program.owner?.lastReinstall;
     return {
         pid: program.pid, start: program.start, gen: program.gen, ppid: program.ppid, name: program.name, origin: program.origin, nested: program.nested,
         owner: program.owner ? {
             kind: program.owner.kind, agent: program.owner.agent, container: program.owner.container, canary: program.owner.canary,
             instance: program.owner.instance, enableGeneration: program.owner.enableGeneration, imageRef: program.owner.imageRef,
             imageId: program.owner.imageId, codeWritableByAgents: program.owner.codeWritableByAgents,
+            ...(Number.isSafeInteger(reinstall?.at) && ['admin', 'agent'].includes(reinstall.actorKind)
+                ? { lastReinstall: { at: reinstall.at, actorKind: reinstall.actorKind } } : {}),
         } : undefined,
         signals: program.signals,
         cmd: program.cmd ? { text: program.cmd.text, truncated: program.cmd.truncated, rawLength: program.cmd.rawLength } : undefined,
@@ -154,4 +160,4 @@ async function main() {
 }
 
 const finish = (value) => process.stdout.write(`${JSON.stringify(value)}\n`, () => process.exit(0));
-main().then(finish, (error) => finish({ ok: false, error: String(error?.message || error).slice(0, 300) }));
+if (calledAsScript) main().then(finish, (error) => finish({ ok: false, error: String(error?.message || error).slice(0, 300) }));
