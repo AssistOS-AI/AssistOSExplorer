@@ -50,10 +50,28 @@ test('authorization loss, denial and disposal prevent stale publication and furt
     resolve({ ready: true });
     assert.equal((await pending).ready, false);
     assert.equal((await monitor.read()).ready, false); assert.equal(reads, 2);
-    const denied = createCodingSessionsReadinessMonitor({ read: async () => ({ ready: false, denied: true }),
-        schedule: () => { scheduled++; }, cancel: () => {} });
-    denied.watch(() => changes++);
-    await tick();
-    assert.equal(scheduled, 0); assert.equal(changes, 0);
-    denied.dispose();
+});
+
+test('authorization denial disables a ready action and ends its polling cycle', async () => {
+    for (const status of [401, 403]) {
+        const responses = [
+            { ok: true, json: async () => ({ ok: true, ready: false }) },
+            { ok: true, json: async () => ({ ok: true, ready: true }) },
+            { ok: false, status },
+        ];
+        let next;
+        const delays = [], published = [];
+        const monitor = createCodingSessionsReadinessMonitor({
+            read: options => readCodingSessionsReadiness({ ...options, fetchImpl: async () => responses.shift() }),
+            schedule: (callback, delay) => { next = callback; delays.push(delay); return 1; },
+        });
+        monitor.watch(result => published.push(result));
+        await tick();
+        await next();
+        await next();
+        assert.deepEqual(published.map(r => r.ready), [false, true, false]);
+        assert.equal(published.at(-1).denied, true);
+        assert.deepEqual(delays, [2000, 15000]);
+        monitor.dispose();
+    }
 });

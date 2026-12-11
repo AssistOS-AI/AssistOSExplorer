@@ -49,7 +49,12 @@ export function createCodingSessionsReadinessMonitor({ allowed = () => true, rea
                 timer = null;
                 // Keep denial distinct from ordinary unavailability so it cannot rearm polling.
                 const result = await readShared();
-                if (subscription !== token || !canRead() || result.denied) return;
+                if (subscription !== token || !canRead()) return;
+                if (result.denied) {
+                    detach(token);
+                    onChange({ ...result, ready: false });
+                    return;
+                }
                 onChange(result);
                 if (subscription === token && canRead()) timer = schedule(check, result.ready ? 15000 : 2000);
             };
