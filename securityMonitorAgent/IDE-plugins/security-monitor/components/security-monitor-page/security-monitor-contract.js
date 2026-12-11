@@ -317,13 +317,19 @@ export function retentionLabel(key) {
 // The patch `settings_update` receives: the fields the page edits. The monitor refuses a field it does not know, so
 // `privateHomeScan` (per-agent private-home scanning, which the monitor stores per agent, not among its settings) is
 // sent only when an agent's choice changed. Where that value is really accepted is a contract request.
-export function settingsPatch(settings, privateHomeChanges = {}) {
+export function settingsPatch(settings, privateHomeChanges = {}, original = null) {
+    const changed = (key) => !original || JSON.stringify(settings[key]) !== JSON.stringify(original[key]);
+    const retention = Object.fromEntries(Object.entries(settings.retention).filter(([key, value]) => !original || value !== original.retention[key]));
     return {
         // An empty string means the AI is off: Ploinky's AgentServer builds only single explicit types, so the tool's schema has no null.
-        ai: { model: settings.aiModel || '' },
-        learningWindowHours: settings.learningWindowHours,
-        retention: settings.retention,
-        knownBad: settings.knownBad,
+        ...(changed('aiModel') ? { ai: { model: settings.aiModel || '' } } : {}),
+        ...(changed('learningWindowHours') ? { learningWindowHours: settings.learningWindowHours } : {}),
+        ...(!original || Object.keys(retention).length ? { retention } : {}),
+        ...(changed('knownBad') ? { knownBad: settings.knownBad } : {}),
         ...(Object.keys(privateHomeChanges).length ? { privateHomeScan: privateHomeChanges } : {}),
     };
+}
+
+export function policySaveMessage(policy, success) {
+    return policy?.state === 'sent' ? success : 'Configuration saved, but Router policy is not acknowledged yet. Check monitor status and try again.';
 }

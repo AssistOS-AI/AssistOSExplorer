@@ -256,6 +256,12 @@ export function healthConditions(status, { now, fetchedAt, fetchError = null } =
         conditions.push({ id: 'unreachable', level: 'error', text: `The Security Monitor did not answer: ${displaySafe(fetchError, 300)}. What is shown below may be out of date.` });
     }
     if (!status) return conditions;
+    if (status.banners?.some((banner) => banner.code === 'policy-not-applied')) {
+        conditions.push({ id: 'policy-not-applied', level: 'error', text: 'The monitoring switch list in force was not set by the monitor: agents may be watched or unwatched against your settings until Ploinky’s Router restarts.' });
+    }
+    if (status.banners?.some((banner) => banner.code === 'late-answers-dropped')) {
+        conditions.push({ id: 'late-answers-dropped', level: 'warn', text: 'Coverage is degraded: some late fingerprint answers were not judged because too many programs waited for one.' });
+    }
     if (status.knowsStream === false) {
         conditions.push({ id: 'status', level: 'warn', text: 'The monitor\'s status answer says nothing about the process stream, so the health of monitoring cannot be judged.' });
     }

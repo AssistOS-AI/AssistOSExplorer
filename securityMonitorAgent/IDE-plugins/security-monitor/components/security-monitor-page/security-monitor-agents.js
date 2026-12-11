@@ -1,4 +1,4 @@
-import { MODES, RULE_IDS, TOOLS, args, normalizeAgents } from './security-monitor-contract.js';
+import { MODES, RULE_IDS, TOOLS, args, normalizeAgents, policySaveMessage } from './security-monitor-contract.js';
 import { button, clear, el } from './security-monitor-dom.js';
 import { agentDisplayName, displaySafe, formatTime, learningText } from './security-monitor-model.js';
 
@@ -126,10 +126,10 @@ export class SecurityMonitorAgents {
         this.busy.add(agent.agent);
         this.render();
         try {
-            await this.callMonitor(tool, payload);
+            const result = await this.callMonitor(tool, payload);
             this.confirming.delete(agent.agent);
             this.edits.delete(agent.agent);
-            this.setStatus(done);
+            this.setStatus(tool === TOOLS.monitoringSet ? policySaveMessage(result.policy, done) : done);
         } catch (error) {
             this.setStatus(`The change was not saved: ${displaySafe(error?.message, 200) || 'the monitor did not answer.'}`);
         } finally {

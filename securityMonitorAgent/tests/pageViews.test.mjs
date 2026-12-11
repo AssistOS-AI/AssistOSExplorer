@@ -195,15 +195,14 @@ test('Settings tab: saving sends the edited values; the AI stays off unless a mo
     env.view.privateHomeInputs.get('AchillesIDE/gitAgent').checked = true;
     await env.view.submit();
     assert.deepEqual(env.updates[0], {
-        ai: { model: '' }, learningWindowHours: 48,
-        retention: { recordsDays: 30, evidenceDays: 90 }, knownBad: ['c'.repeat(64)],
+        learningWindowHours: 48, knownBad: ['c'.repeat(64)],
         privateHomeScan: { 'AchillesIDE/gitAgent': true },
     });
     env.root.byRole('settings-ai-model').value = 'soul_gateway/large';
     await env.view.submit();
     assert.equal(env.updates[1].ai.model, 'soul_gateway/large');
     assert.equal('privateHomeScan' in env.updates[1], false, 'an unchanged private-home choice is not sent: the monitor refuses unknown settings fields');
-    assert.deepEqual(Object.keys(env.updates[1]).sort(), ['ai', 'knownBad', 'learningWindowHours', 'retention']);
+    assert.deepEqual(Object.keys(env.updates[1]), ['ai']);
 });
 
 test('Settings tab: the learning window is set in minutes (5 minutes for the acceptance run), and values the form cannot hold are refused', async (t) => {
@@ -220,7 +219,7 @@ test('Settings tab: the learning window is set in minutes (5 minutes for the acc
     // Untouched, the stored window goes back exactly as it was, and values the form cannot hold are refused.
     await env.view.load();
     await env.view.submit();
-    assert.equal(env.updates[2].learningWindowHours, 24);
+    assert.equal('learningWindowHours' in env.updates[2], false);
     for (const [role, value] of [['settings-learning-minutes', '0.5'], ['settings-learning-minutes', '43201'], ['settings-learning-minutes', '7.5']]) {
         await env.view.load();
         env.root.byRole(role).value = value;
@@ -279,6 +278,62 @@ test('Health banner: hidden when healthy, and a failed status call shows that th
     await view.refresh();
     assert.equal(root.byRole('health-banner').hidden, false);
     assert.match(root.byRole('health-banner').textContent, /did not answer: HTTP 503/);
+});
+
+test('Health banner renders policy and late-answer warnings and clears them after recovery', async (t) => {
+    installDocument(t);
+    const root = makeRoot({ 'health-banner': 'div', 'health-announcer': 'p' });
+    let banners = [{ code: 'policy-not-applied' }, { code: 'late-answers-dropped' }];
+    const view = new SecurityMonitorHealth(root, { callMonitor: async () => ({ status: { stream: { connected: true, ageMs: 0 }, banners } }), now: () => 1 });
+    view.initialize();
+    await view.refresh();
+    const banner = root.byRole('health-banner');
+    assert.deepEqual(banner.children.map((element) => [element.dataset.condition, element.className]), [['policy-not-applied', 'sm-health sm-health-error'], ['late-answers-dropped', 'sm-health sm-health-warn']]);
+    banners = [];
+    await view.refresh();
+    assert.equal(banner.hidden, true);
+    assert.equal(banner.children.length, 0);
+});
+
+test('Monitoring switch reports pending, error and acknowledged policy while reloading rows', async (t) => {
+    installDocument(t);
+    const root = makeRoot({ 'agents-rows': 'tbody', 'agents-empty': 'p' });
+    const statuses = [];
+    let state = 'pending';
+    let loads = 0;
+    const view = new SecurityMonitorAgents(root, { setStatus: (value) => statuses.push(value), callMonitor: async (name) => {
+        if (name.endsWith('_list')) { loads += 1; return { agents: AGENTS }; }
+        return { policy: { state } };
+    } });
+    view.initialize();
+    await view.load();
+    for (state of ['pending', 'error', 'sent']) {
+        await row({ rows: root.byRole('agents-rows') }, 'AchillesIDE/gitAgent').byRole('switch').click();
+        await flush();
+        assert.match(statuses.at(-1), state === 'sent' ? /switched on/i : /saved.*not acknowledged/i);
+    }
+    assert.equal(loads, 4);
+});
+
+test('Settings form sends only edited fields and reports policy acknowledgement across reloads', async (t) => {
+    const env = settingsView(t);
+    let state = 'pending';
+    let loads = 0;
+    const calls = [];
+    env.view.callMonitor = async (name, args) => {
+        if (name === 'security_monitor_settings_update') { calls.push(args); return { policy: { state } }; }
+        if (name === 'security_monitor_settings_get') { loads += 1; return { settings: { ai: { model: null }, learningWindowHours: 24, retention: { recordsDays: 30, evidenceDays: 90 }, knownBad: ['b'.repeat(64)] } }; }
+        return { models: [] };
+    };
+    await env.view.load();
+    for (state of ['pending', 'error', 'sent']) {
+        env.view.retentionInputs.get('recordsDays').value = '31';
+        env.view.privateHomeInputs.get('AchillesIDE/gitAgent').checked = true;
+        await env.view.submit();
+        assert.deepEqual(calls.at(-1), { retention: { recordsDays: 31 }, privateHomeScan: { 'AchillesIDE/gitAgent': true } });
+        assert.match(env.root.byRole('settings-message').textContent, state === 'sent' ? /^Settings saved\.$/ : /saved.*not acknowledged/i);
+    }
+    assert.equal(loads, 4);
 });
 
 // The account-menu entry.

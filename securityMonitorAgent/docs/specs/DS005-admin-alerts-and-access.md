@@ -19,6 +19,8 @@ The core must check the actor a third time for every operation it serves, and mu
 
 Every mutation must write an audit row with the administrator's verified identity, the action and its subject, in the same transaction as the change and before the tool answers. The audited actions include acknowledging, dismissing, reopening and annotating a finding, recording a stop request and its outcome, switching monitoring, setting mode and exceptions, learning again, removing a known program, updating settings, and deleting evidence. A change that concerns the Router, the monitoring switch and the private-home scan list, must be stored and audited first and then sent to Ploinky, and the answer must state the state of that handshake.
 
+The page distinguishes a saved configuration from an unacknowledged Router policy and shows the policy-not-applied and dropped-late-answer health warnings. Settings saves send only fields edited since the form was loaded, including individual retention fields and private-home choices. Findings use severity, last-seen time and ID in descending order; the `before` finding ID continues after its current position in that ordering. If the cursor finding no longer exists, the page is empty. Concurrent changes to sort fields can move findings across a cursor.
+
 Settings must be validated against the ranges on the Configuration page, written in the same transaction as their audit row, and returned normalized. Agent references must be qualified, such as `repo/agent`. Ploinky's own row has no monitoring switch and no mode and is always watched.
 
 ### Stop button

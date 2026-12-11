@@ -15,6 +15,8 @@ import { startCore } from '../server/core.mjs';
 import * as contract from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-contract.js';
 import { RETENTION_MAX_DAYS, STOP_MESSAGES, healthConditions, stopEligibility, stopState } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-model.js';
 import { runStop } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-stop.js';
+import { SecurityMonitorAgents } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-agents.js';
+import { SecurityMonitorSettings } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-settings.js';
 import { agentRoot, createClock, grant, sharedInvocationAuth, tempDir } from './helpers.mjs';
 import { asItems, createStream, program } from './streamRecords.mjs';
 
@@ -303,6 +305,66 @@ test('settings: the page\'s whole form saved unchanged changes nothing, the mode
     assert.deepEqual(scan, [GIT, LLM]);
     // Refusals reach the page as errors, not as answers: an unqualified model name.
     await assert.rejects(tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...reread, aiModel: 'plain' })), { code: 'invalid_settings' });
+});
+
+test('disjoint settings edits preserve another administrator’s changes', async (t) => {
+    const { tool } = await setup(t);
+    const original = contract.normalizeSettings(await tool(TOOLS.settingsGet));
+    const fingerprint = 'a'.repeat(64);
+    await tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...original, knownBad: [fingerprint] }, {}, original));
+    const updated = { ...original, retention: { ...original.retention, auditDays: original.retention.auditDays + 1 } };
+    await tool(TOOLS.settingsUpdate, contract.settingsPatch(updated, {}, original));
+    const result = contract.normalizeSettings(await tool(TOOLS.settingsGet));
+    assert.deepEqual(result.knownBad, [fingerprint]);
+    assert.equal(result.retention.auditDays, updated.retention.auditDays);
+});
+
+test('policy feedback distinguishes saved configuration from Router acknowledgement', () => {
+    for (const state of ['pending', 'error']) {
+        assert.match(contract.policySaveMessage({ state }, 'Monitoring switched on.'), /saved.*not acknowledged/i);
+        assert.match(contract.policySaveMessage({ state }, 'Settings saved.'), /saved.*not acknowledged/i);
+    }
+    assert.equal(contract.policySaveMessage({ state: 'sent' }, 'Monitoring switched on.'), 'Monitoring switched on.');
+    assert.equal(contract.policySaveMessage({ state: 'sent' }, 'Settings saved.'), 'Settings saved.');
+});
+
+test('health conditions include policy and dropped late fingerprint warnings', () => {
+    const status = contract.normalizeStatus({ status: { stream: { connected: true, ageMs: 0 }, banners: [{ code: 'policy-not-applied' }, { code: 'late-answers-dropped' }] } });
+    const conditions = healthConditions(status, { now: 1, fetchedAt: 1 });
+    assert.deepEqual(conditions.map(({ id, level }) => [id, level]), [['policy-not-applied', 'error'], ['late-answers-dropped', 'warn']]);
+});
+
+test('findings tool accepts an ID cursor in severity order', async (t) => {
+    const { core, tool } = await setup(t);
+    const add = (key, severity, at) => core.store.upsertFinding({ agent: GIT, rule: 'R1', key, severity, title: 'T', at }).id;
+    const high = add('high', 'high', 1);
+    const medium = add('medium', 'medium', 2);
+    const first = await tool(TOOLS.findingsList, { limit: 1 });
+    const second = await tool(TOOLS.findingsList, { limit: 1, before: first.findings[0].id });
+    assert.equal(first.findings[0].id, high);
+    assert.equal(second.findings[0].id, medium);
+    assert.equal((await tool(TOOLS.findingsList, { limit: 1, before: medium })).count, 0);
+});
+
+test('monitoring and private-home actions show pending and acknowledged policy results', async () => {
+    for (const state of ['pending', 'error', 'sent']) {
+        const messages = [];
+        const callMonitor = async () => ({ policy: { state } });
+        const agents = new SecurityMonitorAgents({}, { callMonitor, setStatus: (value) => messages.push(value) });
+        agents.render = () => {};
+        agents.load = async () => {};
+        await agents.setMonitoring({ agent: GIT }, true);
+        assert.match(messages.pop(), state === 'sent' ? /switched on/i : /saved.*not acknowledged/i);
+
+        const settings = new SecurityMonitorSettings({}, { callMonitor, setStatus: (value) => messages.push(value) });
+        settings.settings = { aiModel: '', learningWindowHours: 24, retention: {}, knownBad: [] };
+        settings.read = () => settings.settings;
+        settings.privateHomeChanges = () => ({ [GIT]: true });
+        settings.load = async () => {};
+        settings.showMessage = (value) => messages.push(value);
+        await settings.submit();
+        assert.match(messages.pop(), state === 'sent' ? /^Settings saved\.$/ : /saved.*not acknowledged/i);
+    }
 });
 
 test('the tools that are not on the page answer in the shape their callers expect', async (t) => {

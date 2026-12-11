@@ -1,4 +1,4 @@
-import { TOOLS, normalizeAiModels, normalizeSettings, retentionLabel, settingsPatch } from './security-monitor-contract.js';
+import { TOOLS, normalizeAiModels, normalizeSettings, policySaveMessage, retentionLabel, settingsPatch } from './security-monitor-contract.js';
 import { clear, el } from './security-monitor-dom.js';
 import { RETENTION_MAX_DAYS, agentDisplayName, displaySafe, parseFingerprints, parsePositiveInteger } from './security-monitor-model.js';
 
@@ -163,9 +163,12 @@ export class SecurityMonitorSettings {
         const next = this.read();
         if (!next) return;
         if (this.save) this.save.disabled = true;
+        let message;
+        const privateHomeChanges = this.privateHomeChanges();
         try {
-            await this.callMonitor(TOOLS.settingsUpdate, settingsPatch(next, this.privateHomeChanges()));
-            this.setStatus('Settings saved.');
+            const result = await this.callMonitor(TOOLS.settingsUpdate, settingsPatch(next, privateHomeChanges, this.settings));
+            message = Object.keys(privateHomeChanges).length ? policySaveMessage(result.policy, 'Settings saved.') : 'Settings saved.';
+            this.setStatus(message);
         } catch (error) {
             this.showMessage(`Settings were not saved: ${displaySafe(error?.message, 200) || 'the monitor did not answer.'}`, 'sm-warn');
             if (this.save) this.save.disabled = false;
@@ -175,6 +178,6 @@ export class SecurityMonitorSettings {
         // The agents' private-home choices live in the Agents list: reload it before the form is drawn again.
         await this.onSaved();
         await this.load();
-        this.showMessage('Settings saved.', 'sm-ok');
+        this.showMessage(message, message === 'Settings saved.' ? 'sm-ok' : 'sm-warn');
     }
 }

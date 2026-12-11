@@ -65,6 +65,24 @@ test('a finding that repeats updates its counter, keeps the first sighting and o
     assert.throws(() => store.getFinding('12x'), (error) => error.code === 'invalid_finding');
 });
 
+test('finding pages continue in severity, time and ID order', async (t) => {
+    const { store } = await open(t);
+    const add = (key, severity, at) => store.upsertFinding({ agent: 'a/b', rule: 'R1', key, severity, title: 'T', at }).id;
+    const high = add('high', 'high', 10);
+    const medium1 = add('medium1', 'medium', 20);
+    const medium2 = add('medium2', 'medium', 20);
+    const low = add('low', 'low', 30);
+    const found = [];
+    let before;
+    for (;;) {
+        const page = store.listFindings({ limit: 1, before });
+        if (!page.length) break;
+        found.push(page[0].id);
+        before = page[0].id;
+    }
+    assert.deepEqual(found, [high, medium2, medium1, low]);
+});
+
 test('notes, status and the stop record of a finding are stored; notes are bounded', async (t) => {
     const { store } = await open(t);
     const { id } = store.upsertFinding({ agent: 'a/b', rule: 'R1', key: 'k', severity: 'high', title: 'T', at: 1 });

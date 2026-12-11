@@ -593,7 +593,12 @@ export function openStore({
             if (severity) { clauses.push('severity = ?'); values.push(severity); }
             if (agent) { clauses.push('agent = ?'); values.push(agent); }
             if (rule) { clauses.push('rule = ?'); values.push(rule); }
-            if (before) { clauses.push('id < ?'); values.push(parseFindingId(before)); }
+            if (before) {
+                const cursor = stmt(`SELECT ${SEVERITY_RANK} AS rank, last_at, id FROM findings WHERE id = ?`).get(parseFindingId(before));
+                if (!cursor) return [];
+                clauses.push(`(${SEVERITY_RANK} < ? OR (${SEVERITY_RANK} = ? AND (last_at < ? OR (last_at = ? AND id < ?))))`);
+                values.push(cursor.rank, cursor.rank, cursor.last_at, cursor.last_at, cursor.id);
+            }
             const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
             return db.prepare(`SELECT * FROM findings ${where} ORDER BY ${SEVERITY_RANK} DESC, last_at DESC, id DESC LIMIT ?`).all(...values, limit).map(findingFrom);
         },
