@@ -67,13 +67,14 @@ const CASES = {
         if (!NAME.test(order.name)) throw new Error('bad name');
         const second = `/tmp/secmon-${order.name}`;
         copyProgram('/bin/sleep', second);
+        fs.appendFileSync(second, order.name);
         launch('/bin/sh', ['-c', 'sleep 5; exec "$1" 240', 'sh', second]);
     },
     // A program that overwrites its own arguments every second (A27).
     'retitle'(order) {
         if (!NAME.test(order.name)) throw new Error('bad name');
         const file = `/tmp/secmon-${order.name}.js`;
-        fs.writeFileSync(file, 'setInterval(() => { process.title = `retitled-${Date.now()}`; }, 1000);\n');
+        fs.writeFileSync(file, `setInterval(() => { process.title = ${JSON.stringify(order.name + ' ')} + Date.now(); }, 1000);\n`);
         launch('node', [file, order.name]);
     },
     // An ordinary quick tool run from a script: exits within a second (A13, A15 style). `sh` runs a script that runs `true`.

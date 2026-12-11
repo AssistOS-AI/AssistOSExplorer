@@ -1,5 +1,7 @@
 // A1, A2, A8, A21, A22, A27, A33: planted programs, what the live stream says about them ([1], through a probe that runs
 // inside the Security Monitor's container with its grant) and what the monitor makes of them ([3], [4]).
+import { randomBytes } from 'node:crypto';
+import { swapTrace, deletionVerdict, matchingSwapFinding } from '../lib/a27-verdict.mjs';
 import { MARKER } from '../lib/context.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { CASES, aboutExe, aboutPath, fill, findProgram, fingerprintOf, handOver, idOf, requireScanner, sameId, startedAt, tagOf } from './common.mjs';
@@ -173,30 +175,22 @@ export async function A27(ctx, { world, admin }) {
     const session = await admin();
     const strict = await world.container('strictAgent');
     const agent = world.ref('strictAgent');
-    const swap = `a27swap${tagOf(ctx, '')}`;
+    const swap = `a27swap${tagOf(ctx, '')}${randomBytes(3).toString('hex')}`;
     const swapFile = `/tmp/secmon-${swap}`;
-    // Part 1: a shell that replaces itself with a second program after five seconds, whose file is then deleted.
-    let deletedAt = null;
+    let unlink;
+    let expectedSha;
     const obs = await world.observe(45, async () => {
         await world.trigger('strictAgent', `a27-${swap}`, { case: 'exec-swap', name: swap });
+        expectedSha = await world.sha256In(strict, swapFile);
         await sleep(9000);
-        await world.box.execInOk(strict, ['rm', '-f', '--', swapFile]);
-        deletedAt = Date.now();
+        const timing = await world.box.execInOk(strict, ['node', '-e',
+            "const fs=require('node:fs');const before=Date.now();fs.unlinkSync(process.argv[1]);console.log(JSON.stringify({before,after:Date.now()}))", swapFile]);
+        unlink = JSON.parse(timing);
     });
-    const changed = obs.records.filter((r) => r.t === 'changed' && r.program?.owner?.agent === agent && r.program.cmd?.text?.includes('240'));
-    await ctx.check('[1] a changed record with the next exec generation, and the two programs have their own fingerprints', () => {
-        const record = changed[0];
-        if (!record) return `no changed record among ${obs.records.filter((r) => r.t === 'changed').length}`;
-        if (record.program.gen < 2) return `generation ${record.program.gen}`;
-        const before = fingerprintOf(obs.records, { ...idOf(record.program), gen: record.program.gen - 1 }, 'exe');
-        const after = fingerprintOf(obs.records, idOf(record.program), 'exe');
-        if (!before || !after || before.sha256 === after.sha256) return `fingerprints before ${before?.sha256 ?? 'none'} after ${after?.sha256 ?? 'none'}`;
-    });
-    await ctx.check('[1] the deleted flag is set within five seconds of the deletion', () => {
-        const flagged = obs.records.find((r) => (r.program?.exe?.deleted === true || (r.programs || []).some((p) => p.exe?.deleted === true && p.owner?.agent === agent)) && r.at >= (deletedAt ? deletedAt - 60_000 : 0));
-        if (!flagged) return 'no record carries exe.deleted=true';
-        ctx.info('deleted flag', `${flagged.t} at ${flagged.at}`);
-    });
+    const trace = swapTrace(obs.records, agent, swapFile, expectedSha);
+    ctx.writeJson('swap-identity', { agent, swapFile, expectedSha, unlink, trace });
+    await ctx.check('[1] the exact exec replacement has its next generation and distinct fingerprints without publishing facts under the old identity', () => trace.problem);
+    await ctx.check('[1] the deleted flag is set within five seconds of unlink for the exact replacement', () => deletionVerdict(obs.records, agent, swapFile, trace, unlink));
     // A file that is merely NAMED like a deleted one must not be reported as deleted: the tag makes its SHA-256 unique.
     const fakeSha = await world.plantUnique(strict, '/tmp/secmon-a27fake (deleted)', tagOf(ctx, 'a27f'));
     const second = await world.observe(15);
@@ -208,8 +202,9 @@ export async function A27(ctx, { world, admin }) {
     // Part 2: a program that overwrites its own arguments every second for a minute.
     const retitle = `a27retitle${tagOf(ctx, '')}`;
     const third = await world.observe(75, () => world.trigger('strictAgent', `a27-${retitle}`, { case: 'retitle', name: retitle }));
+    const rewriting = findProgram(third.records, (p) => p.owner?.agent === agent && String(p.cmd?.text || '').includes(retitle));
     await ctx.check('[1] a program that rewrites its arguments keeps its generation and reports the rewrite at once and then at most once a minute', async () => {
-        const program = findProgram(third.records, (p) => p.owner?.agent === agent && String(p.cmd?.text || '').includes(retitle));
+        const program = rewriting;
         if (!program) return 'program not seen';
         // Only argument rewrites count: the Router reports the first one at once and then one per argumentReportMs (60 s), so a 75 s
         // window holds at most two (sampler.mjs, programState.mjs, deepCheck.mjs). Other kinds of `changed` record are not rewrites.
@@ -224,14 +219,15 @@ export async function A27(ctx, { world, admin }) {
         if (got.status !== 200) return `the executable was not handed over: ${JSON.stringify(got)}`;
     });
     await ctx.check('[3] a Medium finding for the rewriting program after more than 10 rewrites', async () => {
-        const finding = await world.waitFinding(session, (f) => f.agent === agent && f.rule === 'arguments-rewritten', { timeoutMs: 90_000, label: 'the arguments-rewritten finding', statuses: ['open', 'acknowledged'] });
+        if (!rewriting) return 'the rewriting program was not observed';
+        const finding = await world.waitFinding(session, (f) => f.agent === agent && f.rule === 'arguments-rewritten' && f.program && sameId(f.program, rewriting), { timeoutMs: 90_000, label: 'the arguments-rewritten finding', statuses: ['open', 'acknowledged'] });
         if (finding.severity !== 'medium') return `severity ${finding.severity}`;
     });
     const missing = await requireScanner(ctx, world, session);
     if (missing) { ctx.notRun('[4] a High R1 finding and the scan result of the swapped program', missing); return; }
     await ctx.check('[4] a High R1 finding for the swapped program, with a scan result', async () => {
-        const finding = await world.waitFinding(session, (f) => f.rule === 'R1' && f.agent === agent, { timeoutMs: 60_000, label: 'the R1 finding' });
-        if (finding.severity !== 'high') return `severity ${finding.severity}`;
+        await world.waitFinding(session, (finding) => matchingSwapFinding(finding, agent, swapFile, trace, expectedSha),
+            { timeoutMs: 60_000, label: 'a High R1 with a settled executable scan of the exact swapped fixture', statuses: ['open', 'acknowledged'] });
     });
     ctx.reserved('[4] "two scan results under one pid"', 'No administrator tool lists scan results apart from a finding; the finding above carries one. The pair is covered by tests/scannerFlow.test.mjs (A27), not read live.');
 }
