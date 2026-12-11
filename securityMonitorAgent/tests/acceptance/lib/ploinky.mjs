@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { mustSucceed, run } from './util.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { fixtureInventory } from './fixture-inventory.mjs';
+import { verifyFixtureProvenance } from './fixture-provenance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const GUARD_DIR = path.resolve(HERE, '..', 'guard');
@@ -38,9 +39,13 @@ export function createPloinky(config, { runner = run, fixtureAgents = ['strictAg
         async run(args, { timeoutMs = 10 * 60_000 } = {}) {
             if (!config.ploinkyBin) throw new Error('SECMON_PLOINKY_BIN is required for a lifecycle step');
             validate(args);
+            if (args[0] === 'disable' || args[0] === 'restart') {
+                await verifyFixtureProvenance(config, { runner, clean: args[0] === 'disable' });
+            }
             if (args[0] === 'disable') {
                 const targets = await fixtureInventory(config, { runner, agents: fixtureAgents });
                 if (!targets.some((target) => target.key === args[2])) throw new Error('REFUSED: disable target is not an owned fixture registry and physical identity');
+                await verifyFixtureProvenance(config, { runner });
             }
             const env = { ...process.env, PATH: `${GUARD_DIR}:${process.env.PATH || ''}` };
             return mustSucceed(await runner(config.ploinkyBin, args, { cwd: config.workspace, env, timeoutMs }), `ploinky ${args.join(' ')}`);

@@ -43,6 +43,7 @@ export function loadConfig(env = process.env) {
         evidenceRoot,
         runId,
         runDir: path.join(evidenceRoot, runId),
+        fixtureOwnerRunId: String(env.SECMON_FIXTURE_OWNER_RUN_ID || ''),
         ploinkyBin,
         fixtureRepo: String(env.SECMON_FIXTURE_REPO || 'secmonFixture'),
         // `published` means the manifest names the published scanner image digest; anything else is a local image and the

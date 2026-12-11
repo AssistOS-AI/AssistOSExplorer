@@ -43,6 +43,8 @@ guard() {
         *[!A-Za-z0-9]*|'') printf 'REFUSED: SECMON_FIXTURE_REPO must be letters and digits only\n' >&2; exit 2 ;;
     esac
     : "${SECMON_RUN_ID:=$(date -u +%Y%m%dT%H%M%SZ)}"
+    case "$SECMON_RUN_ID" in *[!A-Za-z0-9_-]*|'') die 'invalid SECMON_RUN_ID' ;; esac
+    case "${SECMON_FIXTURE_OWNER_RUN_ID-}" in *[!A-Za-z0-9_-]*) die 'invalid SECMON_FIXTURE_OWNER_RUN_ID' ;; esac
     export SECMON_RUN_ID
     export SECMON_FIXTURE_REPO="$FIXTURE_REPO"
     RUN_DIR="$SECMON_EVIDENCE_ROOT/$SECMON_RUN_ID"
@@ -65,6 +67,7 @@ cmd_fixtures_prepare() {
     [ -d "$SECMON_WORKSPACE/.ploinky" ] || die "$SECMON_WORKSPACE has no .ploinky folder: it is not a started Ploinky workspace"
     [ ! -e "$target" ] || die "$target exists already; this run never reuses a fixture folder"
     mkdir -p "$RUN_DIR"
+    [ ! -e "$RUN_DIR/fixture-created.txt" ] && [ ! -L "$RUN_DIR/fixture-created.txt" ] && [ ! -e "$RUN_DIR/fixture-commit.txt" ] && [ ! -L "$RUN_DIR/fixture-commit.txt" ] && [ ! -e "$RUN_DIR/fixture-provenance.json" ] && [ ! -L "$RUN_DIR/fixture-provenance.json" ] || die 'fixture receipts already exist'
     cp -R "$HERE/fixtures/secmonFixture" "$target"
     # The marker is unique to this fixture commit, including the managed checkout installed from it.
     node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); fs.appendFileSync(process.argv[1], "\n# " + crypto.randomBytes(16).toString("hex") + "\n");' "$target/strictAgent/tools/slow-marker.sh"
@@ -77,6 +80,7 @@ cmd_fixtures_prepare() {
     )
     # The teardown removes the folder only when this record names it: it proves that this run created it.
     printf '%s\n' "$target" > "$RUN_DIR/fixture-created.txt"
+    node "$HERE/lib/fixture-provenance.mjs" record "$SECMON_WORKSPACE" "$SECMON_BOX_NAME" "$FIXTURE_REPO" "$SECMON_EVIDENCE_ROOT" "$SECMON_RUN_ID" '' || die 'fixture provenance could not be recorded'
     printf 'prepared %s at commit %s\n' "$target" "$(cat "$RUN_DIR/fixture-commit.txt")"
 }
 
@@ -99,34 +103,35 @@ fixture_containers() {
     node "$HERE/lib/fixture-inventory.mjs" "$SECMON_WORKSPACE" "$SECMON_BOX_NAME" "$FIXTURE_REPO"
 }
 
+fixture_provenance() {
+    node "$HERE/lib/fixture-provenance.mjs" "$1" "$SECMON_WORKSPACE" "$SECMON_BOX_NAME" "$FIXTURE_REPO" "$SECMON_EVIDENCE_ROOT" "$SECMON_RUN_ID" "${SECMON_FIXTURE_OWNER_RUN_ID-}"
+}
+
 cmd_fixtures_teardown() {
     local name inventory current
+    fixture_provenance verify || die 'fixture provenance failed before teardown'
     inventory="$(fixture_containers)" || die 'fixture inventory failed; nothing was disabled'
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         current="$(fixture_containers)" || die 'fixture inventory failed before disable'
         printf '%s\n' "$current" | grep -Fxq -- "$name" || die "fixture identity disappeared before disable: $name"
+        fixture_provenance verify || die 'fixture provenance failed before disable'
         ploinky_cli disable agent "$name"
     done <<< "$inventory"
     current="$(fixture_containers)" || die 'fixture inventory failed before uninstall'
     [ -z "$current" ] || die 'fixture targets remain before uninstall'
-    # `uninstall repo <name>` disables any remaining agent of the repository and unregisters it (Ploinky keeps a source folder
-    # that lives in the workspace; `disable repo` only turns an enabled repository off and leaves it installed).
+    # Uninstall disables the repository and unregisters the workspace-local source; Ploinky preserves that source folder.
+    fixture_provenance verify || die 'fixture provenance failed before uninstall'
     ploinky_cli uninstall repo "$FIXTURE_REPO"
     local leftover
     leftover="$(fixture_containers)" || die 'fixture inventory failed after uninstall'
     [ -z "$leftover" ] || die "fixture targets remain after uninstall: $leftover"
     # The fixture folder is removed only when this run created it (fixtures-prepare recorded its exact path) and it still is the
     # throwaway repository that run committed.
-    local target="$SECMON_WORKSPACE/$FIXTURE_REPO" record="$RUN_DIR/fixture-created.txt" git_status
-    if [ -f "$record" ] && [ "$(cat "$record")" = "$target" ] && [ -n "$FIXTURE_REPO" ] && [ -d "$target/.git" ] && [ ! -L "$target" ] && [ ! -L "$target/.git" ] \
-        && [ "$(git -C "$target" rev-parse HEAD 2>/dev/null)" = "$(cat "$RUN_DIR/fixture-commit.txt" 2>/dev/null)" ] \
-        && git_status="$(git -C "$target" status --porcelain --untracked-files=all --ignored 2>/dev/null)" && [ -z "$git_status" ]; then
-        rm -rf -- "$target"
-        printf 'removed %s\n' "$target"
-    else
-        die "kept $target (ownership, commit or a clean source tree could not be proved)"
-    fi
+    local target="$SECMON_WORKSPACE/$FIXTURE_REPO"
+    fixture_provenance local || die "kept $target (ownership or clean source could not be proved)"
+    rm -rf -- "$target"
+    printf 'removed %s\n' "$target"
 }
 
 main() {

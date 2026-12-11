@@ -37,7 +37,8 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 | --- | --- |
 | `SECMON_ACCEPTANCE_AUTHORIZED=1` | The owner says this run may start. Anything else is refused. |
 | `SECMON_BOX_NAME`, `SECMON_WORKSPACE`, `SECMON_BASE_URL` | The dedicated Box, its workspace (absolute, normalized) and its Router origin, `http://localhost:<port>`. |
-| `SECMON_EVIDENCE_ROOT`, `SECMON_RUN_ID` | Where evidence goes; the run folder is `<root>/<run id>` (the driver sets a UTC time stamp when the id is not given). Keep the id for the whole run: several steps derive file names from it. |
+| `SECMON_EVIDENCE_ROOT`, `SECMON_RUN_ID` | Where evidence goes; the run folder is `<root>/<run id>` (the driver sets a UTC time stamp when the id is not given). Several steps derive file names from the id. |
+| `SECMON_FIXTURE_OWNER_RUN_ID` | Optional original preparation run id for a later step in the same deployment. The owner receipt must be in the same evidence root and match the current Box container ID, workspace, repository, source path and fixture commit. |
 | `SECMON_PLOINKY_BIN` | The `ploinky` executable (lifecycle of the test agents only). |
 | `SECMON_FIXTURE_REPO` | The name of the fixture repository, default `secmonFixture`. Letters and digits only. |
 | `SECMON_SCANNER_IMAGE` | `published` when the monitor's manifest names the published image digest, `local` for a locally built image. A `local` run is labelled and is not a release result. |
@@ -50,7 +51,7 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 
 ## 3. The test agents and the scanner image
 
-`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown` (it inventories registry and physical fixture targets, refuses ambiguous or unowned records, disables only correlated exact targets through the Ploinky CLI, runs `ploinky uninstall repo <fixture repo>`, and removes `<workspace>/secmonFixture` only when the recorded fixture commit and clean source tree, including ignored files, still match).
+`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown` (before any disable or uninstall it verifies the creation receipt, current Box ID, registered local source, commit and clean source tree; it then inventories registry and physical fixture targets, refuses ambiguous or unowned records, disables only correlated exact targets through the Ploinky CLI, runs `ploinky uninstall repo <fixture repo>`, and removes `<workspace>/secmonFixture` only when the recorded fixture commit and clean source tree, including ignored files, still match).
 
 | Agent | Purpose |
 | --- | --- |
@@ -103,7 +104,7 @@ A39 (a canary container's programs) is OUT OF SCOPE by the owner's decision of 2
 
 ## 5. Evidence
 
-Under `<SECMON_EVIDENCE_ROOT>/<run id>/`: `environment.json` (run id, Box, workspace, origin, the Explorer checkout's revision and whether it is dirty), `fixture-commit.txt`, one folder per step with `log.txt` and the step's `.json` and `.txt` files, `summary-<step or multi>.json` and `.txt`, `gates/`, `browser-setup.json`, and `smoke-artifacts/` (what the smoke library writes while signing in, and the browser spec's screenshots if it is given the same `SMOKE_ARTIFACT_DIR`). Evidence files are `.txt` or `.json` only; a value that looks like a credential stops the write. Session proofs, tokens and passwords are never put in a result. Keep the candidate commit map next to them.
+Under `<SECMON_EVIDENCE_ROOT>/<run id>/`: `environment.json` (run id, Box, workspace, origin, the Explorer checkout's revision and whether it is dirty), `fixture-commit.txt`, `fixture-created.txt` and `fixture-provenance.json` (including the inspected Box ID), one folder per step with `log.txt` and the step's `.json` and `.txt` files, `summary-<step or multi>.json` and `.txt`, `gates/`, `browser-setup.json`, and `smoke-artifacts/` (what the smoke library writes while signing in, and the browser spec's screenshots if it is given the same `SMOKE_ARTIFACT_DIR`). Evidence files are `.txt` or `.json` only; a value that looks like a credential stops the write. Session proofs, tokens and passwords are never put in a result. Keep the candidate commit map next to them.
 
 Results: `PASS`, `FAIL`, `RESERVED` (not run by design), `DEFERRED` (not run by the owner's decision above), `NOT_RUN` (a prerequisite or an operator gate is missing), `INFO`. Only `PASS` is a pass. Exit status: `0` when nothing failed and nothing is RESERVED, DEFERRED or NOT_RUN; `1` when something failed; `2` when the guard refused; `3` when nothing failed but a part is pending. A run with status `3` is not a complete acceptance run.
 
