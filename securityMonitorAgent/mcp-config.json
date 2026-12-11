@@ -1,0 +1,592 @@
+{
+  "tools": [
+    {
+      "name": "security_monitor_status_get",
+      "title": "Security Monitor Status Get",
+      "description": "Read stream health, coverage gaps, deployment support, storage state and counts for the health banner, and the open findings by severity for the alert indicator.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_status_get"
+      }
+    },
+    {
+      "name": "security_monitor_findings_list",
+      "title": "Security Monitor Findings List",
+      "description": "List findings, most severe and most recent first.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acknowledged",
+              "dismissed",
+              "all"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "rule": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 15
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_findings_list"
+      }
+    },
+    {
+      "name": "security_monitor_finding_get",
+      "title": "Security Monitor Finding Get",
+      "description": "Read one finding.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 15
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_finding_get"
+      }
+    },
+    {
+      "name": "security_monitor_finding_update",
+      "title": "Security Monitor Finding Update",
+      "description": "Acknowledge, dismiss, reopen or add a note to a finding, or record a stop request and its outcome.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 15
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "acknowledge",
+              "dismiss",
+              "reopen",
+              "note",
+              "stop_requested",
+              "stop_outcome"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "stale_target",
+              "instance_not_found",
+              "refused",
+              "no_answer",
+              "not_sent"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "id",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_finding_update"
+      }
+    },
+    {
+      "name": "security_monitor_agents_list",
+      "title": "Security Monitor Agents List",
+      "description": "List every agent the monitor has seen with its switch, mode, exceptions and learning state.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_agents_list"
+      }
+    },
+    {
+      "name": "security_monitor_agent_monitoring_set",
+      "title": "Security Monitor Agent Monitoring Set",
+      "description": "Switch the monitoring of one agent on or off.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent",
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_agent_monitoring_set"
+      }
+    },
+    {
+      "name": "security_monitor_agent_mode_set",
+      "title": "Security Monitor Agent Mode Set",
+      "description": "Set the mode, rule exceptions and the high-CPU rule of one agent.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "strict",
+              "relaxed"
+            ]
+          },
+          "exceptions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "maxItems": 16
+          },
+          "r6Enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_agent_mode_set"
+      }
+    },
+    {
+      "name": "security_monitor_agent_learn_again",
+      "title": "Security Monitor Agent Learn Again",
+      "description": "Open a learning window for one agent after an expected change.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_agent_learn_again"
+      }
+    },
+    {
+      "name": "security_monitor_programs_list",
+      "title": "Security Monitor Programs List",
+      "description": "List the known programs of one agent.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_programs_list"
+      }
+    },
+    {
+      "name": "security_monitor_program_remove",
+      "title": "Security Monitor Program Remove",
+      "description": "Remove one program from the normal list of an agent.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "required": [
+          "agent",
+          "key"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_program_remove"
+      }
+    },
+    {
+      "name": "security_monitor_settings_get",
+      "title": "Security Monitor Settings Get",
+      "description": "Read the monitor settings.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_settings_get"
+      }
+    },
+    {
+      "name": "security_monitor_settings_update",
+      "title": "Security Monitor Settings Update",
+      "description": "Update learning window, retention, known-bad fingerprints, the AI model and per-agent private-home scanning (only the agents named change).",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "learningWindowHours": {
+            "type": "number",
+            "minimum": 0.0166,
+            "maximum": 720
+          },
+          "relearnMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "retention": {
+            "type": "object"
+          },
+          "knownBad": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 10000
+          },
+          "ai": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 264
+              },
+              "dailyBudget": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100000
+              }
+            },
+            "additionalProperties": false
+          },
+          "privateHomeScan": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_settings_update"
+      }
+    },
+    {
+      "name": "security_monitor_audit_list",
+      "title": "Security Monitor Audit List",
+      "description": "Read the audit trail.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "number",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 15
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_audit_list"
+      }
+    },
+    {
+      "name": "security_monitor_ai_models_list",
+      "title": "Security Monitor AI Models List",
+      "description": "List the models the language-model library can reach now, and the one that is selected. Asked when the Settings tab opens.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 45000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_ai_models_list"
+      }
+    },
+    {
+      "name": "security_monitor_ai_opinion_request",
+      "title": "Security Monitor AI Opinion Request",
+      "description": "Ask the selected model for a second opinion on one finding. The opinion can raise the severity and adds an explanation; it never lowers a severity or closes a finding.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 45000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,15}$"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_ai_opinion_request"
+      }
+    },
+    {
+      "name": "security_monitor_evidence_delete",
+      "title": "Security Monitor Evidence Delete",
+      "description": "Delete the evidence copy of a file, by its SHA-256 or every copy tied to one finding.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "findingId": {
+            "type": "string",
+            "maxLength": 15
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_evidence_delete"
+      }
+    }
+  ]
+}

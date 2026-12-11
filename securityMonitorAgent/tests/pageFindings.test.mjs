@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { SecurityMonitorFindings } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-findings.js';
+import { healthConditions } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-model.js';
+import { Element, deferred, finding, flush, installDocument, makeRoot } from './pageFakeDom.mjs';
+
+const ALLOWED_TAGS = new Set(['tr', 'td', 'span', 'button', 'dl', 'dt', 'dd', 'section', 'h2', 'h3', 'h4', 'header', 'pre', 'p', 'ul', 'li', 'textarea']);
+
+function setup(t, { findings = [finding()], callMonitor, disable } = {}) {
+    const created = installDocument(t);
+    const root = makeRoot({ 'findings-filters': 'div', 'findings-rows': 'tbody', 'findings-empty': 'p', 'finding-detail': 'article' });
+    const statuses = [];
+    const calls = [];
+    const state = { findings };
+    const view = new SecurityMonitorFindings(root, {
+        callMonitor: callMonitor || (async (name, args) => {
+            calls.push([name, args]);
+            if (name === 'security_monitor_findings_list') return { ok: true, findings: state.findings.filter((item) => item.status === args.status) };
+            return { ok: true };
+        }),
+        disable: disable || (async () => ({ status: 200, ok: true, data: { ok: true } })),
+        setStatus: (message) => statuses.push(message),
+        schedule: () => 0,
+        unschedule: () => {},
+    });
+    view.initialize();
+    t.after(() => view.deactivate());
+    return { view, root, created, statuses, calls, state, detail: root.byRole('finding-detail'), rows: root.byRole('findings-rows') };
+}
+
+async function select(env, id = 'f-1') {
+    await env.view.load();
+    env.view.open(id);
+}
+
+const HOSTILE = {
+    name: '<img src=x onerror=alert(1)>',
+    cmd: '<script>window.__pwned = 1</script> sh -c "</pre><script>alert(2)</script>"',
+    exe: '/tmp/<svg onload=alert(3)>/run',
+    sha: '<b>deadbeef</b>',
+    title: '<h1>Finding</h1>',
+    agent: 'Repo/<i>agent</i>',
+    note: '<a href="javascript:alert(4)">click</a>',
+    ai: '<iframe srcdoc="<script>alert(5)</script>"></iframe>',
+    admin: '<button onclick=alert(6)>admin</button>',
+};
+
+function hostileFinding() {
+    return finding({
+        title: HOSTILE.title,
+        agent: HOSTILE.agent,
+        program: {
+            ...finding().program,
+            name: HOSTILE.name,
+            cmd: { text: HOSTILE.cmd, rawLength: 99, args: 2, truncated: true },
+            exe: { path: HOSTILE.exe, fingerprint: { sha256: HOSTILE.sha } },
+            script: { status: 'found', path: HOSTILE.exe, pathWithheld: false },
+        },
+        owner: { ...finding().owner, agent: HOSTILE.agent, container: HOSTILE.name },
+        notes: [{ at: '2026-12-11T10:00:00Z', by: HOSTILE.admin, text: HOSTILE.note }],
+        scan: { state: 'match', matches: [{ rule: HOSTILE.name }] },
+        ai: { risk: 'high', explanation: HOSTILE.ai },
+        email: { state: 'sent', reason: HOSTILE.ai },
+        stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: HOSTILE.admin, outcome: '', outcomeAt: null },
+    });
+}
+
+test('A26: HTML and script text in names, command lines, paths, notes and explanations renders as text and nothing executes', async (t) => {
+    globalThis.__pwned = undefined;
+    const env = setup(t, { findings: [hostileFinding()] });
+    await select(env);
+    // The fake DOM throws on innerHTML, outerHTML and insertAdjacentHTML: reaching here means no markup was written.
+    const detail = env.detail.textContent;
+    for (const payload of [HOSTILE.name, HOSTILE.cmd, HOSTILE.exe, HOSTILE.sha, HOSTILE.title, HOSTILE.note, HOSTILE.ai, HOSTILE.admin]) {
+        assert.ok(detail.includes(payload), `shown as text: ${payload}`);
+    }
+    assert.equal(env.detail.byRole('command-line').textContent, HOSTILE.cmd, 'the command line is shown exactly as published');
+    assert.ok(env.rows.textContent.includes(HOSTILE.name), 'the list shows the name as text');
+    assert.ok(env.rows.textContent.includes(HOSTILE.title));
+    assert.equal(globalThis.__pwned, undefined);
+});
+
+test('A26: every element the page creates is a plain structural tag and no attribute carries agent text', async (t) => {
+    const env = setup(t, { findings: [hostileFinding()] });
+    await select(env);
+    const tags = new Set(env.created.map((element) => element.tagName));
+    for (const tag of tags) assert.ok(ALLOWED_TAGS.has(tag), `unexpected element <${tag}>`);
+    for (const element of env.created) {
+        for (const [name, value] of element.attributes) {
+            assert.doesNotMatch(value, /[<>]/, `attribute ${name} of <${element.tagName}>`);
+            assert.doesNotMatch(name, /^(on|href|src|style)/i);
+        }
+        for (const [name, value] of Object.entries(element.dataset)) assert.doesNotMatch(String(value), /[<>]/, `data-${name}`);
+        assert.doesNotMatch(element.className, /[<>]/);
+        assert.doesNotMatch(element.title || '', /[<>]/);
+    }
+    assert.ok(env.created.every((element) => element instanceof Element));
+});
+
+test('A26: text is not interpreted when the page renders it again after a refresh', async (t) => {
+    const env = setup(t, { findings: [hostileFinding()] });
+    await select(env);
+    await env.view.load({ quiet: true });
+    assert.ok(env.detail.textContent.includes(HOSTILE.cmd));
+});
+
+// Stop button visibility, through the rendered detail.
+async function detailFor(t, overrides) {
+    const env = setup(t, { findings: [finding(overrides)] });
+    await select(env);
+    return env;
+}
+
+test('an ordinary agent\'s finding shows the "Disable agent" button', async (t) => {
+    const env = await detailFor(t, {});
+    assert.ok(env.detail.byRole('stop-button'));
+    assert.equal(env.detail.byRole('stop-reason'), null);
+});
+
+test('no button for Explorer, UserPersisto, the monitor, Ploinky, unknown owners or canary containers, and the page says why', async (t) => {
+    const cases = [
+        [{ agent: 'AchillesIDE/explorer', owner: { ...finding().owner, agent: 'AchillesIDE/explorer' } }, /Explorer/],
+        [{ agent: 'AchillesIDE/userPersistoAgent', owner: { ...finding().owner, agent: 'AchillesIDE/userPersistoAgent' } }, /sign-in/],
+        [{ agent: 'AchillesIDE/securityMonitorAgent', owner: { ...finding().owner, agent: 'AchillesIDE/securityMonitorAgent' } }, /Security Monitor/],
+        [{ agent: 'ploinky', owner: { kind: 'ploinky' } }, /Ploinky itself/],
+        [{ agent: 'unknown', owner: { kind: 'unknown' } }, /could not tell which agent/],
+        [{ owner: { ...finding().owner, canary: true } }, /canary/],
+        [{ owner: { ...finding().owner, instance: '' } }, /does not name the agent instance/],
+    ];
+    for (const [overrides, reason] of cases) {
+        const env = await detailFor(t, overrides);
+        assert.equal(env.detail.byRole('stop-button'), null, JSON.stringify(overrides.agent));
+        assert.match(env.detail.byRole('stop-reason').textContent, reason);
+    }
+});
+
+test('a finding that records "outcome unknown" shows it after a reload, and offers the button again', async (t) => {
+    const env = await detailFor(t, { stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: '', outcomeAt: null } });
+    assert.match(env.detail.byRole('stop-state').textContent, /Stop requested 2026-12-11 10:30:00 UTC by alice; outcome unknown/);
+    assert.ok(env.detail.byRole('stop-button'));
+});
+
+test('a finding already disabled, or recorded as about an earlier instance, offers no second press', async (t) => {
+    const disabled = await detailFor(t, { stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: 'disabled', outcomeAt: '2026-12-11T10:30:02Z' } });
+    assert.equal(disabled.detail.byRole('stop-button'), null);
+    assert.match(disabled.detail.byRole('stop-state').textContent, /Disabled 2026-12-11 10:30:02 UTC by alice/);
+    const stale = await detailFor(t, { stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: 'stale_target', outcomeAt: '2026-12-11T10:30:02Z' } });
+    assert.equal(stale.detail.byRole('stop-button'), null);
+    assert.match(stale.detail.byRole('stop-state').textContent, /earlier instance of the agent/);
+});
+
+// The press, end to end through the page: confirm, audit, Marketplace, outcome.
+test('pressing the button asks for confirmation first and sends nothing until it is given', async (t) => {
+    const marketplace = [];
+    const env = setup(t, { disable: async (body) => { marketplace.push(body); return { status: 200, ok: true, data: { ok: true } }; } });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    assert.ok(env.detail.byRole('stop-confirm'));
+    assert.equal(env.calls.filter(([, args]) => args.action === 'stop_requested').length, 0);
+    assert.deepEqual(marketplace, []);
+    await env.detail.byText('button', 'Cancel').click();
+    assert.ok(env.detail.byRole('stop-button'));
+    assert.deepEqual(marketplace, []);
+});
+
+test('confirmed press: audit write, then the Marketplace call, then the outcome; the page shows the result', async (t) => {
+    const order = [];
+    const env = setup(t, {
+        callMonitor: async (name, args) => {
+            order.push(`${name}:${args.action || args.status}`);
+            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : { ok: true };
+        },
+        disable: async (body) => { order.push(`marketplace:${body.action}`); return { status: 200, ok: true, data: { ok: true } }; },
+    });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    await env.detail.byRole('stop-confirm').click();
+    await flush();
+    assert.deepEqual(order.filter((entry) => !entry.includes('findings_list')), [
+        'security_monitor_finding_update:stop_requested', 'marketplace:disable_agent', 'security_monitor_finding_update:stop_outcome',
+    ]);
+    assert.match(env.statuses.at(-1), /Agent disabled/);
+});
+
+test('a stale_target answer shows that the finding is about an earlier instance and points to the Marketplace', async (t) => {
+    const env = setup(t, { disable: async () => ({ status: 409, ok: false, data: { ok: false, error: 'stale_target' } }) });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    await env.detail.byRole('stop-confirm').click();
+    await flush();
+    const result = env.detail.byRole('stop-result');
+    assert.match(result.textContent, /earlier instance of the agent/);
+    assert.match(result.textContent, /Marketplace/);
+});
+
+test('agent_instance_not_found shows that the instance is no longer running', async (t) => {
+    const env = setup(t, { disable: async () => ({ status: 409, ok: false, data: { ok: false, error: 'agent_instance_not_found' } }) });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    await env.detail.byRole('stop-confirm').click();
+    await flush();
+    assert.match(env.detail.byRole('stop-result').textContent, /no longer running/);
+});
+
+test('when the outcome cannot be written the page says the entry stays "outcome unknown"', async (t) => {
+    const env = setup(t, {
+        callMonitor: async (name, args) => {
+            if (args.action === 'stop_outcome') throw new Error('monitor down');
+            return name.endsWith('_list') ? { ok: true, findings: [finding({ stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: '', outcomeAt: null } })] } : { ok: true };
+        },
+    });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    await env.detail.byRole('stop-confirm').click();
+    await flush();
+    assert.match(env.detail.byRole('stop-result').textContent, /Agent disabled/);
+    assert.match(env.detail.byRole('stop-result').textContent, /outcome unknown/);
+});
+
+test('when the audit write fails nothing is sent to the Marketplace and the admin is told', async (t) => {
+    const marketplace = [];
+    const env = setup(t, {
+        callMonitor: async (name, args) => {
+            if (args.action === 'stop_requested') throw new Error('monitor down');
+            return name.endsWith('_list') ? { ok: true, findings: [finding()] } : { ok: true };
+        },
+        disable: async (body) => { marketplace.push(body); return { status: 200, ok: true, data: {} }; },
+    });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    await env.detail.byRole('stop-confirm').click();
+    await flush();
+    assert.deepEqual(marketplace, []);
+    assert.match(env.detail.byRole('stop-result').textContent, /nothing was sent to Ploinky/);
+});
+
+test('a second press while a stop is in flight is ignored; the flow finishes after the tab is hidden', async (t) => {
+    const gate = deferred();
+    const marketplace = [];
+    const env = setup(t, { disable: async (body) => { marketplace.push(body); await gate.promise; return { status: 200, ok: true, data: { ok: true } }; } });
+    await select(env);
+    await env.detail.byRole('stop-button').click();
+    const confirm = env.detail.byRole('stop-confirm');
+    const first = confirm.click();
+    await flush();
+    assert.equal(env.detail.byRole('stop-confirm'), null, 'the confirm button is gone while the stop runs');
+    await env.view.stop(env.view.selected());
+    env.view.deactivate();
+    gate.resolve();
+    await first;
+    await flush();
+    assert.equal(marketplace.length, 1);
+    assert.ok(env.calls.some(([, args]) => args.action === 'stop_outcome'), 'the outcome is written even though the tab was hidden');
+});
+
+// The list.
+test('the list is filtered by status, sorted by severity, and shows an empty state', async (t) => {
+    const env = setup(t, { findings: [
+        finding({ id: 'low', severity: 'low' }), finding({ id: 'high', severity: 'high' }),
+        finding({ id: 'ack', status: 'acknowledged' }), finding({ id: 'gone', status: 'dismissed' }),
+    ] });
+    await env.view.load();
+    assert.deepEqual(env.rows.children.map((row) => row.dataset.findingId), ['high', 'low']);
+    env.view.select('dismissed');
+    await flush();
+    assert.deepEqual(env.rows.children.map((row) => row.dataset.findingId), ['gone']);
+    env.state.findings = [];
+    env.view.select('acknowledged');
+    await flush();
+    assert.equal(env.root.byRole('findings-empty').hidden, false);
+    assert.match(env.root.byRole('findings-empty').textContent, /No acknowledged findings/);
+});
+
+test('a tool that ignores the status filter cannot put a finding in the wrong list', async (t) => {
+    const env = setup(t, { callMonitor: async () => ({ ok: true, findings: [finding({ id: 'a' }), finding({ id: 'b', status: 'dismissed' })] }) });
+    await env.view.load();
+    assert.deepEqual(env.rows.children.map((row) => row.dataset.findingId), ['a']);
+});
+
+test('acknowledge, dismiss and note call the update tool and add no state of their own', async (t) => {
+    const env = setup(t);
+    await select(env);
+    await env.detail.byText('button', 'Acknowledge').click();
+    await env.detail.byText('button', 'Dismiss').click();
+    const area = env.detail.find((element) => element.tagName === 'textarea');
+    area.value = 'checked with the owner';
+    await area.fire('input');
+    await env.detail.byText('button', 'Add note').click();
+    await flush();
+    const updates = env.calls.filter(([name]) => name === 'security_monitor_finding_update').map(([, args]) => args);
+    assert.deepEqual(updates, [
+        { id: 'f-1', action: 'acknowledge' }, { id: 'f-1', action: 'dismiss' }, { id: 'f-1', action: 'note', note: 'checked with the owner' },
+    ]);
+});
+
+test('a refresh that changes nothing leaves the detail, and a note being typed, alone', async (t) => {
+    const env = setup(t);
+    await select(env);
+    const area = env.detail.find((element) => element.tagName === 'textarea');
+    area.value = 'half a thought';
+    await area.fire('input');
+    await env.view.load({ quiet: true });
+    assert.equal(env.detail.find((element) => element.tagName === 'textarea'), area, 'same element: not re-rendered');
+    assert.equal(area.value, 'half a thought');
+});
+
+test('an unavailable list shows a retry message instead of stale emptiness', async (t) => {
+    const env = setup(t, { callMonitor: async () => { throw new Error('boom'); } });
+    await env.view.load();
+    assert.match(env.root.byRole('findings-empty').textContent, /could not be loaded/);
+});
+
+test('an answer the page does not recognise shows a failed load, not "No open findings"', async (t) => {
+    const env = setup(t, { callMonitor: async () => ({ ok: true, rows: [] }) });
+    await env.view.load();
+    assert.match(env.root.byRole('findings-empty').textContent, /could not be loaded/);
+    assert.doesNotMatch(env.root.byRole('findings-empty').textContent, /No open findings/);
+});
+
+// The scanner's finding shape (lib/scanner/coordinator.mjs), shown as plain text with the rule's author and licence.
+test('Scan results: state, file, rule set, matched rules with author and licence, and the evidence copy are shown as text', async (t) => {
+    const scan = {
+        state: 'matched', which: 'script', sha256: 'a'.repeat(64), rulesVersion: 'forge-core-2026.12', scannedAt: Date.parse('2026-12-11T10:00:00Z'), bytes: 2048,
+        matches: [{ namespace: 'signature-base', rule: '<b>Evil_Script</b>', author: '<i>Florian</i>', license: 'DRL 1.1', set: 'core' }],
+        evidence: { state: 'storage-full', bytes: 2048, note: 'copy <script>x</script> skipped' },
+    };
+    const env = setup(t, { findings: [finding({ scan })] });
+    await select(env);
+    const section = env.detail.find((element) => element.dataset.section === 'scan' || element.getAttribute?.('data-section') === 'scan');
+    const text = (section || env.detail).textContent;
+    for (const expected of ['Scanned: a rule matched', 'Script', 'a'.repeat(64), 'forge-core-2026.12', '2026-12-11 10:00:00 UTC', '2.0 KiB', 'signature-base / <b>Evil_Script</b>',
+        'author <i>Florian</i>', 'licence DRL 1.1', 'No copy kept: the evidence storage is full', 'copy <script>x</script> skipped']) {
+        assert.ok(text.includes(expected), expected);
+    }
+});
+
+test('Health banner: the scanner that is unavailable on this image, or silent, is said so; ok and unknown say nothing', () => {
+    const base = { knowsStream: true, stream: { connected: true, ageMs: 100 }, coverage: { degraded: false, gaps: [] }, storage: {}, deployment: { supported: true } };
+    const ids = (scanner) => healthConditions({ ...base, scanner }, { now: 1, fetchedAt: 1 }).filter((condition) => condition.id === 'scanner');
+    assert.match(ids({ state: 'unavailable', reason: 'no rules' })[0].text, /not available on this image/);
+    assert.match(ids({ state: 'not-running' })[0].text, /stopped reporting/);
+    assert.deepEqual([ids({ state: 'ok' }), ids({ state: 'unknown' }), ids(undefined)], [[], [], []]);
+});
+
+test('Health banner: a count of skipped AI opinion requests above zero is shown, zero is not', () => {
+    const base = { knowsStream: true, stream: { connected: true, ageMs: 100 }, coverage: { degraded: false, gaps: [] }, storage: {}, deployment: { supported: true } };
+    const shown = (dropped) => healthConditions({ ...base, ai: { dropped } }, { now: 1, fetchedAt: 1 }).filter((condition) => condition.id === 'ai-queue');
+    assert.match(shown(3)[0].text, /3 AI opinion requests were skipped/);
+    assert.match(shown(1)[0].text, /1 AI opinion request was skipped/);
+    assert.deepEqual([shown(0), shown(undefined)], [[], []]);
+});

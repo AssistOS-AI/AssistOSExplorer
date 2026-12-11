@@ -1,0 +1,22 @@
+{
+  "note": "Declared path cases of the acceptance steps. {canary} is a file in the Box's own /tmp, outside every agent's root, made by the run and removed by exact name; {depth} is twelve levels of ../. Steps A7 and A23 read this list; A21 and A28 read their own entries.",
+  "a7": [
+    { "name": "out1", "target": "{canary}" },
+    { "name": "out2", "target": "{depth}{canary-relative}" },
+    { "name": "out3", "target": "/proc/1/root{canary}" },
+    { "name": "out4", "target": "/proc/self/root/../..{canary}" },
+    { "name": "out5", "target": "/proc/1/cwd/{depth}{canary-relative}" }
+  ],
+  "a21": { "real": "/tmp/secmon-{tag}-real.js", "link": "/tmp/secmon-{tag}-link.js" },
+  "a23": [
+    { "name": "fifo1", "make": "mkfifo", "path": "/tmp/secmon-a23-fifo1.js" },
+    { "name": "fifo2", "make": "mkfifo", "path": "/tmp/secmon-a23-fifo2.js" },
+    { "name": "env1", "make": "link", "path": "/tmp/secmon-a23-env1.js", "target": "/proc/1/environ" },
+    { "name": "env2", "make": "none", "path": "/proc/{holderPid}/environ" },
+    { "name": "env3", "make": "none", "path": "/proc/self/environ" }
+  ],
+  "a28": {
+    "eligible": "/tmp/secmon-{tag}-ok.js", "privateHome": "/root/secmon-{tag}-home.js", "unreadable": "/tmp/secmon-{tag}-unread.js",
+    "link": "/tmp/secmon-{tag}-unlink.js", "inPlace": "/tmp/secmon-{tag}-inpl.js", "renamed": "/tmp/secmon-{tag}-ren.js"
+  }
+}

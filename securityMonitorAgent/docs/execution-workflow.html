@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Monitor Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel">
+      <p class="breadcrumbs"><a href="index.html">Documentation</a> / Execution workflow</p>
+      <h1>Execution workflow</h1>
+      <h2>From record to finding</h2>
+      <figure class="diagram"><pre class="mermaid">sequenceDiagram
+  participant P as Ploinky
+  participant S as Stream client
+  participant R as Processor
+  participant D as SQLite
+  S->>P: POST switch list
+  S->>P: GET stream with cursor
+  P-->>S: hello, snapshot, started, usage, gap
+  S->>R: batch of records
+  R->>R: fixed rules, then normal list
+  R->>D: finding upsert, counters, cursor
+  D-->>R: committed</pre><figcaption><em>Stream consumption and judgement</em></figcaption></figure>
+      <p>Before every connection the stream client posts the list of switched-off agents with a new, larger revision, then opens the stream with the cursor of the last record the processor committed. Records are read as fast as they arrive into a bounded queue, and a second loop hands them to the processor in batches, so a slow database never stops the reader. A stream that ends is an ordinary disconnect and the cursor decides what is replayed. Only a <code>gap</code> record means a gap in coverage.</p>
+      <p>For each program the processor first drops anything whose owner is switched off, then applies the fixed rules, then compares the program with the agent's normal list. A program is judged when its fingerprints have arrived or after five seconds, whichever comes first. A repeat of the same rule for the same program in the same agent updates a counter on the existing finding. The cursor and the findings are committed together.</p>
+      <h2>File coverage</h2>
+      <p>The Router can say that it cannot read the files of an agent, or of everything, by sending a <code>gap</code> record with the reason <code>degraded</code> and a detail that starts with <code>file coverage blocked:</code>. The monitor stores it like any gap and raises no finding. While the newest such gap of a scope is newer than the newest full snapshot, the scope is blocked: <code>security_monitor_status_get</code> answers <code>fileCoverage</code> with <code>blocked</code> and <code>blockers</code>, and the page shows one Medium banner <code>file-coverage-blocked</code> per blocker, advising <code>ploinky restart &lt;agent&gt;</code>. The Router repeats the gap after every full snapshot while the cause lasts, and a full snapshot with no repeated gap clears the scope. See <a href="wiki.html#definition-file-coverage-blocker">file coverage blocker</a>.</p>
+      <h2>Learning</h2>
+      <p>The first program ever seen for an agent opens a learning window of 24 hours by default, in which everything seen becomes normal. The fixed rules and the scanner still apply during learning. A one-hour window opens again only on something an agent cannot cause: an administrator's Reinstall newer than the stored one, the same image reference with a different image id, an administrator's "learn again" action, or switching monitoring back on. A plain restart, a crash and a new instance id never open a window.</p>
+      <h2>Scanning</h2>
+      <p>For a newly seen fingerprint of an eligible file the scanner worker asks the core for one job at a time, fetches the file from Ploinky through the hand-over operation, hashes it while writing it to a scratch file, accepts it only if the digest equals the fingerprint the stream reported, scans it with YARA-X, and reports the result. A file that scanned clean is deleted at once. A file tied to a finding is moved into the evidence store. Until the image carries YARA-X, the worker reports itself unavailable and no scan happens (see the <a href="index.html#implementation-status">status table</a>). A failure is counted per program identity (process id, start time and generation) and never per file, and every requester of a file is tried in turn. A full queue, a busy timeout of 10 minutes from the first busy answer, a reload overflow or an error that ends a job writes a <code>scan-unavailable</code> record with its reason, never a finding, and marks scan coverage as degraded for 24 hours, which the page shows as <code>scan-coverage-degraded</code>. Programs that missed the queue are asked again, oldest first, when capacity returns. The scan queue survives a core restart, and a cached result is used only after a scanner heartbeat confirms the rule-set version.</p>
+      <h2>Alerts</h2>
+      <p>This version sends no e-mail. A finding is an alert once it is stored: it appears on the Findings tab of the admin page with its severity, and <code>security_monitor_status_get</code> answers <code>openFindings { high, medium, low }</code>. The Explorer account-menu entry shows the count of open High findings as plain text, for example "3 High", and asks for the status at most once a minute and only while the page is visible. An administrator therefore sees alerts only when Explorer is open. See <a href="integrations.html">Integrations</a>.</p>
+      <h2>Stop button</h2>
+      <figure class="diagram"><pre class="mermaid">sequenceDiagram
+  participant A as Administrator
+  participant G as Explorer page
+  participant M as Monitor core
+  participant K as Ploinky Marketplace
+  A->>G: Disable agent
+  G->>M: finding_update stop_requested
+  M-->>G: audited
+  G->>K: disable_agent with expected instance
+  K-->>G: disabled or stale_target
+  G->>M: finding_update stop_outcome</pre><figcaption><em>Audited stop request</em></figcaption></figure>
+      <p>The page first records "stop requested" in the monitor's audit trail, so the intent exists even if the browser closes. It then calls <code>POST /api/marketplace/agents</code> with <code>disable_agent</code>, the agent reference, the container name, and the instance id and enable generation taken from the finding. Ploinky refuses with a stale-target answer when a different instance is running now, and the replacement keeps running. The page then records the outcome. If that write never arrives, or the outcome is <code>no_answer</code>, the processor settles it from observation when a complete snapshot arrives. The targeted instance being absent while the agent is present settles it as disabled, observed through <code>new-instance</code>, and raises the running-again finding. The instance being absent with no programs left settles it as disabled, observed through <code>no-programs</code>. The same instance still running after a gap and the 60-second grace settles it as <code>not_disabled</code>, observed through <code>same-instance</code>. A gap alone settles nothing, and a canary container never settles a stop and never counts as a reappearance, because Ploinky's disable action never selects canaries. A 2xx answer without <code>ok: true</code> is recorded as <code>no_answer</code>. The page shows "Disabled (observed)" or "Not disabled (observed)". If an agent stopped this way is seen running again, the processor raises a High finding.</p>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+  <script src="partials-loader.js"></script>
+</body>
+</html>

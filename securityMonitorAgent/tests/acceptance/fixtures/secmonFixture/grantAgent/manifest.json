@@ -1,0 +1,14 @@
+{
+  "container": "docker.io/assistos/ploinky-node@sha256:accd925fcbf460c1f4c7a5cd9e2d46539c615bbfad2e896cabb7556d8050a669",
+  "agent": "node /code/server/start.mjs",
+  "about": "Security Monitor acceptance test agent that holds the workspaceProcesses grant on purpose (A5 foreign holder). Enable it only for that check and disable it afterwards. Not a product agent.",
+  "routerAccess": {
+    "workspaceProcesses": true
+  },
+  "profiles": {
+    "default": {},
+    "dev": {},
+    "qa": {},
+    "prod": {}
+  }
+}

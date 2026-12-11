@@ -1,0 +1,22 @@
+{
+  "container": "docker.io/assistos/ploinky-node@sha256:accd925fcbf460c1f4c7a5cd9e2d46539c615bbfad2e896cabb7556d8050a669",
+  "agent": "node /code/server/supervisor.mjs",
+  "about": "Administrator-only security monitoring of the programs that run inside Ploinky and its agents.",
+  "enable": ["soul-gateway no-wait"],
+  "routerAccess": {
+    "workspaceProcesses": true
+  },
+  "runtime": {
+    "resources": {
+      "env": {
+        "SECURITY_MONITOR_DATA_ROOT": "/root"
+      }
+    }
+  },
+  "profiles": {
+    "default": {},
+    "dev": {},
+    "qa": {},
+    "prod": {}
+  }
+}

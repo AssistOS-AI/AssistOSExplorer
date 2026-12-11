@@ -1,0 +1,26 @@
+{
+  "tools": [
+    {
+      "name": "fixture_ping",
+      "title": "Fixture ping",
+      "description": "Answers ok. Gives the agent one tool so that it starts like a normal agent.",
+      "command": "sh",
+      "args": [
+        "tools/ping.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "fixture_ping"
+      }
+    }
+  ]
+}

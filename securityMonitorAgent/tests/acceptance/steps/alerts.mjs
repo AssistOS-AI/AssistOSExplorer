@@ -1,0 +1,118 @@
+// A6, A11, A31, A36: masking all the way to the stored finding, the AI setting, and the administrator rule.
+// A10a, A19 and A32 (the e-mail path) are DEFERRED by the owner's decision of 2026-12-11 and are recorded as such in misc.mjs.
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+
+import { EXPLORER_ROOT } from '../lib/context.mjs';
+import { until } from '../lib/util.mjs';
+import { findProgram, tagOf } from './common.mjs';
+
+export async function A6(ctx, { world, admin }) {
+    const session = await admin();
+    const strict = await world.container('strictAgent');
+    const agent = world.ref('strictAgent');
+    const t = tagOf(ctx, 'a6');
+    const canaries = {
+        option: `canopt${t}`, equals: `canequ${t}`, assignment: `canasg${t}`, bearer: `canbear${t}xyz`, url: `canurl${t}`,
+        long: `canlong${t}${'Z'.repeat(40)}`, inline: `caninl${t}`, wrapper: `canwrap${t}`,
+    };
+    const env = `canenv${t}`;
+    const argv = ['-c', 'sleep 300; :', 'sh', '--password', canaries.option, `--token=${canaries.equals}`, `NAME=${canaries.assignment}`,
+        `Authorization: Bearer ${canaries.bearer}`, `https://user:${canaries.url}@host.example.test/path`, canaries.long];
+    let sha = null;
+    const first = await world.observe(30, async () => {
+        sha = await world.plantUnique(strict, `/tmp/secmon-${t}a`, `${t}a`, { source: '/bin/sh', argv });
+        // The same canaries as inline code, behind a wrapper, and in the environment (never published at all).
+        await world.box.execInOk(strict, ['env', `SECMON_CANARY_ENV=${env}`, '/bin/sh', '-c', `sleep 300; : ${canaries.inline}`, 'sh', 'podman', 'exec', '-e', `SECRET=${canaries.wrapper}`], { detach: true });
+    });
+    const second = await world.observe(15, null, { query: `?follow=1&after=${first.lastCursor}` });
+    const all = JSON.stringify([...first.records, ...second.records]);
+    await ctx.check('[1] no canary of any masking form appears in the first snapshot, the later records or a replay after reconnect', () => {
+        const leaked = Object.entries({ ...canaries, env }).filter(([, value]) => all.includes(value)).map(([name]) => name);
+        if (leaked.length) return `canaries in the stream: ${leaked.join(', ')}`;
+        const program = findProgram(first.records, (p) => p.exe?.fingerprint?.sha256 === sha);
+        if (!program) return 'the planted program was not seen, so the check proves nothing';
+        if (!(program.signals?.masked > 0)) return `signals.masked is ${program.signals?.masked}`;
+    });
+    await ctx.check('[3] no canary appears in a stored finding', async () => {
+        await world.waitFinding(session, (f) => f.rule === 'R2' && f.agent === agent && f.program?.exe?.path === `/tmp/secmon-${t}a`, { timeoutMs: 40_000, label: 'the R2 finding of the canary program' });
+        const text = JSON.stringify(await world.allFindings(session));
+        const leaked = Object.entries({ ...canaries, env }).filter(([, value]) => text.includes(value)).map(([name]) => name);
+        if (leaked.length) return `canaries in findings: ${leaked.join(', ')}`;
+    });
+    ctx.deferred('[7b] no canary in the e-mail payload', 'DEFERRED by the owner (2026-12-11): the agent has no e-mail path. The administrator sees alerts in the page and the account menu; the stored findings were checked above.');
+    ctx.reserved('[6] no canary in the model input (stubbed model)', 'There is no stub model behind the AI gateway in a fresh Box, so the model input cannot be read live. The input builder is covered by tests/aiOpinion.test.mjs; with a real model (A36) the stored opinion can be read, not its input.');
+}
+
+export async function A11(ctx, { world, admin }) {
+    const session = await admin();
+    const medium = (await world.allFindings(session)).find((f) => f.severity === 'medium');
+    await ctx.check('[6] no model selected: the status says off, an opinion request makes no call, and no finding carries an opinion', async () => {
+        const settings = (await session.tool('security_monitor_settings_get', {})).settings;
+        if (settings.ai.model) return `a model is selected: ${settings.ai.model}`;
+        const status = await world.status(session);
+        if (status.ai?.state !== 'off') return `ai state ${JSON.stringify(status.ai)}`;
+        if (!medium) return 'there is no Medium finding to ask about; run A17 or A19 first';
+        const answer = await session.tool('security_monitor_ai_opinion_request', { id: medium.id });
+        if (answer.ok !== false || !answer.unavailable) return `the request answered ${JSON.stringify(answer).slice(0, 200)}`;
+        const withOpinion = (await world.allFindings(session)).filter((f) => f.ai && !f.ai.unavailable);
+        if (withOpinion.length) return `${withOpinion.length} findings carry an AI opinion while AI is off`;
+    });
+    ctx.reserved('[6] a stub model that answers "low" for a Medium finding leaves it Medium with the explanation attached', 'No stub model exists behind the AI gateway of a fresh Box. The rule that an opinion never lowers a severity is tested in tests/aiOpinion.test.mjs; a live model is exercised by A36.');
+}
+
+export async function A31(ctx, { admin, user }) {
+    // The dispatcher-level cases (a user named admin without the role, an SSO admin, a guest with the admin role) are tested with the
+    // real Ploinky invocation-auth module by the agent's own unit tests; this step runs them and then makes the two live calls.
+    await ctx.check('[3] dispatcher: refused, accepted, refused (tests/admin.test.mjs, tests/tool.test.mjs)', async () => {
+        const result = await new Promise((resolve) => {
+            const child = spawn(process.execPath, ['--test', 'tests/admin.test.mjs', 'tests/tool.test.mjs'], { cwd: path.join(EXPLORER_ROOT, 'securityMonitorAgent'), stdio: ['ignore', 'pipe', 'pipe'] });
+            let out = '';
+            child.stdout.on('data', (c) => { out += c; });
+            child.stderr.on('data', (c) => { out += c; });
+            child.on('close', (code) => resolve({ code, out }));
+        });
+        ctx.writeText('dispatcher-tests', result.out.slice(-6000));
+        const pass = /# pass (\d+)/.exec(result.out)?.[1];
+        const fail = /# fail (\d+)/.exec(result.out)?.[1];
+        if (result.code !== 0 || fail !== '0' || !(Number(pass) > 0)) return `exit ${result.code}, pass ${pass}, fail ${fail}`;
+    });
+    const session = await admin();
+    const ordinary = await user();
+    await ctx.check('live: an administrator is accepted and an ordinary signed-in user is refused', async () => {
+        const accepted = await session.toolOutcome('security_monitor_status_get');
+        if (!accepted.ok) return `the administrator was refused: ${accepted.error}`;
+        const refused = await ordinary.toolOutcome('security_monitor_status_get');
+        if (refused.ok) return 'an ordinary user was accepted';
+    });
+    ctx.reserved('live: a user named admin without the admin role, and a guest with the admin role', 'No such accounts exist in a fresh Box and creating them is the owner\'s decision (UserPersisto administration). The same two cases are tested at the dispatcher with the real invocation-auth module.');
+}
+
+export async function A36(ctx, { world, admin }) {
+    const session = await admin();
+    const model = process.env.SECMON_AI_MODEL || '';
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/-]+$/.test(model)) { ctx.notRun('A36', 'set SECMON_AI_MODEL to a provider-qualified model the gateway can serve (for example the free OpenRouter model of the apparatus gateway); no model is chosen for you'); return; }
+    const done = await ctx.gate('a36-start-order', [
+        'A36 needs the monitor to start before the AI gateway is ready. This driver does not stop either.',
+        'Do, from the test workspace: ploinky disable agent <registry key of soul-gateway>; ploinky restart securityMonitorAgent (the monitor stays up without the gateway);',
+        'then enable the gateway again and add the model in its settings. The check below runs after that.',
+    ].join('\n'));
+    if (!done) return;
+    await ctx.check('[6] the model appears in the settings without restarting the monitor, is stored with its provider-qualified name, and a call with it succeeds', async () => {
+        const listed = await until('the model list', async () => { const answer = await session.tool('security_monitor_ai_models_list', {}); return answer.models?.includes(model) ? answer : null; }, { timeoutMs: 180_000, everyMs: 5000 });
+        if (!listed) return 'the model never appeared';
+        await session.tool('security_monitor_settings_update', { ai: { model } });
+        try {
+            const stored = (await session.tool('security_monitor_settings_get', {})).settings.ai.model;
+            if (stored !== model) return `stored ${stored}`;
+            // A High finding is not sent to the model (the monitor answers already_high without a call), so a Medium one is chosen.
+            const finding = (await world.allFindings(session)).find((f) => f.severity === 'medium');
+            if (!finding) return 'there is no Medium finding to ask about; run A17 or A19 first. A High finding would answer already_high without a model call.';
+            const answer = await session.tool('security_monitor_ai_opinion_request', { id: finding.id });
+            if (answer.already_high === true) return 'the monitor answered already_high for a Medium finding';
+            if (answer.ok !== true || !answer.finding?.ai?.risk) return `the call answered ${JSON.stringify(answer).slice(0, 300)}`;
+        } finally {
+            await session.tool('security_monitor_settings_update', { ai: { model: null } });
+        }
+    });
+}

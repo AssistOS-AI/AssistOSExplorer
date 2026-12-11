@@ -1,0 +1,71 @@
+{
+  "ploinkyCommit": "dbd7561e1dde9df9be88731755b590bfa5ab5fe4",
+  "ploinkyDirty": [],
+  "ploinkyStatusOutsideSampler": [
+    "M cli/server/authHandlers/marketplaceRoutes.js",
+    " M cli/utils/agents.js",
+    " M tests/security/authorization/router-inventory.mjs",
+    " M tests/security/authorization/router-reference-obligations.json",
+    "?? tests/security/authorization/router-reference-review-2026-12-11-disable-precondition.md",
+    "?? tests/unit/agentDisableExpectedInstance.test.mjs",
+    "?? tests/unit/marketplaceDisableExpectedInstance.test.mjs"
+  ],
+  "generator": "tests/fixtures/generate.mjs",
+  "clockStart": 1796979600000,
+  "cursorOfReplay": "3333333333333333.12",
+  "hand-written": [],
+  "files": {
+    "session.ndjson": {
+      "sha256": "52508e766b57b94cf7c92b931892d46fbc2bd3408d1a788ba00f6f06e3989a2b",
+      "records": 217,
+      "types": [
+        "changed",
+        "exited",
+        "fingerprint",
+        "gap",
+        "hello",
+        "snapshot",
+        "started",
+        "usage"
+      ]
+    },
+    "reconnect-gap.ndjson": {
+      "sha256": "a6c5e3cef4d5cd2195b4f28926caa2d67357f1b4cea9cd1082780b96c493abe5",
+      "records": 14,
+      "types": [
+        "fingerprint",
+        "gap",
+        "hello",
+        "snapshot",
+        "usage"
+      ]
+    },
+    "reconnect-replay.ndjson": {
+      "sha256": "9226b19b6aa6febe47a26fa9030c12d06f04d053a0c3e8e1eb85b70d2a1d8a6e",
+      "records": 3,
+      "types": [
+        "fingerprint",
+        "hello",
+        "started"
+      ]
+    },
+    "replay-source.ndjson": {
+      "sha256": "823cacadad68e3cb132c67b60f0b8921220a431758b96b60318ba5497ea0cfbd",
+      "records": 15,
+      "types": [
+        "fingerprint",
+        "hello",
+        "snapshot",
+        "started",
+        "usage"
+      ]
+    },
+    "unsupported.ndjson": {
+      "sha256": "4105f08c504e544fe4b508677faa2ee60963faf0c1848aba7b66bc3a87e41240",
+      "records": 1,
+      "types": [
+        "hello"
+      ]
+    }
+  }
+}

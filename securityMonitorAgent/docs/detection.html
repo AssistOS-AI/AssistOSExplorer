@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Monitor Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel">
+      <p class="breadcrumbs"><a href="index.html">Documentation</a> / Detection and findings</p>
+      <h1>Detection and findings</h1>
+      <p>A finding is stored when a program matches a fixed rule, falls outside the agent's normal list, or is flagged by the scanner. Program names and command lines are text the attacker chooses. A match raises a finding, and the absence of a match proves nothing: no rule treats a familiar name as proof of innocence. The monitor stores and shows such text as plain text and never interprets it.</p>
+      <h2>The inventory stream</h2>
+      <p><a href="wiki.html#definition-process-inventory-stream">The process inventory stream</a> is a newline-delimited JSON feed from Ploinky's private route <code>/api/edge/workspace-processes</code>. Every record carries <code>t</code> (type), <code>e</code> (epoch, new each time the sampler starts), <code>s</code> (sequence number) and <code>at</code> (milliseconds). The monitor needs the manifest grant <code>routerAccess.workspaceProcesses</code>.</p>
+      <div class="table-wrap"><table><thead><tr><th>Record</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>hello</code></td><td>Whether the deployment is supported, every current holder of the grant, and the switch list in force with its revision.</td></tr>
+<tr><td><code>snapshot</code></td><td>Every monitored program. Sent first, periodically, and after a gap.</td></tr>
+<tr><td><code>started</code>, <code>exited</code></td><td>One program appearing or disappearing. A program that exits before its details were read is reported as partial.</td></tr>
+<tr><td><code>changed</code></td><td>A running program replaced its executable, or rewrote its own arguments.</td></tr>
+<tr><td><code>fingerprint</code></td><td>A SHA-256 of the executable or the script became ready, or the reason it is not available.</td></tr>
+<tr><td><code>usage</code></td><td>Cumulative CPU seconds and resident memory for each live monitored program.</td></tr>
+<tr><td><code>gap</code></td><td>An interval with no observations, with its reason and scope (everything, or one agent).</td></tr>
+</tbody></table></div>
+      <p>A program is identified by process id, start time and exec generation, and an event by epoch and sequence. A <code>changed</code> record for the same generation (<code>what: executable</code>) makes the monitor evaluate the record rules again, so R1 fires after a deletion and a path change or memory flag is seen. A complete snapshot judges pending programs before it retires them. The monitor keeps the cursor of the last record it committed and reconnects with <code>after=&lt;epoch&gt;.&lt;sequence&gt;</code>. It accepts the three error body shapes Ploinky uses, and treats a stream that ends as an ordinary disconnect.</p>
+      <p>The stream publishes names, masked command lines, command-line signals (URI schemes, pipe into a shell, download tool, base64 decoding, <code>/dev/tcp</code> redirection, inline code, a listener that executes a program), paths and fingerprints. It never carries environment variables, open files or network data. The masking rule belongs to Ploinky: a word is shown only when it is recognised as harmless, so the page may show <code>--mode=***</code> where the original was harmless.</p>
+      <p>The monitor posts its switch list with a revision larger than any it sent. A switch list set by another holder of the grant is reported, never adopted, and a revision above 2<sup>52</sup> is never adopted either. The monitor keeps streaming under such a list, raises a High finding and shows a <code>policy-not-applied</code> banner, and publishes its own list again after the Router echoes another list or none, for example after a Router restart. At most 512 agents can be switched off, and at most 512 private-home opt-ins and configured rows for agents never seen exist at once. Switching on an agent the monitor has never seen creates no row. Late fingerprint answers beyond 10,000 pending re-judgements are counted, noted once in coverage, and shown in a <code>late-answers-dropped</code> banner.</p>
+      <h2>Fixed rules</h2>
+      <p>The rules are pure functions in <code>lib/rules.mjs</code>. They apply to everything, also during learning.</p>
+      <div class="table-wrap"><table><thead><tr><th>Rule</th><th>Trigger</th><th>Severity</th></tr></thead><tbody>
+<tr><td>R1</td><td>The executable was deleted from disk while the program runs.</td><td>High</td></tr>
+<tr><td>R2</td><td>The executable lies in a world-writable directory or under <code>/tmp</code>, <code>/var/tmp</code> or <code>/dev/shm</code>. For a script the same test applies.</td><td>High for an executable. Medium for a script, Low in relaxed mode.</td></tr>
+<tr><td>R3</td><td>A known miner or malware name, or a mining URI scheme such as <code>stratum+tcp</code>.</td><td>High</td></tr>
+<tr><td>R4</td><td>A download tool or base64 decoding together with a pipe into a shell.</td><td>Medium</td></tr>
+<tr><td>R5</td><td>A never-seen program among Ploinky's own, or a program whose owner could not be determined. Decided by the normal list.</td><td>Medium</td></tr>
+<tr><td>R6</td><td>A program outside the normal list used at least 240 CPU seconds in the last 300 seconds, computed from the cumulative figures of <code>usage</code> records. Can be switched off per agent.</td><td>High</td></tr>
+<tr><td>R7</td><td>Disguise. The program claims a name that the agent already knows under another path or fingerprint, or one from a fixed list of system and service names (<code>mysql</code>, <code>postgres</code>, <code>sshd</code>, <code>node</code>, <code>sh</code> and similar), from outside a standard system directory.</td><td>High</td></tr>
+<tr><td>R8</td><td>A YARA match on the executable or the script.</td><td>High</td></tr>
+<tr><td>R9</td><td>A fingerprint on the administrator-managed known-bad list.</td><td>High</td></tr>
+<tr><td>R10</td><td>Remote shell pattern: a <code>/dev/tcp</code> redirection or a listener that executes a program.</td><td>High, Medium in relaxed mode</td></tr>
+<tr><td><code>memory-executable</code></td><td>The program runs from a memory file.</td><td>High</td></tr>
+<tr><td><code>cmdline-over-limit</code></td><td>The command line is longer than Ploinky reads, which would hide what the rules look for.</td><td>Medium</td></tr>
+<tr><td><code>arguments-rewritten</code></td><td>A program rewrote its own arguments more than ten times.</td><td>Medium</td></tr>
+</tbody></table></div>
+      <p>The claimed name for R7 is the base name of the first word of the command line and of the executable. The kernel's short process name is not used, because Node reports <code>MainThread</code> and scripts report the script's name.</p>
+      <h2>The normal list</h2>
+      <p>For each agent the monitor keeps the programs it has seen: executable path and fingerprint, script path and fingerprint, first seen, last seen. The page lists them and an administrator can remove an entry so that it alerts the next time. At most 5,000 known programs are kept per agent. Past that the monitor stops adding entries and raises one Medium finding named <code>too-many-programs</code>. Counter keys are capped in the same way: an agent's own key up to the 5,000 cap, then one key per executable up to twice the cap, then a single overflow key. The storage limit trims counters after start and exit records.</p>
+      <div class="table-wrap"><table><thead><tr><th>Situation</th><th>Outcome</th></tr></thead><tbody>
+<tr><td>Learning window open</td><td>The program becomes normal. Rules and the scanner still apply.</td></tr>
+<tr><td>Known program</td><td>Counted in an hourly counter. Loops such as <code>sleep 0.1</code> are absorbed this way.</td></tr>
+<tr><td>Never-seen program in a strict agent</td><td>Finding <code>new-program</code>, Medium.</td></tr>
+<tr><td>Same executable path as a known program, different file fingerprint</td><td>Finding <code>program-changed</code>, Medium.</td></tr>
+<tr><td>Never-seen program among Ploinky's own</td><td>Finding <code>ploinky-new-program</code>, Medium (R5).</td></tr>
+<tr><td>Owner could not be determined</td><td>Finding <code>unknown-owner</code>, Medium (R5).</td></tr>
+<tr><td>Never-seen program in a relaxed agent, in a nested container, or started by an exec session</td><td>Recorded, no finding by itself. Rules, the scanner, the known-bad list and the AI still apply.</td></tr>
+<tr><td>A script that exited before it was read</td><td>Counts as on the code mount only when the Router flagged <code>locationByPath: true</code> with <code>location: 'code'</code>. An unflagged location, <code>other</code> included, is never taken as the code mount.</td></tr>
+<tr><td>First-seen script on the read-only code mount of an already known executable</td><td>No finding where no running agent can write that code. Otherwise a Low finding <code>code-script-low</code>, none in relaxed agents.</td></tr>
+<tr><td>A program known only by path whose fingerprint was never obtained</td><td>When the late fingerprint arrives the program is judged again. If it was learned path-only because Ploinky gave a final reason (<code>too-large</code>, <code>budget</code> or <code>queue-full</code>), or a final <code>unavailable</code> answer came for a program matched only by path, the entry <code>program-unverifiable</code> is raised: a Medium finding in a strict agent's own tree and a record elsewhere.</td></tr>
+<tr><td>Image reference of the agent changed</td><td>One Medium finding <code>agent-image-changed</code>. It never opens learning by itself.</td></tr>
+</tbody></table></div>
+      <p>A script's key includes the published script path for every script status, or a marker when the path is withheld, so two scripts of one agent do not share a key. A database from before this change gets a one-time key migration. Rule R6 applies only to programs outside the normal list. A core restart judges the running programs once more, which raises counts by one.</p>
+      <p>Relaxed mode is the default for <code>AchillesIDE/roboWorkAgent</code> and <code>local-llms/local-llm</code>, and rule R6 is off by default for <code>local-llms/local-llm</code>. An administrator can change any agent's mode, its rule exceptions and its R6 switch on the page.</p>
+      <h2>File coverage blockers</h2>
+      <p>A <a href="wiki.html#definition-file-coverage-blocker">file coverage blocker</a> is a Router <code>degraded</code> gap whose detail starts with <code>file coverage blocked:</code>. The causes the Router names are legacy launch history, an unbounded writable bind, an unverified mount, an unverified container, an unlisted container, an unavailable mount table, and an unverified workspace or Box identity. The monitor stores the gap for 13 months and never raises a finding for it. The status tool reports <code>fileCoverage { blocked, blockers[] }</code>, and each blocker becomes a Medium banner with the advice to run <code>ploinky restart &lt;agent&gt;</code>. A scope clears when a full snapshot arrives with no repeated gap.</p>
+      <h2>Scanner</h2>
+      <p>The scanner is wired into the running agent and uses YARA-X, run as the command <code>yr</code> with a compiled rule package, both baked into the image. Nothing is downloaded at run time, and new rules arrive with a new image. A fingerprint that scanned clean is cached by fingerprint and rule-set version for 30 days. The test-only rule <code>secmon_test_marker</code> matches a fixed marker string so that the whole path can be exercised.</p>
+      <p>Which bytes the scanner may receive is decided by Ploinky, which also enforces the size limits of 256 MiB for executables and 16 MiB for scripts. A script in a private data location is fingerprinted but not scanned. Three entries record the cases in which no scan happened:</p>
+      <div class="table-wrap"><table><thead><tr><th>Entry</th><th>When</th></tr></thead><tbody>
+<tr><td><code>scan-private-location</code></td><td>The script sits in a private data location. An administrator can allow scanning the private home per agent.</td></tr>
+<tr><td><code>scan-refused</code></td><td>The read was refused, timed out or hit a pseudo-file.</td></tr>
+<tr><td><code>scan-unavailable</code></td><td>The program or the file changed, or the program exited, before the bytes were collected, or the scanner itself is unavailable.</td></tr>
+</tbody></table></div>
+      <p>Failures are counted per program identity and never per file. A repeat that is suppressed still records an entry, and every requester of a file, including the ones that joined a running job, is tried in turn. More than 64 requesters of one file go to an overflow job, and byte-level failures (<code>scan_failed</code>, <code>scanner_lost</code>) apply to all requesters of that file. Scratch files are written completely and their size is checked against the verified byte count. The rule author and licence of every matching rule travel on the finding, as the Detection Rule License asks. The three entries are a Medium finding only for a program outside the normal list in a strict agent's own process tree. For a relaxed agent, a nested container, an exec session, Ploinky's own programs and any known program they are recorded with the program and raise no finding. Without that exception every quick tool a robot runs would raise an entry.</p>
+      <p>The executable or script tied to any stored finding becomes an evidence copy: one file per fingerprint named by its SHA-256, mode 0600, never executable, kept for 90 days. A copy tied to an open finding is never evicted by the 1 GiB limit. Evidence bytes are never returned to the browser. An evidence delete first writes the audit row <code>evidence.delete.intended</code> and the expiry of the evidence view in one transaction, then removes the files, and records <code>evidence.delete</code> or <code>evidence.delete.failed</code>. A full evidence area raises the same High <code>monitor-storage-nearly-full</code> finding as the database.</p>
+      <h2>AI second opinion</h2>
+      <p>The second opinion is wired into the running agent. It is off until an administrator picks a model on the Settings tab. It is queued only for a program finding below High that is new or whose severity changed, outside the record path, so it never blocks processing. A manual request for a High finding answers <code>already_high</code> without a call. The queue holds 100 entries, and an overflow is counted in the status as <code>ai.dropped</code> and shown as a banner. It goes through achillesAgentLib only, with a provider-qualified model name such as <code>soul_gateway/&lt;model&gt;</code>, and the list of models is loaded each time the Settings tab opens.</p>
+      <div class="table-wrap"><table><thead><tr><th>Aspect</th><th>Contract</th></tr></thead><tbody>
+<tr><td>Input</td><td>An allow-list: agent, severity, the matched rules, program name, masked command line, signals, executable and script paths, origin, parent program names and CPU seconds. Never file contents and never environment data.</td></tr>
+<tr><td>Prompt</td><td>States that the program text is untrusted data between markers and must not be followed as instructions.</td></tr>
+<tr><td>Answer</td><td>One JSON object with exactly <code>risk</code> (low, medium or high) and <code>explanation</code> (at most 500 characters, control characters replaced). Anything else is discarded.</td></tr>
+<tr><td>Authority</td><td>May raise a severity and attach the explanation. May never lower a severity or close a finding.</td></tr>
+<tr><td>Limits</td><td>A daily call budget (default 200, counted per UTC day in the table <code>ai_budget</code>) and a 20-second timeout. On error, timeout, an exhausted budget or an invalid answer the finding stays as it is and shows "AI opinion unavailable" with a reason.</td></tr>
+</tbody></table></div>
+      <h2>Finding lifecycle</h2>
+      <p>A finding is open, acknowledged or dismissed. An administrator can acknowledge, dismiss, reopen, add a note, and record a stop request and its outcome. A repeat of a program rule for the same program updates the count and does not reopen a dismissed finding. The security findings <code>foreign-grant-holder</code> (including a holder that disappears and returns), <code>foreign-policy</code> (one count per distinct revision), <code>disabled-agent-running</code> and <code>monitor-storage-nearly-full</code> (database and scanner evidence storage) reopen when they recur as a new event. Retention never deletes an open finding.</p>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+  <script src="partials-loader.js"></script>
+</body>
+</html>

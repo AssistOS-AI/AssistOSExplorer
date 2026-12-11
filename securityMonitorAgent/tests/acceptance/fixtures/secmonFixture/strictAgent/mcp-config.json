@@ -1,0 +1,48 @@
+{
+  "tools": [
+    {
+      "name": "fixture_quick",
+      "title": "Fixture quick tool",
+      "description": "A tool script on the read-only code mount that exits within 200 ms (A34).",
+      "command": "sh",
+      "args": [
+        "tools/quick.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "fixture_quick"
+      }
+    },
+    {
+      "name": "fixture_slow",
+      "title": "Fixture slow tool",
+      "description": "A tool script on the read-only code mount that runs five seconds (A34).",
+      "command": "sh",
+      "args": [
+        "tools/slow.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "fixture_slow"
+      }
+    }
+  ]
+}

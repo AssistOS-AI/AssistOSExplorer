@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Monitor Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel">
+      <h1>Security Monitor Agent</h1>
+      <section class="lead">
+        <p><a href="wiki.html#definition-security-monitor">Security Monitor</a> watches which programs run inside Ploinky and inside every Ploinky agent, compares them with what each agent normally runs, applies a fixed set of rules, and tells the administrators when something looks like malware. An administrator can then switch the affected agent off. The agent runs beside Ploinky and is surfaced in Explorer through the <code>security-monitor</code> plugin.</p>
+      </section>
+<section id="documentation-map" class="documentation-map">
+<h2>Documentation Map</h2>
+<div class="documentation-map__scroll"><table><thead><tr><th scope="col">Security Monitor</th><th scope="col">Reference</th></tr></thead><tbody>
+<tr><td><a href="index.html">Overview</a><p>Purpose, boundary, system outline and implementation status.</p></td><td><a href="wiki.html">Wiki</a><p>Canonical terminology, ownership, relationships, and limitations.</p></td></tr>
+<tr><td><a href="architecture.html">Architecture</a><p>The supervisor, the core process, the helper processes and the storage.</p></td><td><a href="specsLoader.html?spec=matrix.md">Specifications</a><p>The specification matrix and normative project contracts.</p></td></tr>
+<tr><td><a href="execution-workflow.html">Execution workflow</a><p>How a program record becomes a finding, an alert and, if the administrator chooses, a stopped agent.</p></td><td></td></tr>
+<tr><td><a href="detection.html">Detection and findings</a><p>The inventory stream, the fixed rules, the normal list, the scanner and the AI second opinion.</p></td><td></td></tr>
+<tr><td><a href="mcp-tools.html">MCP tools</a><p>Declared tool interfaces and the operations available to administrators.</p></td><td></td></tr>
+<tr><td><a href="integrations.html">Integrations</a><p>How the agent connects to Ploinky, Explorer, the Marketplace and the AI library.</p></td><td></td></tr>
+<tr><td><a href="configuration.html">Configuration</a><p>Manifest settings, administrator settings, limits and retention.</p></td><td></td></tr>
+<tr><td><a href="limits.html">Limits</a><p>What the monitor cannot see or prove, stated plainly.</p></td><td></td></tr>
+</tbody></table></div>
+<p>Start with Security Monitor / Overview for the purpose and the status of each part, then follow the remaining Security Monitor pages for the interfaces and workflows. Reference / Wiki defines project terminology; Reference / Specifications opens the contracts, including the coding style and the authorization of the AI use in DS001.</p>
+</section>
+      <section>
+        <h2>Administrative Boundary</h2>
+        <p>Every tool is administrator-only. Ploinky's router admits a signed-in user with the admin role who is not a guest, and the agent checks the verified invocation again before it does any work. The monitor reports what it saw, never stops anything by itself, and holds no power over other agents. The stop button belongs to the Explorer page, which calls Ploinky's Marketplace with the administrator's own session.</p>
+      </section>
+      <section>
+        <h2>System Outline</h2>
+        <figure class="diagram">
+          <pre class="mermaid">flowchart LR
+  Ploinky[Ploinky process inventory] -->|private stream| Core[Core process]
+  Core --> Rules[Fixed rules and normal list]
+  Rules --> Findings[(SQLite findings)]
+  Core --> Scanner[Scanner worker]
+  Scanner -->|file hand-over| Ploinky
+  Page[Explorer page] -->|admin tools| Core
+  Page -->|disable_agent| Marketplace[Ploinky Marketplace]</pre>
+          <figcaption><em>Security Monitor data flow and administration</em></figcaption>
+        </figure>
+      </section>
+      <section id="implementation-status">
+        <h2>Implementation Status</h2>
+        <p>This table is the one place that says which parts are wired together. Every other page describes the contract of a part as built and refers here for whether it runs today.</p>
+        <div class="table-wrap"><table><thead><tr><th>Part</th><th>Status</th></tr></thead><tbody>
+<tr><td>Core process, stream client, processor, fixed rules, normal list, SQLite store, administrator check and the sixteen administrator tools</td><td>Built, tested and started by the supervisor.</td></tr>
+<tr><td>Scanner worker, YARA runner, evidence store, file client for Ploinky's hand-over</td><td>Wired: the supervisor starts the worker, the core registers its operations and migrations, and the evidence-delete tool is declared. On the plain Ploinky Node image there is no <code>yr</code> and no rules, so the worker reports itself unavailable and nothing is scanned until the Security Monitor image is used.</td></tr>
+<tr><td>Alerts</td><td>This version sends no e-mail. Alerts are the findings on the admin page, plus an indicator on the Explorer account-menu entry that shows the number of open High findings and is refreshed at most once a minute while the page is visible. The notifier modules and the CSV Mail client remain in the tree with their unit tests, unwired and deferred by the project owner, and the CSV Mail alert tools are not part of this delivery.</td></tr>
+<tr><td>AI second opinion</td><td>Wired: the core supplies the achillesAgentLib adapter, the two tools are declared, and the processor queues an opinion for a new or raised program finding. It stays off until an administrator selects a model.</td></tr>
+<tr><td>Explorer page (<code>IDE-plugins/security-monitor/</code>)</td><td>Built with Findings, Agents, Programs and Settings tabs, the health banner and the stop button, and checked against the tools' answers by a contract test.</td></tr>
+<tr><td>Image</td><td>Pending. The manifest names the plain Ploinky Node image. The Security Monitor image with YARA-X and a pinned rule package is not published, and shipping a rule package waits for an owner decision on its licences (417 rules have no stated licence and 128 are GPL-3.0).</td></tr>
+<tr><td>Live acceptance and registrations</td><td>Pending: the live acceptance runs, and the registrations that depend on a commit (the Explorer workflow test base, and Ploinky's acceptance regeneration and pins). A sampling cost of 2.17 percent at about 1,000 processes, measured with a proxy, is above the target of under 2 percent, and a decision on the sampling cadence is pending.</td></tr>
+<tr><td>File coverage on existing Boxes</td><td>The monitor consumes the Router's file coverage blockers and the by-path script location flag. On a Box whose agents were launched before the Router gained this check, fingerprints and scans of agent files can be blocked fleet-wide until the named agents are recreated. The status tool and the health banner say which.</td></tr>
+<tr><td>Ploinky side</td><td>The process inventory stream, the file hand-over and the stale-target precondition of the disable action are Ploinky changes outside this folder. This agent was tested against recordings made by Ploinky's own sampler, kept in <code>tests/fixtures/</code>.</td></tr>
+        </tbody></table></div>
+      </section>
+      <section>
+        <h2>Development Contract</h2>
+        <p>The design specifications define the stream, detection, storage, authorization and alert contracts. <a href="specsLoader.html?spec=DS001-coding-style.md"><code>DS001-coding-style.md</code></a> is the canonical source for coding style, test organization and the authorization of the AI second opinion, while the <a href="wiki.html">Security Monitor wiki</a> defines project terminology.</p>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+  <script src="partials-loader.js"></script>
+</body>
+</html>

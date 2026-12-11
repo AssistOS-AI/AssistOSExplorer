@@ -1,0 +1,15 @@
+:host { display: contents; }
+
+.security-monitor-alert-count {
+  flex-shrink: 0;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  color: var(--danger);
+  font-size: var(--font-sm);
+  font-weight: var(--font-semibold);
+}
+
+.security-monitor-alert-count[hidden] {
+  display: none;
+}

@@ -1,0 +1,352 @@
+import {
+    FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFindings,
+} from './security-monitor-contract.js';
+import { button, clear, el, factList } from './security-monitor-dom.js';
+import {
+    STOP_MESSAGES, agentDisplayName, compareFindings, describeFacts, displaySafe, formatTime,
+    scanFacts, stopEligibility, stopOutcomeMessage, stopState,
+} from './security-monitor-model.js';
+import { runStop } from './security-monitor-stop.js';
+
+const POLL_INTERVAL_MS = 10_000;
+const FILTER_LABELS = Object.freeze({ open: 'Open', acknowledged: 'Acknowledged', dismissed: 'Dismissed' });
+const LOAD_FAILED = 'Findings could not be loaded. Retrying automatically.';
+const EMPTY = Object.freeze({
+    open: 'No open findings.',
+    acknowledged: 'No acknowledged findings.',
+    dismissed: 'No dismissed findings.',
+});
+
+function role(root, name) {
+    return root.querySelector(`[data-role="${name}"]`);
+}
+
+// Findings tab: the list, one selected finding in detail, its actions and its stop button.
+export class SecurityMonitorFindings {
+    constructor(root, { callMonitor, disable, setStatus = () => {}, schedule = setTimeout, unschedule = clearTimeout }) {
+        this.root = root;
+        this.callMonitor = callMonitor;
+        this.disable = disable;
+        this.setStatus = setStatus;
+        this.schedule = schedule;
+        this.unschedule = unschedule;
+        this.filter = 'open';
+        this.findings = [];
+        this.selectedId = null;
+        this.drafts = new Map();
+        this.flows = new Map();
+        this.busy = new Set();
+        this.timer = null;
+        this.controller = null;
+        this.loadFailed = false;
+        this.signature = '';
+    }
+
+    initialize() {
+        this.filters = role(this.root, 'findings-filters');
+        this.rows = role(this.root, 'findings-rows');
+        this.empty = role(this.root, 'findings-empty');
+        this.detail = role(this.root, 'finding-detail');
+        this.renderFilters();
+    }
+
+    // The tab becomes visible: load now, then refresh until it is hidden.
+    async activate() {
+        this.deactivate();
+        const controller = new AbortController();
+        this.controller = controller;
+        await this.load();
+        if (controller.signal.aborted) return;
+        const tick = () => {
+            this.timer = this.schedule(async () => {
+                await this.load({ quiet: true });
+                if (!controller.signal.aborted) tick();
+            }, POLL_INTERVAL_MS);
+        };
+        tick();
+    }
+
+    // Hiding the tab stops the refresh and drops a list request that is still open. A stop flow is not touched.
+    deactivate() {
+        this.controller?.abort();
+        this.controller = null;
+        if (this.timer !== null) this.unschedule(this.timer);
+        this.timer = null;
+    }
+
+    async load({ quiet = false } = {}) {
+        const controller = this.controller;
+        const filter = this.filter;
+        if (!quiet) this.setStatus('Loading findings…');
+        try {
+            const payload = await this.callMonitor(TOOLS.findingsList, args.findingsList(filter), controller ? { signal: controller.signal } : undefined);
+            if (controller?.signal.aborted || filter !== this.filter) return;
+            // Filtered again here: the list shown is the list asked for, whatever the tool returned.
+            this.findings = normalizeFindings(payload).filter((finding) => finding.status === filter).sort(compareFindings);
+            this.loadFailed = false;
+            this.renderRows();
+            this.renderDetail();
+            if (!quiet) this.setStatus(`${this.findings.length} ${FILTER_LABELS[filter].toLowerCase()} finding${this.findings.length === 1 ? '' : 's'}.`);
+        } catch (error) {
+            if (controller?.signal.aborted) return;
+            this.loadFailed = true;
+            this.setStatus(LOAD_FAILED);
+            this.renderRows();
+        }
+    }
+
+    select(filter) {
+        if (!FINDING_STATUSES.includes(filter) || filter === this.filter) return;
+        this.filter = filter;
+        this.selectedId = null;
+        this.findings = [];
+        this.renderFilters();
+        this.renderRows();
+        this.renderDetail();
+        void this.load();
+    }
+
+    renderFilters() {
+        if (!this.filters) return;
+        clear(this.filters, FINDING_STATUSES.map((status) => el('button', {
+            className: 'general-button secondary sm-filter', type: 'button', text: FILTER_LABELS[status],
+            attrs: { 'aria-pressed': String(status === this.filter) }, data: { filter: status },
+            on: { click: () => this.select(status) },
+        })));
+    }
+
+    renderRows() {
+        if (!this.rows) return;
+        clear(this.rows, this.findings.map((finding) => this.row(finding)));
+        if (this.empty) {
+            this.empty.hidden = this.findings.length > 0;
+            this.empty.textContent = this.loadFailed ? LOAD_FAILED : EMPTY[this.filter];
+        }
+    }
+
+    row(finding) {
+        const selected = finding.id === this.selectedId;
+        // A High finding is the alert: its row is marked (the badge alone is easy to miss in a long list).
+        const className = [selected ? 'selected' : '', finding.severity === 'high' ? 'sm-row-high' : ''].filter(Boolean).join(' ');
+        return el('tr', { className, data: { findingId: finding.id } },
+            el('td', {}, el('span', { className: `sm-badge sm-severity-${/^(high|medium|low)$/.test(finding.severity) ? finding.severity : 'unknown'}`, text: finding.severity || '—' })),
+            el('td', { text: finding.rule || '—' }),
+            el('td', { text: agentDisplayName(finding.agent) }),
+            el('td', {}, button(finding.title || finding.program.name || 'Finding', () => this.open(finding.id), {
+                variant: 'sm-link', attrs: { 'aria-pressed': String(selected) },
+            }), el('span', { className: 'sm-sub', text: finding.program.name })),
+            el('td', { text: String(finding.count) }),
+            el('td', { text: formatTime(finding.lastAt) }));
+    }
+
+    open(id) {
+        this.selectedId = id;
+        this.renderRows();
+        this.renderDetail();
+    }
+
+    selected() {
+        return this.findings.find((finding) => finding.id === this.selectedId) || null;
+    }
+
+    renderDetail() {
+        if (!this.detail) return;
+        const finding = this.selected();
+        if (!finding) {
+            this.signature = '';
+            clear(this.detail, el('p', { className: 'sm-hint', text: this.findings.length ? 'Select a finding to see its program, files and actions.' : '' }));
+            return;
+        }
+        const flow = this.flows.get(finding.id);
+        const signature = JSON.stringify([finding, flow?.state, flow?.message]);
+        // A refresh that changed nothing leaves the detail, and a note being typed, alone.
+        if (signature === this.signature) return;
+        this.signature = signature;
+        clear(this.detail,
+            this.header(finding),
+            this.overview(finding),
+            this.programSection(finding),
+            this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanFacts),
+            this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. The AI second opinion is off until a model is chosen in Settings, and it only covers unclear findings.'),
+            this.notesSection(finding),
+            this.actions(finding),
+            this.stopSection(finding));
+    }
+
+    header(finding) {
+        return el('header', { className: 'sm-detail-head' },
+            el('h2', { text: finding.title || 'Finding' }),
+            el('span', { className: `sm-badge sm-severity-${/^(high|medium|low)$/.test(finding.severity) ? finding.severity : 'unknown'}`, text: finding.severity || '—' }),
+            el('span', { className: 'sm-badge', text: finding.status || '—' }));
+    }
+
+    overview(finding) {
+        const { owner } = finding;
+        return el('section', { className: 'sm-section', data: { section: 'overview' } },
+            factList([
+                ['Rule', finding.rule],
+                ['Agent', agentDisplayName(finding.agent)],
+                ['First seen', formatTime(finding.firstAt)],
+                ['Last seen', formatTime(finding.lastAt)],
+                ['Times seen', String(finding.count)],
+                ['Container', owner.container],
+                ['Instance', owner.instance],
+                ['Image', owner.imageRef],
+            ]));
+    }
+
+    programSection(finding) {
+        const { program } = finding;
+        const file = (label, facts) => {
+            if (!facts.path && !facts.pathWithheld && !facts.sha256 && !facts.unavailable && !facts.status) return null;
+            const fingerprint = facts.sha256 || (facts.unavailable ? `not available (${facts.unavailable}${facts.unavailableReason ? `: ${facts.unavailableReason}` : ''})` : '—');
+            return [
+                [`${label} file`, facts.path || (facts.pathWithheld ? 'path withheld by Ploinky' : '—')],
+                [`${label} SHA-256`, fingerprint],
+                ...(facts.location ? [[`${label} location`, facts.location]] : []),
+                ...(facts.deleted ? [[`${label} state`, 'deleted from disk while running']] : []),
+                ...(facts.memory ? [[`${label} state`, 'runs from a memory file']] : []),
+                ...(facts.status && label === 'Script' ? [['Script status', facts.status]] : []),
+            ];
+        };
+        const files = [file('Executable', program.exe), file('Script', program.script)].filter(Boolean).flat();
+        const cmd = program.cmd;
+        return el('section', { className: 'sm-section', data: { section: 'program' } },
+            el('h3', { text: 'Program' }),
+            factList([
+                ['Name', program.name],
+                ['Process', program.pid === null ? '' : `pid ${program.pid}${program.uid ? `, uid ${program.uid}` : ''}`],
+                ['Started from', [program.origin, program.nested ? 'nested container' : ''].filter(Boolean).join(', ')],
+                ...files,
+            ]),
+            el('h4', { text: 'Command line' }),
+            el('pre', { className: 'sm-code', text: cmd.text || '(not available)', data: { role: 'command-line' } }),
+            cmd.truncated || cmd.rawLength !== null
+                ? el('p', { className: 'sm-hint', text: `${cmd.truncated ? 'Shortened by Ploinky. ' : ''}${cmd.rawLength !== null ? `Original length ${cmd.rawLength} characters.` : ''}${cmd.args !== null ? ` ${cmd.args} words.` : ''}` })
+                : null);
+    }
+
+    resultSection(title, key, value, emptyText, describe = describeFacts) {
+        const facts = value ? describe(value) : [];
+        return el('section', { className: 'sm-section', data: { section: key } },
+            el('h3', { text: title }),
+            facts.length ? factList(facts) : el('p', { className: 'sm-hint', text: emptyText }));
+    }
+
+    notesSection(finding) {
+        const draft = this.drafts.get(finding.id) || '';
+        const area = el('textarea', {
+            className: 'sm-note-input', value: draft, rows: 3, attrs: { 'aria-label': 'New note', maxlength: NOTE_MAX_LENGTH },
+            on: { input: () => this.drafts.set(finding.id, area.value) },
+        });
+        return el('section', { className: 'sm-section', data: { section: 'notes' } },
+            el('h3', { text: 'Notes' }),
+            finding.notes.length
+                ? el('ul', { className: 'sm-notes' }, finding.notes.map((note) => el('li', {},
+                    el('span', { className: 'sm-sub', text: `${formatTime(note.at)}${note.by ? ` · ${note.by}` : ''}` }),
+                    el('span', { text: note.text }))))
+                : el('p', { className: 'sm-hint', text: 'No notes.' }),
+            area,
+            button('Add note', () => this.addNote(finding, area), { disabled: this.busy.has(finding.id) }));
+    }
+
+    actions(finding) {
+        const busy = this.busy.has(finding.id);
+        return el('section', { className: 'sm-section sm-actions', data: { section: 'actions' } },
+            finding.status !== 'acknowledged' ? button('Acknowledge', () => this.update(finding, 'acknowledge'), { disabled: busy }) : null,
+            finding.status !== 'dismissed' ? button('Dismiss', () => this.update(finding, 'dismiss'), { disabled: busy }) : null);
+    }
+
+    async update(finding, action, extra = {}) {
+        if (this.busy.has(finding.id)) return;
+        this.busy.add(finding.id);
+        this.signature = '';
+        this.renderDetail();
+        try {
+            await this.callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, action, extra));
+            if (action === 'note') this.drafts.delete(finding.id);
+            this.setStatus(action === 'note' ? 'Note added.' : `Finding ${action === 'dismiss' ? 'dismissed' : 'acknowledged'}.`);
+        } catch (error) {
+            this.setStatus(`The change was not saved: ${displaySafe(error?.message, 200) || 'the monitor did not answer.'}`);
+        } finally {
+            this.busy.delete(finding.id);
+            this.signature = '';
+        }
+        await this.load({ quiet: true });
+        this.renderDetail();
+    }
+
+    async addNote(finding, area) {
+        const note = String(area.value || '').trim();
+        if (!note) {
+            this.setStatus('Write a note first.');
+            return;
+        }
+        await this.update(finding, 'note', { note: note.slice(0, NOTE_MAX_LENGTH) });
+    }
+
+    // The stop button (plan 4.4). The explanation for a missing button is part of the page, not a tooltip.
+    stopSection(finding) {
+        const eligibility = stopEligibility(finding);
+        const section = el('section', { className: 'sm-section sm-stop', data: { section: 'stop' } }, el('h3', { text: 'Disable agent' }));
+        const state = stopState(finding);
+        const flow = this.flows.get(finding.id);
+        if (state.state === 'unknown') {
+            section.append(el('p', { className: 'sm-warn', data: { role: 'stop-state' }, text: `Stop requested ${formatTime(finding.stop.requestedAt)}${finding.stop.requestedBy ? ` by ${finding.stop.requestedBy}` : ''}; outcome unknown. The monitor settles it from what it observes, and Ploinky's lifecycle log is the authoritative record.` }));
+        } else if (state.state === 'disabled' && finding.stop.observed) {
+            // The outcome was not known; the monitor saw the instance named in the request gone.
+            section.append(el('p', { className: 'sm-ok', data: { role: 'stop-state' }, text: `Disabled (observed) ${formatTime(finding.stop.outcomeAt)}: the monitor saw the agent instance named in the stop request gone${finding.stop.requestedBy ? `; stop requested by ${finding.stop.requestedBy}` : ''}.` }));
+        } else if (state.state === 'disabled') {
+            section.append(el('p', { className: 'sm-ok', data: { role: 'stop-state' }, text: `Disabled ${formatTime(finding.stop.outcomeAt)}${finding.stop.requestedBy ? ` by ${finding.stop.requestedBy}` : ''}. ${STOP_MESSAGES.disabled}` }));
+        } else if (state.state === 'recorded' && state.outcome === 'not_disabled') {
+            // The outcome was not known; after a gap in the records the same instance was still running.
+            section.append(el('p', { className: 'sm-warn', data: { role: 'stop-state' }, text: `Not disabled (observed) ${formatTime(finding.stop.outcomeAt)}: the agent instance named in the stop request was still running.` }));
+        } else if (state.state === 'recorded') {
+            section.append(el('p', { className: 'sm-warn', data: { role: 'stop-state' }, text: `${formatTime(finding.stop.outcomeAt)}: ${stopOutcomeMessage(state.outcome)}` }));
+        }
+        if (!eligibility.allowed) {
+            section.append(el('p', { className: 'sm-hint', data: { role: 'stop-reason' }, text: eligibility.reason }));
+            return section;
+        }
+        if (state.state === 'disabled' || (state.state === 'recorded' && [STOP_OUTCOMES.staleTarget, STOP_OUTCOMES.instanceGone].includes(state.outcome))) return section;
+        if (flow?.state === 'confirm') {
+            section.append(
+                el('p', { className: 'sm-warn', text: `This disables ${agentDisplayName(eligibility.body.agentRef)} through Ploinky's Marketplace action. Its service stays down until an administrator enables it again. Nothing is stopped automatically.` }),
+                el('div', { className: 'sm-actions' },
+                    button('Confirm: disable agent', () => this.stop(finding), { variant: 'danger', attrs: { 'data-role': 'stop-confirm' } }),
+                    button('Cancel', () => this.setFlow(finding.id, null))));
+        } else if (flow?.state === 'running') {
+            section.append(el('p', { className: 'sm-hint', text: 'Disabling…' }), button('Disable agent', () => {}, { variant: 'danger', disabled: true }));
+        } else {
+            if (flow?.message) section.append(el('p', { className: flow.warn ? 'sm-warn' : 'sm-ok', data: { role: 'stop-result' }, text: flow.message }));
+            section.append(button('Disable agent', () => this.setFlow(finding.id, { state: 'confirm' }), { variant: 'danger', attrs: { 'data-role': 'stop-button' } }));
+        }
+        return section;
+    }
+
+    setFlow(id, flow) {
+        if (flow) this.flows.set(id, flow); else this.flows.delete(id);
+        this.signature = '';
+        this.renderDetail();
+    }
+
+    // One press. The flow runs to its end whatever the user does with the page: it holds no abort signal.
+    async stop(finding) {
+        if (this.flows.get(finding.id)?.state === 'running') return;
+        this.setFlow(finding.id, { state: 'running' });
+        const result = await runStop(finding, { callMonitor: this.callMonitor, disable: this.disable });
+        let message;
+        let warn = true;
+        if (result.phase === 'refused' || result.phase === 'audit') {
+            message = result.message;
+        } else {
+            message = stopOutcomeMessage(result.outcome, result.code);
+            warn = result.outcome !== STOP_OUTCOMES.disabled;
+            if (!result.recorded) message = `${message} ${STOP_MESSAGES.unrecorded}`;
+        }
+        this.setFlow(finding.id, { state: 'result', message, warn });
+        this.setStatus(message);
+        await this.load({ quiet: true });
+        this.renderDetail();
+    }
+}

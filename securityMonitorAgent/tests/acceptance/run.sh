@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Driver of the Phase 9 acceptance run of the Security Monitor. It is reserved for the owner: nothing here may be run by anyone
+# else, and every command below refuses to start unless the owner has said so in the environment (see README.md).
+#
+#   run.sh guard-selftest        negative and positive controls of the guard; touches nothing (safe anywhere)
+#   run.sh list                  the step ids; touches nothing
+#   run.sh preflight             read-only checks of the named Box
+#   run.sh fixtures-prepare      copy the test agents into the test workspace and commit them in a throwaway git repository there
+#   run.sh fixtures-install      ploinky install repo <fixture repo>   (from the test workspace)
+#   run.sh fixtures-enable       ploinky enable agent for strictAgent and plainAgent (the grant holder is enabled by A5)
+#   run.sh run <step>...         named steps (see "run.sh list")
+#   run.sh full                  preflight, prepare, install, P0, enable, P1, P2, then every other step in order
+#   run.sh fixtures-teardown     disable this run's own fixture agents and the fixture repository, by exact name
+#
+# What it never does: stop or restart anything it did not create, touch either protected Box, run podman outside the named Box,
+# send traffic to anything but the named Box's Router, or print a secret. The guard is checked before every command.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/guard.sh
+. "$HERE/lib/guard.sh"
+
+FIXTURE_REPO="${SECMON_FIXTURE_REPO:-secmonFixture}"
+FIXTURE_AGENTS_ENABLE="strictAgent plainAgent"
+
+die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+
+guard() {
+    secmon_guard_check "${SECMON_ACCEPTANCE_AUTHORIZED-}" "${SECMON_BOX_NAME-}" "${SECMON_WORKSPACE-}" "${SECMON_BASE_URL-}" || exit 2
+    [ -n "${SECMON_EVIDENCE_ROOT-}" ] || { printf 'REFUSED: SECMON_EVIDENCE_ROOT is required (an absolute folder outside the Explorer checkout and the test workspace)\n' >&2; exit 2; }
+    case "$SECMON_EVIDENCE_ROOT" in
+        /*) ;;
+        *) printf 'REFUSED: SECMON_EVIDENCE_ROOT must be absolute\n' >&2; exit 2 ;;
+    esac
+    case "$FIXTURE_REPO" in
+        *[!A-Za-z0-9]*|'') printf 'REFUSED: SECMON_FIXTURE_REPO must be letters and digits only\n' >&2; exit 2 ;;
+    esac
+    : "${SECMON_RUN_ID:=$(date -u +%Y%m%dT%H%M%SZ)}"
+    export SECMON_RUN_ID
+    export SECMON_FIXTURE_REPO="$FIXTURE_REPO"
+    RUN_DIR="$SECMON_EVIDENCE_ROOT/$SECMON_RUN_ID"
+}
+
+ploinky_cli() {
+    [ -n "${SECMON_PLOINKY_BIN-}" ] || die "SECMON_PLOINKY_BIN is required (absolute path of the ploinky executable)"
+    case "$SECMON_PLOINKY_BIN" in /*) ;; *) die "SECMON_PLOINKY_BIN must be absolute" ;; esac
+    [ -x "$SECMON_PLOINKY_BIN" ] || die "SECMON_PLOINKY_BIN is not executable"
+    # The lsof guard first on PATH: a host-side stop path SIGTERMs whatever listens on :8080 through `lsof -t`.
+    (cd "$SECMON_WORKSPACE" && PATH="$HERE/guard:$PATH" "$SECMON_PLOINKY_BIN" "$@")
+}
+
+node_step() {
+    (cd "$HERE" && node lib/runner.mjs "$@")
+}
+
+cmd_fixtures_prepare() {
+    local target="$SECMON_WORKSPACE/$FIXTURE_REPO"
+    [ -d "$SECMON_WORKSPACE/.ploinky" ] || die "$SECMON_WORKSPACE has no .ploinky folder: it is not a started Ploinky workspace"
+    [ ! -e "$target" ] || die "$target exists already; this run never reuses a fixture folder"
+    mkdir -p "$RUN_DIR"
+    cp -R "$HERE/fixtures/secmonFixture" "$target"
+    (
+        cd "$target"
+        git init -q
+        git add -A
+        git -c user.name="secmon acceptance" -c user.email="secmon-acceptance@example.invalid" -c commit.gpgsign=false commit -q -m "Security Monitor acceptance fixture agents"
+        git rev-parse HEAD > "$RUN_DIR/fixture-commit.txt"
+    )
+    printf 'prepared %s at commit %s\n' "$target" "$(cat "$RUN_DIR/fixture-commit.txt")"
+}
+
+cmd_fixtures_install() {
+    ploinky_cli install repo "$FIXTURE_REPO" "file://$SECMON_WORKSPACE/$FIXTURE_REPO"
+}
+
+cmd_fixtures_enable() {
+    local agent
+    for agent in $FIXTURE_AGENTS_ENABLE; do
+        ploinky_cli enable agent "$FIXTURE_REPO/$agent"
+    done
+}
+
+# Names of this run's own fixture containers, from the Box's nested engine. Nothing else is ever listed for removal.
+fixture_containers() {
+    podman container exec --user podman "$SECMON_BOX_NAME" podman --cgroup-manager=cgroupfs ps --format '{{.Names}}' </dev/null \
+        | grep "^ploinky_${FIXTURE_REPO}_" || true
+}
+
+cmd_fixtures_teardown() {
+    local name
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        case "$name" in
+            ploinky_"$FIXTURE_REPO"_*) ploinky_cli disable agent "$name" ;;
+            *) die "refusing to disable $name" ;;
+        esac
+    done < <(fixture_containers)
+    ploinky_cli disable repo "$FIXTURE_REPO"
+}
+
+main() {
+    local command="${1-}"
+    case "$command" in
+        guard-selftest) exec bash "$HERE/lib/guard-selftest.sh" ;;
+        list) (cd "$HERE" && node lib/runner.mjs list); return ;;
+        '') die "usage: run.sh guard-selftest|list|preflight|fixtures-prepare|fixtures-install|fixtures-enable|run <step>...|full|fixtures-teardown" ;;
+    esac
+    shift
+    guard
+    mkdir -p "$RUN_DIR"
+    case "$command" in
+        preflight) node_step preflight ;;
+        fixtures-prepare) cmd_fixtures_prepare ;;
+        fixtures-install) cmd_fixtures_install ;;
+        fixtures-enable) cmd_fixtures_enable ;;
+        fixtures-teardown) cmd_fixtures_teardown ;;
+        run)
+            [ "$#" -ge 1 ] || die "run needs at least one step id"
+            node_step "$@"
+            ;;
+        full)
+            node_step preflight
+            cmd_fixtures_prepare
+            cmd_fixtures_install
+            node_step P0
+            cmd_fixtures_enable
+            node_step P1 P2
+            node_step rest
+            ;;
+        *) die "unknown command $command" ;;
+    esac
+}
+
+main "$@"

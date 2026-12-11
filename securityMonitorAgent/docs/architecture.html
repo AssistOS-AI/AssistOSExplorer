@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Monitor Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel">
+      <p class="breadcrumbs"><a href="index.html">Documentation</a> / Architecture</p>
+      <h1>Architecture</h1>
+      <p>The supervisor starts the core process, the scanner worker and Ploinky's AgentServer, and restarts each child with bounded backoff if it exits unexpectedly. It also creates what the processes share: an owner-only runtime directory on a container-local file system and two random secrets for the local socket, an administrator secret and an internal secret. Each secret reaches only its own side through the environment, and both last as long as the supervisor, so a restarted core listens on the same socket with the same secrets.</p>
+      <figure class="diagram"><pre class="mermaid">flowchart TB
+  Supervisor[Supervisor]
+  Supervisor --> Core[Core process]
+  Supervisor --> Scanner[Scanner worker]
+  Supervisor --> AgentServer[Ploinky AgentServer]
+  Core --> Stream[Private process inventory stream]
+  Core --> Store[(SQLite WAL store)]
+  AgentServer --> Tools[Tool scripts]
+  Tools -->|local socket| Core
+  Scanner -->|local socket| Core</pre><figcaption><em>Security Monitor supervisor and processes</em></figcaption></figure>
+      <h2>One process owns the database</h2>
+      <p>Only <code>server/core.mjs</code> opens the SQLite database. The tool scripts and the scanner reach it through <code>lib/ipc.mjs</code>, a newline-delimited JSON protocol over a Unix socket with one request per connection. Several processes writing one SQLite file on the Box's shared file system would risk lock stalls, and that file system has broken socket semantics on macOS, which is why the socket sits in a container-local directory and not in the private home. Every request carries one secret, compared in constant time. The core takes the caller class from the secret that matched and never from anything in the message. The AgentServer, and so every tool script, holds only the administrator secret, which the core accepts only for operations whose names start with <code>security_monitor_</code> and only with the administrator check. The scanner, which parses hostile files, holds only the internal secret, which the core accepts only for the other operations. The split keeps a confused scanner from reaching the administrator tools. It is not process isolation: all processes run as one user in one container.</p>
+      <h2>Core process</h2>
+      <p>The core runs the stream client, the processor, the maintenance timers and the socket server. It ticks the processor every second so programs whose fingerprints never arrive are judged after five seconds, judges pending programs before a complete snapshot retires them, runs maintenance every minute, and runs retention at start and every hour. It publishes the monitoring switch list to Ploinky before every stream connection and after every change.</p>
+      <h2>Processor</h2>
+      <p>The processor takes the rule functions and the normal-list functions by injection, so the pure modules <code>lib/rules.mjs</code> and <code>lib/baseline.mjs</code> never touch the database, the clock or the environment. It keeps the live program table, the per-agent state, the CPU window for the high-CPU rule and the cursor of the last committed record. It also raises health findings: a grant holder other than the monitor, a switch list that is not the monitor's own, storage nearly full, too many distinct programs for one agent, and a stopped agent that runs again.</p>
+      <h2>Storage</h2>
+      <p>State lives in one SQLite database in the agent's private home, in WAL mode with incremental auto-vacuum set before the first table. Migrations are an ordered list, so the scanner appends its own tables. The tables are described on the <a href="configuration.html">Configuration</a> page.</p>
+      <h2>Explorer page</h2>
+      <p>The plugin <code>security-monitor</code> is an administrator-only entry in Explorer's account menu. It calls the agent's tools and, for the stop button, Ploinky's Marketplace. It does not read the database or any agent storage.</p>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+  <script src="partials-loader.js"></script>
+</body>
+</html>

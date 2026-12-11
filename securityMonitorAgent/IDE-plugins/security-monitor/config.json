@@ -1,0 +1,20 @@
+{
+  "pluginCategory": "application",
+  "id": "security-monitor",
+  "component": "security-monitor-button",
+  "location": ["file-exp:account-menu"],
+  "label": "Security monitor",
+  "tooltip": "Open security monitoring",
+  "icon": "./icon.svg",
+  "presenter": "SecurityMonitorButton",
+  "type": "embedded",
+  "adminOnly": true,
+  "autoPin": false,
+  "dependencies": [
+    {
+      "component": "security-monitor-page",
+      "presenter": "SecurityMonitorPage",
+      "type": "embedded"
+    }
+  ]
+}
