@@ -190,6 +190,10 @@ export async function A17(ctx, { world, admin }) {
 export async function A18(ctx, { world, admin, ploinky, box }) {
     const session = await admin();
     const ref = world.ref('plainAgent');
+    // A4 switches this fixture on again, starting a relearn window that can still be open after A16.
+    if ((await learningState(session, ref))?.state === 'learning') {
+        await world.ensureLearned(session, [ref], { minutes: 5 });
+    }
     if (!await requireLearned(ctx, session, [ref])) return;
     const settings = (await session.tool('security_monitor_settings_get', {})).settings;
     const relearn = settings.relearnMinutes;
