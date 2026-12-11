@@ -102,14 +102,25 @@ export function newProgramsVerdict(records, targets, outcomes) {
         for (const p of record.programs || []) opening.add(key(p));
     }
     const fresh = [];
+    const firstOwners = new Map();
     for (const record of records.slice(index)) {
-        const programs = record.t === 'started' && record.program ? [record.program] : record.t === 'snapshot' ? (record.programs || []) : [];
-        for (const p of programs) if (agents.includes(p.owner?.agent) && !opening.has(key(p))) fresh.push(p);
+        const programs = record.t === 'snapshot' ? (record.programs || []) : record.program ? [record.program] : [];
+        for (const p of programs) {
+            const id = key(p);
+            if (opening.has(id)) continue;
+            if (!firstOwners.has(id)) firstOwners.set(id, p.owner);
+            if (record.t !== 'snapshot' && record.t !== 'started') continue;
+            if (agents.includes(p.owner?.agent)) fresh.push(p);
+        }
     }
     const missing = agents.filter((agent) => !fresh.some((p) => p.owner.agent === agent));
     if (missing.length) return `no new program of ${missing.join(' and ')} was seen after the lifecycle actions (${opening.size} programs in the opening snapshot, ${fresh.length} new ones of the other agents)`;
-    const wrong = fresh.filter((p) => p.owner?.kind !== 'agent');
-    if (wrong.length) return `${wrong.length} new programs of the agents were not attributed as kind "agent" at their first sighting, first: ${JSON.stringify(wrong[0]).slice(0, 200)}`;
+    for (const p of fresh) {
+        const first = firstOwners.get(key(p));
+        if (p.owner.kind !== 'agent' || first?.kind !== 'agent' || first.agent !== p.owner.agent || first.container !== p.owner.container) {
+            return `new program ${key(p)} of ${p.owner.agent} was not attributed as kind "agent" to its container at its first sighting`;
+        }
+    }
     for (const target of targets) {
         if (!fresh.some((p) => p.pid === target.after.pid && p.owner?.agent === target.agent && p.owner?.container === target.after.name)) return `the replacement container's init program of ${target.agent} was not observed and attributed`;
     }

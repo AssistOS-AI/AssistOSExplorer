@@ -151,6 +151,11 @@ test('A16 requires successful actions and both actual replacement init processes
     assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }], targets, outcomes), /no new program of secmonFixture\/plainAgent/);
     assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }, { t: 'started', program: p(4, plain, 'pending') }], targets, outcomes), /not attributed as kind "agent"/);
     assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }, { t: 'started', program: { ...p(4, plain), owner: { ...p(4, plain).owner, container: 'other' } } }], targets, outcomes), /init program/);
+    const initialPending = { ...p(4, plain), owner: { kind: 'pending' } };
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: initialPending }, { t: 'snapshot', programs: [p(3, strict), p(4, plain)] }], targets, outcomes), /first sighting/);
+    const earlierProcess = { ...initialPending, start: initialPending.start - 1 };
+    assert.equal(newProgramsVerdict([...opening, { t: 'started', program: earlierProcess }, { t: 'snapshot', programs: [p(3, strict), p(4, plain)] }], targets, outcomes), undefined);
+
 });
 
 test('A29 resolves the replacement monitor and rejects empty or failed resumes', async () => {
