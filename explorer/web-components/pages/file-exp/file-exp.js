@@ -1,4 +1,4 @@
-import { readCodingSessionsReadiness, watchCodingSessionsReadiness } from '../../../services/infrastructure/codingSessionsReadiness.js';
+import { createCodingSessionsReadinessMonitor } from '../../../services/infrastructure/codingSessionsReadiness.js';
 import { isAdminUser } from '../../../services/auth/adminUser.js';
 import {
     normalizePath,
@@ -130,6 +130,9 @@ export class FileExp {
     constructor(element, invalidate) {
         this.element = element;
         this.invalidate = invalidate;
+        this.codingReadinessMonitor = createCodingSessionsReadinessMonitor({
+            allowed: () => this.element?.isConnected !== false && isAdminUser(globalThis.window?.assistOS?.user),
+        });
 
         this.boundPreviewAnchorHandler = this.handlePreviewAnchorClick.bind(this);
         this.normalizePath = normalizePath;
@@ -239,6 +242,8 @@ export class FileExp {
 
     beforeUnload() {
         this.stopCodingReadiness?.(); this.stopCodingReadiness = null;
+        this.codingReadinessDisposed = true;
+        this.codingReadinessMonitor.dispose();
         this.detachPreviewAnchorHandler();
         this.previewDom = null;
         this.clearEditorAutoSaveTimer();
@@ -572,15 +577,12 @@ export class FileExp {
         this.stopCodingReadiness = null;
         if (!isAdminUser(globalThis.window?.assistOS?.user) || this.getEntryByPath(entryPath)?.type !== 'directory') return;
         this.codingSessionsReadiness = { ready: false, message: 'Checking coding-session services…' };
-        if (!this.stopCodingReadiness) this.stopCodingReadiness = watchCodingSessionsReadiness({
-            allowed: () => isAdminUser(globalThis.window?.assistOS?.user),
-            onChange: result => {
+        if (!this.stopCodingReadiness) this.stopCodingReadiness = this.codingReadinessMonitor.watch(result => {
                 if (this.element?.isConnected === false) return;
                 const changed = this.codingSessionsReadiness?.ready !== result.ready || this.codingSessionsReadiness?.message !== result.message;
                 this.codingSessionsReadiness = result;
                 if (changed && this.state.openMenuPath) this.refreshContextMenuItems(this.state.openMenuPath);
-            },
-        });
+            });
     }
 
     getEntryByPath(entryPath) {
@@ -1794,7 +1796,8 @@ export class FileExp {
         if (!isAdminUser(globalThis.window?.assistOS?.user)) return false;
         const dir = canonicalTerminalDirectoryPath(element?.dataset?.entryPath);
         if (dir === null) return false;
-        const readiness = await readCodingSessionsReadiness();
+        const readiness = await this.codingReadinessMonitor.read();
+        if (this.codingReadinessDisposed || this.element?.isConnected === false || !isAdminUser(globalThis.window?.assistOS?.user) || readiness.denied) return false;
         this.codingSessionsReadiness = readiness;
         if (!readiness.ready) {
             if (this.state.openMenuPath) this.refreshContextMenuItems(this.state.openMenuPath);
