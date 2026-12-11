@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 // AssistOSExplorer main when these workflows were written. Bump it only when the shared blocks of the full deploy
 // change on purpose, and copy the change into both product workflows in the same commit.
-const BASE = 'a92457a7c2198e4e8c1d4ec9667966dd528801c2';
+const BASE = 'a95a94a632d74b34d615313c1a2bfe67db662816';
 const PLOINKY = 'deploy-explorer-qa-ploinky.yml';
 const NAMES = { bizanso: 'deploy-explorer-qa-bizanso.yml', scriptahub: 'deploy-explorer-qa-scriptahub.yml' };
 const KEYS = Object.keys(NAMES);
@@ -147,7 +147,7 @@ for (const key of KEYS) {
 // The Box prune since the recorded base also removes unused digest-only images (the image a pull by digest replaces);
 // the rest of the cleanup block stays pinned to the base. The prune itself is tested in deploy-qa-ploinky-workflows.
 const PRUNE_SCOPE_START = `${I}# Removes each validated unused candidate image`;
-const BASE_PRUNE_SCOPE_START = `${I}# Lists unused dangling images, removes each validated one`;
+const BASE_PRUNE_SCOPE_START = PRUNE_SCOPE_START;
 const PRUNE_SCOPE_END = `${I}prune_images() {`;
 function withCurrentPruneScope(baseCleanup) {
     const now = block(ploinkyNow, 'cleanup');
@@ -1260,12 +1260,14 @@ const noPullCopyRestart = (box) => {
     assert.deepEqual(box.calls().filter((line) => /^podman pull/.test(line)), []);
 };
 
-test('the registry check is one block, identical in the full deploy and the Bizanso workflow, and is in neither base nor the scriptahub workflow', () => {
+test('the registry check is one block, identical in the full deploy and the Bizanso workflow, already in the base full deploy and not in the scriptahub workflow', () => {
     const bizanso = slice(workflow('bizanso'), ...REGISTRY_BLOCK);
     assert.equal(slice(ploinkyNow, ...REGISTRY_BLOCK), bizanso);
     assert.equal(workflow('bizanso').split(REGISTRY_BLOCK[0]).length - 1, 1);
     assert.equal(ploinkyNow.split(REGISTRY_BLOCK[0]).length - 1, 1);
-    assert.equal(showBase(`.github/workflows/${PLOINKY}`).includes('QA registry check'), false);
+    // The base was moved past the commit that added the registry check (it now holds the Security Monitor default), so the
+    // full deploy at the base carries the same single registry block as the working tree.
+    assert.equal(slice(showBase(`.github/workflows/${PLOINKY}`), ...REGISTRY_BLOCK), slice(ploinkyNow, ...REGISTRY_BLOCK));
     assert.equal(workflow('scriptahub').includes('qa_registry_check'), false);
     // It reads the registry inside the Box with the fixed program, keys on aliases the way the production deploy does and names no agent.
     assert.match(bizanso, /QA_REGISTRY_PROGRAM='set -eu\n {10}if \[ ! -e \.ploinky\/agents\.json \]; then exit 3; fi\n {10}cat \.ploinky\/agents\.json'\n/);
