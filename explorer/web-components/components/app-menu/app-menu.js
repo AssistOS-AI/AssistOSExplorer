@@ -113,19 +113,21 @@ export class AppMenu {
             if (id && !existing.has(id)) existing.set(id, node);
         }
         const focused = document.activeElement;
-        let cursor = list.firstElementChild;
-        for (const proposed of Array.from(template.content.children)) {
+        const desired = Array.from(template.content.children, (proposed) => {
             const id = proposed.dataset.itemId;
             const previous = id && existing.get(id);
             const node = previous && previous.outerHTML === proposed.outerHTML ? previous : proposed;
             if (id) existing.delete(id);
+            return node;
+        });
+        const retained = new Set(desired);
+        for (const node of Array.from(list.children)) {
+            if (!retained.has(node)) node.remove();
+        }
+        let cursor = list.firstElementChild;
+        for (const node of desired) {
             if (node !== cursor) list.insertBefore(node, cursor);
             cursor = node.nextElementSibling;
-        }
-        while (cursor) {
-            const next = cursor.nextElementSibling;
-            cursor.remove();
-            cursor = next;
         }
         if (focused && list.contains(focused) && document.activeElement !== focused) focused.focus();
     }
