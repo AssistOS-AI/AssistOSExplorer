@@ -36,7 +36,7 @@ const lines = [
     '| --- | --- | --- | --- | --- |',
     ...MATRIX.map((entry) => `| ${entry.id} | ${entry.parts.join('; ')} | ${stepCell(entry)} | ${entry.asserts} | ${flagCell(entry.flags)} |`),
     '',
-    'Preparation steps: `P0` (settings: five-minute window for new agents, AI off), `P1` (while the fixture agents still learn: the first version of the A22 script, a quick tool and the A14 sleep loops), `P2` (shortens every learning window to 15 minutes, `SECMON_P2_MINUTES`, with "learn again" and waits, so that periodic programs of the Box are seen while learning; restores the administrator\'s relearn setting).',
+    'Preparation steps: `P0` (settings: five-minute window for new agents, AI off), `P1` (while the fixture agents still learn: the first version of the A22 script, a quick tool and the A14 sleep loops), `P2` (opens a five-minute "learn again" window for the observed running fleet, waits for that exact set and restores the administrator\'s relearn setting; longer runs are labelled extended).',
     '',
     `Order of \`all\`: ${ORDER.join(', ')}.`,
     '',

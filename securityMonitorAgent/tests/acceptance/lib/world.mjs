@@ -207,12 +207,14 @@ export function createWorld({ config, box, ploinky }) {
             try {
                 const listed = (await session.tool('security_monitor_agents_list', {})).agents;
                 const wanted = listed.filter((row) => row.monitoring?.enabled !== false && (agents === 'all' || agents.includes(row.agent)));
+                if (!wanted.length || (agents !== 'all' && (wanted.length !== new Set(agents).size || agents.some((ref) => wanted.filter((row) => row.agent === ref).length !== 1)))) throw new Error('learning selection is empty, missing or duplicated');
                 for (const row of wanted) {
                     if (row.learning?.state === 'learning') await session.tool('security_monitor_agent_learn_again', { agent: row.agent });
                 }
                 await until(`${wanted.length} agents to leave learning`, async () => {
                     const rows = (await session.tool('security_monitor_agents_list', {})).agents.filter((row) => wanted.some((w) => w.agent === row.agent));
-                    return rows.every((row) => row.learning?.state !== 'learning');
+                    if (rows.length !== wanted.length || wanted.some((w) => rows.filter((row) => row.agent === w.agent && row.monitoring?.enabled === true && ['normal', 'learning'].includes(row.learning?.state)).length !== 1)) throw new Error('learning row disappeared, duplicated or disabled');
+                    return rows.every((row) => row.learning.state === 'normal');
                 }, { timeoutMs: (minutes + 4) * 60_000, everyMs: 10_000 });
                 return wanted.map((row) => row.agent);
             } finally {

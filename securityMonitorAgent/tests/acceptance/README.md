@@ -43,7 +43,7 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 | `SECMON_SCANNER_IMAGE` | `published` when the monitor's manifest names the published image digest, `local` for a locally built image. A `local` run is labelled and is not a release result. |
 | `SECMON_ALLOW_HEAVY=1` | Allows A12 at 1,000 processes, A24, A30 and A38. |
 | `SECMON_NO_GATES=1`, `SECMON_GATE_WAIT_MS` | Operator gates are not waited for (NOT_RUN at once), or are waited for this many milliseconds (default 30 minutes). A12 without its idle baseline (gate not completed) records NOT_RUN with that reason and takes no loaded measurement. |
-| `SECMON_P2_MINUTES` | Length of the learning window P2 gives every agent (default 15, at least 11). |
+| `SECMON_P2_MINUTES` | Length of the learning window P2 gives the selected running fleet (integer, default 5, maximum 1,440). Values above 5 are labelled extended, not the standard five-minute run. |
 | `SECMON_A3_MINUTES`, `SECMON_A12_SECONDS`, `SECMON_A14_SECONDS` | Shorten the long measurements for a dry run. A shortened run says so in the name of its check; it is not the acceptance run. |
 | `SECMON_AI_MODEL` | A provider-qualified model for A36. No model is chosen for you. |
 | `SMOKE_SECURITY_MONITOR=1`, `SMOKE_SECURITY_MONITOR_SETUP` | For the browser spec only (section 6). |
@@ -81,12 +81,12 @@ Why the order matters:
 | --- | --- |
 | `P0` before the agents are enabled | New agents get a learning window of five minutes (setting `learningWindowHours = 5/60`). The real agents of the graph were first seen when the monitor started and still have the 24-hour default. |
 | `P1` right after the enable | It plants what must be on the normal list before learning ends (the first version of the A22 script, a quick tool, the A14 sleep loops). It only works when the fixture agents are first seen in this run: use a fresh Box (or one where `secmonFixture` was never enabled). On a Box that already knows them their learning window is over, and P1 is NOT_RUN. |
-| `P2` | "Learn again" sets a window to exactly `relearnMinutes` and never keeps a longer one (`lib/ops/agents.mjs` `agentLearnAgain`), so setting `relearnMinutes` to 15 (`SECMON_P2_MINUTES`, at least 11) and pressing "learn again" for every agent shortens all windows; the step waits until none is learning and then restores the setting. |
+| `P2` | Select current running Marketplace refs and Ploinky only when each has a real, enabled monitor row and a program in a complete unscoped Router snapshot. Open exactly one five-minute "learn again" window for each, including rows already normal, and wait for the same set. `p2-learning.json` records prior deadlines, modes and known counts, renewed deadlines, any shortened future deadline and final counts. The previous `relearnMinutes` is restored unless another administrator changed it concurrently. The operator must capture original service deadlines before P0 and restore shortened future deadlines through supported tools after the checks. |
 | `A3` first among the checks | Thirty minutes with nothing started. |
 | A5 late | A5 enables a second grant holder and raises High findings (a foreign holder and a foreign switch list). Its [1] part edits the fixture manifest to name the grant and calls the Marketplace `restart_agent` as an administrator (the path an agent can trigger: it always runs targeted), and asserts `409 edge_targeted_publication_refused` naming process inventory access, the same container id and a still-403 stream; the manifest is always restored. The CLI `ploinky restart` is not used for this: it is the operator's whole-workspace path and republishes manifest grants by design. |
 | Heavy steps last | A24, A30, A38 and A12 at 1,000 processes. |
 
-Time budget, with no operator gate waiting: P2 about 16 minutes (a 15-minute window: the LiveKit health probe and other periodic programs of the Box run every 5 to 10 minutes and must be seen while the agents learn, or A3 reports them as new programs), A3 30, A12 about 25 (two measurements of 10 minutes plus the baseline), A5 about 10, A18 about 20, A27 about 4, A29 about 6, A24 about 4, A30 about 10, the rest a few minutes each. Plan for four to five hours, plus the gates.
+Time budget, with no operator gate waiting: P2 about 6 minutes with the standard five-minute window (periodic programs that occur later may cause A3 to fail; longer preparation is explicitly labelled extended), A3 30, A12 about 25 (two measurements of 10 minutes plus the baseline), A5 about 10, A18 about 20, A27 about 4, A29 about 6, A24 about 4, A30 about 10, the rest a few minutes each. Plan for four to five hours, plus the gates.
 
 ### Operator gates
 

@@ -85,6 +85,11 @@ export async function openSession(config, { role = 'admin' } = {}) {
                 return { ok: false, error: String(error?.message || error) };
             }
         },
+        async marketplaceAgents() {
+            const response = await page.request.get(MARKETPLACE_AGENTS, { headers: { accept: 'application/json', connection: 'close' }, maxRetries: 0 });
+            if (!response.ok()) throw new Error(`Marketplace listing failed: ${response.status()}`);
+            return (await bodyOf(response))?.marketplace?.agents;
+        },
         // POST /api/marketplace/agents with the proof. `withProof: false` sends no proof (a refusal control).
         async marketplace(body, { withProof = true } = {}) {
             let proof = null;

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding, quickRecordCoverage } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
+import { p2Minutes, renewP2, selectP2Fleet } from '../lib/p2-learning.mjs';
 import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
 
 const learningState = async (session, ref) => (await session.tool('security_monitor_agents_list', {})).agents.find((row) => row.agent === ref)?.learning;
@@ -59,19 +60,17 @@ export async function P1(ctx, { world, admin }) {
     });
 }
 
-// P2: every agent leaves learning; the administrator's relearn setting is restored afterwards. The window is 15 minutes (set
-// SECMON_P2_MINUTES to change it), not 5: the Box's periodic programs (the LiveKit health probe runs about every 5 to 10 minutes:
-// dd, livekit-server-agent-health.sh) must be seen while the agents learn, or A3 sees them as new programs. The wait grows by 10 minutes.
+// P2 renews the currently running, observed fleet, then waits for that exact set to leave learning.
 export async function P2(ctx, { world, admin }) {
     const session = await admin();
-    const minutes = Number(process.env.SECMON_P2_MINUTES || 15);
-    if (!(minutes >= 11)) throw new Error('SECMON_P2_MINUTES must be at least 11: a shorter window can end between two runs of a periodic program (cycles of up to 10 minutes)');
-    const waited = await world.ensureLearned(session, 'all', { minutes });
-    ctx.info('agents out of learning', waited.join(', '));
-    await ctx.check('every enabled agent is out of its learning window', async () => {
-        const open = (await session.tool('security_monitor_agents_list', {})).agents.filter((row) => row.learning?.state === 'learning');
-        if (open.length) return `still learning: ${open.map((row) => row.agent).join(', ')}`;
-    });
+    const minutes = p2Minutes(process.env.SECMON_P2_MINUTES);
+    const marketplace = await session.marketplaceAgents();
+    const observation = await world.observe(10);
+    const rows = (await session.tool('security_monitor_agents_list', {})).agents;
+    const selected = selectP2Fleet(marketplace, observation, rows, world.config.fixtureRepo);
+    const evidence = await renewP2(session, selected, minutes, { save: (value) => ctx.writeJson('p2-learning', value) });
+    ctx.info('P2 learning mode', `${evidence.mode}: ${minutes} minutes; ${selected.length} observed agents`);
+    await ctx.check('the selected running fleet left its learning window', () => evidence.after.length === selected.length && evidence.after.every((row) => row.learning.state === 'normal') || 'selected fleet did not settle');
 }
 
 export async function A3(ctx, { world, admin }) {
