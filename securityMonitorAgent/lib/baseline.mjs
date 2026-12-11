@@ -108,6 +108,11 @@ function changedAgainst(program, known) {
     });
 }
 
+// The executable has a path and no answer for its fingerprint yet (a final `unavailable` answer is an answer).
+function awaited(program) {
+    return !program?.exe?.fingerprint && pathOf(program?.exe) !== null;
+}
+
 function samePaths(program, item) {
     const exePath = pathOf(program?.exe);
     return exePath !== null && item?.exePath === exePath && (item.scriptPath ?? null) === scriptPathOf(program);
@@ -153,15 +158,24 @@ export function decide(program, state) {
     const known = state?.known;
     const key = programKey(program);
     if (ownerKind === 'pending') return { action: 'record', reason: 'owner-pending' };
-    if (known?.exact?.(key)) return { action: 'known', reason: 'known' };
+    // A program matched by a key made from its path alone, while its executable fingerprint is still awaited, is judged again
+    // when the late answer arrives: the entry then takes the fingerprint (or the file is found to have changed).
+    if (known?.exact?.(key)) return awaited(program) ? { action: 'known', reason: 'known', provisional: true } : { action: 'known', reason: 'known' };
     // An entry from before the script part carried the path: the first run that matches it gives it its path (D4).
     const legacy = legacyKeyOf(program);
     if (legacy && known?.exact?.(legacy)) return { action: 'known', reason: 'legacy-key-rewritten', upgrade: { key: legacy } };
     if (ownerKind === 'unknown') return entry('unknown-owner', 'owner-not-determined');
-    if (Number.isFinite(state?.learningUntil) && Number.isFinite(state?.now) && state.now < state.learningUntil) {
-        return { action: 'learn', reason: 'learning' };
-    }
     const sameName = program?.name && program.name !== '***' ? (known?.byName?.(program.name) || []) : [];
+    if (Number.isFinite(state?.learningUntil) && Number.isFinite(state?.now) && state.now < state.learningUntil) {
+        // The Router sends a boot-time program's fingerprint some seconds after the settle time. A program with the same paths
+        // as a known one is that program; otherwise it is learned by its path and judged again when the fingerprint arrives,
+        // and the entry then takes it (no second entry is left behind). An entry learned for a final reason is not replaced.
+        if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };
+        const provisional = awaited(program);
+        const upgrade = provisional ? null : upgradable(program, sameName);
+        if (upgrade && !upgrade.exeUnavailable) return { action: 'learn', reason: 'learning', upgrade: { key: upgrade.key ?? null } };
+        return provisional ? { action: 'learn', reason: 'learning', provisional: true } : { action: 'learn', reason: 'learning' };
+    }
     if (knownByPath(program, sameName)) return { action: 'known', reason: 'known-by-path', provisional: true };
     if (unverifiable(program, sameName)) {
         // "Program changed or unverifiable": the scan-entry treatment decides between a finding and a record.

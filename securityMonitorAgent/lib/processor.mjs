@@ -658,7 +658,9 @@ export function createProcessor({
         entry.provisional = decision.provisional === true;
         let counted = true;
         if (decision.action === 'learn') {
-            counted = addKnown(entry, at);
+            // A late fingerprint for an entry learned by path: the entry takes the key and the fingerprint (no second entry).
+            if (decision.upgrade && !knownApi(entry.agent).exact(entry.key)) { upgradeKnown(entry, decision.upgrade.key, at); counted = true; }
+            else counted = addKnown(entry, at);
         } else if (decision.action === 'known') {
             if (decision.upgrade) upgradeKnown(entry, decision.upgrade.key, at);
             else touched.set(`${entry.agent}\u0000${entry.key}`, at);
