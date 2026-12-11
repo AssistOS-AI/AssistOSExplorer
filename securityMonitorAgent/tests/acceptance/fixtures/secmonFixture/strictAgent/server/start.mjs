@@ -86,10 +86,12 @@ const CASES = {
     },
     // Two background `sleep 0.1` loops, like the two agents of the real Box (A14 live, reduced). Stops after `seconds`.
     'sleep-loops'(order) {
+        if (!NAME.test(order.name)) throw new Error('bad name');
         const seconds = Math.min(Math.max(Number(order.seconds) || 60, 5), 1800);
+        if (order.baseline === true) launch('/bin/sleep', ['8']);
         const loop = `end=$(( $(date +%s) + ${seconds} )); while [ "$(date +%s)" -lt "$end" ]; do /bin/sleep 0.1; done`;
-        launch('/bin/sh', ['-c', loop]);
-        launch('/bin/sh', ['-c', loop]);
+        launch('/bin/sh', ['-c', loop, order.name]);
+        launch('/bin/sh', ['-c', loop, order.name]);
     },
     // Many small sleepers for the process-count measurement of A12. At most 1,200; each lives `seconds` (at most 1,800).
     'sleepers'(order) {

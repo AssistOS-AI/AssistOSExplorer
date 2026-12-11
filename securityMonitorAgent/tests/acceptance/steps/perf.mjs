@@ -2,9 +2,10 @@
 // off for the idle baseline, which this run did not create, so the baseline is an operator gate.
 import path from 'node:path';
 
+import { knownSleep, loopFindings, storageBytes, workload } from '../lib/a14-verdict.mjs';
 import { EXPLORER_ROOT } from '../lib/context.mjs';
 import { run, sleep, tapProblem } from '../lib/util.mjs';
-import { programsOf } from './common.mjs';
+import { countsOf, programsOf, tagOf } from './common.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -93,22 +94,44 @@ export async function A12(ctx, { world, admin, box }) {
 export async function A14(ctx, { world, admin }) {
     const session = await admin();
     const monitor = await world.monitorContainer();
+    const strict = await world.container('strictAgent');
+    const agent = world.ref('strictAgent');
     const seconds = Number(process.env.SECMON_A14_SECONDS || 600);
-    const sizeOf = async () => {
-        const out = await world.box.execInOk(monitor, ['sh', '-c', 'cat /root/security-monitor.sqlite /root/security-monitor.sqlite-wal 2>/dev/null | wc -c']);
-        return Number(out.trim());
-    };
+    if (!Number.isInteger(seconds) || seconds < 5 || seconds > 1800) throw new Error('A14 seconds must be an integer from 5 to 1800');
+    const sleepPath = (await world.box.execInOk(strict, ['readlink', '-f', '/bin/sleep'])).trim();
+    const sha = await world.sha256In(strict, '/bin/sleep');
+    const rows = (await session.tool('security_monitor_programs_list', { agent, limit: 1000 })).programs;
+    if (!knownSleep(rows, sleepPath, sha)) {
+        ctx.notRun('[3] A14 reduced live run', 'the exact unmodified sleep path and SHA-256 are not on the normal list; P1 must prove the baseline');
+        return;
+    }
+    const sizeOf = async () => storageBytes(await world.box.execInOk(monitor, ['sh', '-c',
+        'test -s /root/security-monitor.sqlite && db=$(stat -c %s /root/security-monitor.sqlite) && wal=0; if test -e /root/security-monitor.sqlite-wal; then wal=$(stat -c %s /root/security-monitor.sqlite-wal) || exit 1; fi; test -n "$db" && printf "%s %s" "$db" "$wal"']));
     const before = await sizeOf();
-    const start = Date.now();
-    await world.trigger('strictAgent', 'a14-loops', { case: 'sleep-loops', seconds });
-    await sleep((seconds + 30) * 1000);
+    const prior = countsOf(await world.allFindings(session));
+    const marker = tagOf(ctx, 'a14loops');
+    let started;
+    const observed = await world.observe(seconds + 8, async () => {
+        started = Date.now();
+        await world.trigger('strictAgent', marker, { case: 'sleep-loops', name: marker, seconds });
+    });
+    await sleep(30_000);
     const after = await sizeOf();
-    await ctx.check(`[3] REDUCED live run (about ${seconds * 20} start and exit pairs; the plan's 170,000 are in tests/integration.test.mjs): the database grows by less than 5 MiB and nothing is raised`, async () => {
+    const trace = workload(observed.records, agent, marker, sleepPath, started, seconds);
+    ctx.writeJson('a14-evidence', { seconds, marker, sleepPath, sha, before, after, started, ended: observed.ended, trace });
+    await ctx.check(`[3] REDUCED live workload (about ${seconds * 20} start and exit pairs) observed throughout`, () => {
+        if (observed.ended !== 'deadline') return `stream ended ${observed.ended}`;
+        return trace.problem;
+    });
+    await ctx.check('[3] reduced live database growth is less than 5 MiB', () => {
         const growth = (after - before) / MIB;
         ctx.info('database growth', `${growth.toFixed(2)} MiB (database plus write-ahead log, before ${before}, after ${after})`);
         if (!(growth < 5)) return `grew by ${growth.toFixed(2)} MiB`;
-        const fresh = (await world.allFindings(session)).filter((f) => f.firstAt >= start && /sleep/.test(`${f.program?.name || ''} ${f.program?.cmd?.text || ''}`));
-        if (fresh.length) return `${fresh.length} findings about the sleep loops`;
+    });
+    await ctx.check('[3] no findings for the observed loop processes', async () => {
+        if (observed.ended !== 'deadline' || trace.problem) return `cannot judge without the complete workload: ${trace.problem || observed.ended}`;
+        const fresh = loopFindings(await world.allFindings(session), trace, agent, started, prior, sleepPath);
+        if (fresh.length) return `${fresh.length} findings for observed identities or changed findings for the same agent and sleep image (attribution may be ambiguous): ${fresh.map(f => f.rule).join(', ')}`;
     });
     ctx.reserved('[3] the full-size recorded day of 170,000 pairs', 'Fed from a recording, not from live programs: it runs in the agent\'s own integration test (tests/integration.test.mjs "A14"), part of A20.');
 }

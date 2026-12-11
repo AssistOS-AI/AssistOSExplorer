@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { knownSleep } from '../lib/a14-verdict.mjs';
 import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding, quickRecordCoverage } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { p2Minutes, renewP2, selectP2Fleet } from '../lib/p2-learning.mjs';
@@ -49,14 +50,21 @@ export async function P1(ctx, { world, admin }) {
     await world.writeFile(strict, file, 'setInterval(() => {}, 1e6); // AAAA\n');
     await world.runDetached(strict, ['node', file]);
     await world.trigger('strictAgent', `p1-quick`, { case: 'quick-script', name: 'p1quick' });
-    // The `sh` and `/bin/sleep 0.1` of the loops of A14 must be on the normal list too: the loop is run here for eight seconds (the
-    // key of a program is its executable and script, not its command line), because a `sleep 0.3` from a quick script can exit
-    // between two samples and is then never learned.
-    await world.trigger('strictAgent', `p1-loops`, { case: 'sleep-loops', seconds: 8 });
-    await sleep(15_000);
+    const sleepPath = (await world.box.execInOk(strict, ['readlink', '-f', '/bin/sleep'])).trim();
+    const sha = await world.sha256In(strict, '/bin/sleep');
+    const marker = tagOf(ctx, 'p1loops');
+    const observation = await world.observe(18, () => world.trigger('strictAgent', marker, { case: 'sleep-loops', name: marker, seconds: 8, baseline: true }));
     await ctx.check('version 1 of the A22 script is on the normal list of the strict agent', async () => {
         const known = (await session.tool('security_monitor_programs_list', { agent: ref, limit: 1000 })).programs.find((p) => p.scriptPath === file);
         if (!known) return `${file} is not on the normal list`;
+    });
+    await ctx.check('the fixture tree observed the unmodified sleep executable and learned its exact fingerprint', async () => {
+        const observed = programsOf(observation.records).some(p => p.owner?.agent === ref && p.origin === 'tree'
+            && p.exe?.path === sleepPath && p.exe?.fingerprint?.sha256 === sha
+            && /(?:^|\s)(?:\/bin\/)?sleep\s+8(?:\s|$)/.test(p.cmd?.text || ''));
+        const rows = (await session.tool('security_monitor_programs_list', { agent: ref, limit: 1000 })).programs;
+        if (!observed) return 'the fixture tree did not publish the exact sleep fingerprint';
+        if (!knownSleep(rows, sleepPath, sha)) return 'the exact sleep path and SHA-256 are not on the normal list';
     });
 }
 
