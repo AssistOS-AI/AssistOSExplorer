@@ -232,22 +232,34 @@ export async function A16(ctx, { world, admin, user }) {
     const ref = world.ref('plainAgent');
     const before = Date.now();
     const highBefore = (await world.status(session)).openFindings?.high;
+    const identity = async (agent) => {
+        const name = await world.container(agent);
+        const info = await world.box.inspectContainer(name);
+        return { name, id: info.Id, pid: info.State?.Pid };
+    };
+    const targets = [
+        { agent: world.ref('strictAgent'), before: await identity('strictAgent') },
+        { agent: ref, before: await identity('plainAgent') },
+    ];
     let outcomes;
     const obs = await world.observeResuming(150, async () => {
         const restart = await session.marketplace({ action: 'restart_agent', agentRef: world.ref('strictAgent') });
+        if (restart.status === 200 && restart.body?.ok === true) targets[0].after = await identity('strictAgent');
         await sleep(20_000);
         const disable = await session.marketplace({ action: 'disable_agent', agentRef: ref });
         await sleep(20_000);
         const enable = await session.marketplace({ action: 'enable_agent', agentRef: ref });
-        outcomes = { restart: restart.status, disable: disable.status, enable: enable.status };
+        if (enable.status === 200 && enable.body?.ok === true) targets[1].after = await identity('plainAgent');
+        outcomes = Object.fromEntries(Object.entries({ restart, disable, enable }).map(([action, answer]) => [action, { status: answer.status, ok: answer.body?.ok === true }]));
         return outcomes;
     });
     world.forget('strictAgent'); world.forget('plainAgent');
     ctx.writeJson('marketplace-statuses', outcomes || {});
+    ctx.writeJson('container-identities', targets.map(({ agent, before, after }) => ({ agent, before: before?.id, after: after?.id })));
     await ctx.check('[1] no program is ever reported with owner "unknown", and every program of a new container is attributed from its first sighting', () => {
         const unknown = programsOf(obs.records).filter((p) => p.owner?.kind === 'unknown');
         if (unknown.length) return `${unknown.length} programs with owner unknown, first: ${JSON.stringify(unknown[0]).slice(0, 200)}`;
-        return newProgramsVerdict(obs.records, [world.ref('strictAgent'), ref]);
+        return newProgramsVerdict(obs.records, targets, outcomes);
     });
     await ctx.check('[3] zero High findings appear during the lifecycle actions, and the open High count of the status does not rise', async () => {
         const newHigh = (await world.allFindings(session)).filter((f) => f.severity === 'high' && f.firstAt >= before);

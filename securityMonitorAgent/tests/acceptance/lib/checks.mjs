@@ -78,13 +78,26 @@ export function differentInstancesVerdict(stale, current) {
 // (pid, start) is not in the opening snapshot (the snapshot parts before the first other record). The Router announces a new program
 // with a `started` record, or lists it only in a later snapshot when a snapshot is pending for its owner (Phase 0 contract, the
 // `started` row: an unknown program in a snapshot is new), so both count. `changed` records are about programs already announced.
-export function newProgramsVerdict(records, agents) {
+export function newProgramsVerdict(records, targets, outcomes) {
+    for (const action of ['restart', 'disable', 'enable']) {
+        if (outcomes?.[action]?.status !== 200 || outcomes[action].ok !== true) return `Marketplace ${action} did not succeed`;
+    }
+    const agents = targets.map((target) => target.agent);
+    for (const target of targets) {
+        if (!/^[a-f0-9]{64}$/.test(target.before?.id || '') || !/^[a-f0-9]{64}$/.test(target.after?.id || '') || target.before.id === target.after.id
+            || !Number.isSafeInteger(target.after.pid) || target.after.pid < 1 || !target.after.name) return `no fresh container identity for ${target.agent}`;
+    }
     const key = (p) => `${p.pid}.${p.start}`;
     const opening = new Set();
     let index = 0;
+    let sawHello = false;
     for (; index < records.length; index += 1) {
         const record = records[index];
-        if (record.t === 'hello') continue;
+        if (record.t === 'hello') {
+            if (sawHello) break;
+            sawHello = true;
+            continue;
+        }
         if (record.t !== 'snapshot') break;
         for (const p of record.programs || []) opening.add(key(p));
     }
@@ -97,6 +110,9 @@ export function newProgramsVerdict(records, agents) {
     if (missing.length) return `no new program of ${missing.join(' and ')} was seen after the lifecycle actions (${opening.size} programs in the opening snapshot, ${fresh.length} new ones of the other agents)`;
     const wrong = fresh.filter((p) => p.owner?.kind !== 'agent');
     if (wrong.length) return `${wrong.length} new programs of the agents were not attributed as kind "agent" at their first sighting, first: ${JSON.stringify(wrong[0]).slice(0, 200)}`;
+    for (const target of targets) {
+        if (!fresh.some((p) => p.pid === target.after.pid && p.owner?.agent === target.agent && p.owner?.container === target.after.name)) return `the replacement container's init program of ${target.agent} was not observed and attributed`;
+    }
     return undefined;
 }
 

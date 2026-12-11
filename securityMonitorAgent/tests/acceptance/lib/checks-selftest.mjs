@@ -131,18 +131,26 @@ test('B0: two instances of one agent pass with the same container name; the same
     assert.match(differentInstancesVerdict(f(undefined, 'i1', 'g1'), f(undefined, 'i2', 'g2')), /not about the same agent/);
 });
 
-test('A16: a new program of each agent (started or a later snapshot) passes; opening-snapshot programs, changed records, one missing agent or a pending owner fail', () => {
+test('A16 requires successful actions and both actual replacement init processes, including in later snapshots', () => {
     const strict = 'secmonFixture/strictAgent';
     const plain = 'secmonFixture/plainAgent';
-    const p = (pid, start, agent, kind = 'agent') => ({ pid, start, gen: 1, owner: { kind, agent } });
-    const opening = [{ t: 'hello' }, { t: 'snapshot', programs: [p(1, 10, strict), p(2, 20, plain)] }];
-    const agents = [strict, plain];
-    assert.equal(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }, { t: 'snapshot', programs: [p(1, 10, strict), p(4, 40, plain)] }], agents), undefined);
-    assert.match(newProgramsVerdict([...opening, { t: 'changed', program: p(1, 10, strict) }, { t: 'changed', program: p(2, 20, plain) }], agents), /no new program of secmonFixture\/strictAgent and secmonFixture\/plainAgent/, 'the official run: only changed records of known programs');
-    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }], agents), /no new program of secmonFixture\/plainAgent was seen/);
-    assert.match(newProgramsVerdict([...opening, { t: 'snapshot', programs: [p(1, 10, strict), p(2, 20, plain)] }], agents), /no new program/, 'a later snapshot of the same programs is not new');
-    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }, { t: 'started', program: p(4, 40, plain, 'pending') }], agents), /not attributed as kind "agent"/);
-    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(1, 11, strict) }, { t: 'started', program: p(2, 21, plain) }].slice(0), agents) ?? 'pass', /pass/, 'a reused pid with a new start time is a new program');
+    const p = (pid, agent, kind = 'agent') => ({ pid, start: pid * 10, owner: { kind, agent, container: agent } });
+    const opening = [{ t: 'hello' }, { t: 'snapshot', programs: [p(1, strict), p(2, plain)] }];
+    const targets = [strict, plain].map((agent, index) => ({ agent, before: { id: String(index + 1).repeat(64) }, after: { id: String(index + 3).repeat(64), pid: index + 3, name: agent } }));
+    const outcomes = Object.fromEntries(['restart', 'disable', 'enable'].map((action) => [action, { status: 200, ok: true }]));
+    const records = [...opening, { t: 'started', program: p(3, strict) }, { t: 'hello' }, { t: 'snapshot', programs: [p(4, plain)] }];
+    assert.equal(newProgramsVerdict(records, targets, outcomes), undefined, 'replacement programs can precede action responses and appear in a reconnected snapshot');
+    assert.equal(newProgramsVerdict([...opening, { t: 'hello' }, { t: 'snapshot', programs: [p(3, strict), p(4, plain)] }], targets, outcomes), undefined, 'a reconnect can follow the opening snapshot without intervening events');
+    for (const action of Object.keys(outcomes)) {
+        assert.match(newProgramsVerdict(records, targets, { ...outcomes, [action]: { status: 500, ok: false } }), /did not succeed/);
+        assert.match(newProgramsVerdict(records, targets, { ...outcomes, [action]: { status: 200, ok: false } }), /did not succeed/);
+    }
+    assert.match(newProgramsVerdict(records, [{ ...targets[0], after: { ...targets[0].after, id: targets[0].before.id } }, targets[1]], outcomes), /no fresh container identity/);
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(5, strict) }, { t: 'started', program: p(6, plain) }], targets, outcomes), /init program/, 'ordinary new PIDs do not prove replacement');
+    assert.match(newProgramsVerdict([...opening, { t: 'changed', program: p(3, strict) }, { t: 'changed', program: p(4, plain) }], targets, outcomes), /no new program/);
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }], targets, outcomes), /no new program of secmonFixture\/plainAgent/);
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }, { t: 'started', program: p(4, plain, 'pending') }], targets, outcomes), /not attributed as kind "agent"/);
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, strict) }, { t: 'started', program: { ...p(4, plain), owner: { ...p(4, plain).owner, container: 'other' } } }], targets, outcomes), /init program/);
 });
 
 test('A29 resolves the replacement monitor and rejects empty or failed resumes', async () => {
