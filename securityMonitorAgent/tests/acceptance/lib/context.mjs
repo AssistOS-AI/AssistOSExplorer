@@ -102,22 +102,32 @@ export function createContext({ stepId, config, results }) {
             return path.join(stepDir, file);
         },
         // An action only the owner may take (for example stopping the Security Monitor, which this run did not create).
-        // The instructions are written to the evidence and printed; the step goes on when the owner creates the .done file.
+        // Each request gets a fresh directory, even if the same step runs twice in one evidence folder.
         async gate(name, instructions) {
             const dir = path.join(config.runDir, 'gates');
             fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-            const instructionFile = path.join(dir, `${name}.txt`);
-            const doneFile = path.join(dir, `${name}.done`);
-            fs.writeFileSync(instructionFile, `${instructions}\n\nWhen it is done, create this file:\n  ${doneFile}\n`, { mode: 0o600 });
+            const attempt = fs.mkdtempSync(path.join(dir, `${name}-`));
+            const instructionFile = path.join(attempt, 'instructions.txt');
+            const doneFile = path.join(attempt, 'done');
+            const unavailableFile = path.join(attempt, 'not-run.txt');
+            fs.writeFileSync(instructionFile, `${instructions}\n\nAfter completing the action, create ${doneFile}.\nIf unavailable, write the reason to ${unavailableFile}.\n`, { mode: 0o600 });
             process.stdout.write(`GATE ${stepId} ${name}: see ${instructionFile}\n`);
             if (process.env.SECMON_NO_GATES === '1') {
                 record('NOT_RUN', `gate ${name}`, 'SECMON_NO_GATES=1: the operator action was not attempted');
                 return false;
             }
             const end = Date.now() + config.gateWaitMs;
-            while (Date.now() < end) {
+            for (;;) {
+                if (fs.existsSync(unavailableFile)) {
+                    const reason = fs.readFileSync(unavailableFile, 'utf8').trim();
+                    assertNoSecrets(reason, 'operator reason');
+                    record('NOT_RUN', `gate ${name}`, reason || 'operator marked the action unavailable without giving a reason');
+                    return false;
+                }
                 if (fs.existsSync(doneFile)) return true;
-                await sleep(2000);
+                const remaining = end - Date.now();
+                if (!(remaining > 0)) break;
+                await sleep(Math.min(remaining, 1000));
             }
             record('NOT_RUN', `gate ${name}`, `the operator action was not confirmed within ${Math.round(config.gateWaitMs / 1000)} s`);
             return false;

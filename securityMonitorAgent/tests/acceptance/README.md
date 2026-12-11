@@ -90,7 +90,7 @@ Time budget, with no operator gate waiting: P2 about 16 minutes (a 15-minute win
 
 ### Operator gates
 
-A step that needs an action on something this run did not create does not do it. It writes the exact instructions to `<run>/gates/<name>.txt`, prints `GATE ...`, and waits until the owner creates `<run>/gates/<name>.done`. After the wait it verifies the effect. A gate that is not acknowledged is NOT_RUN.
+A step that requires an operator action prints the path to `<run>/gates/<name>-<attempt>/instructions.txt`. After performing the action, create `done` in that directory. The step then verifies the effect. If the operation is unavailable, write the reason to `not-run.txt` in the same directory. The step records NOT_RUN on the next poll. Each invocation gets its own directory so previous instructions and decisions remain available for review.
 
 | Gate | Check | What the owner does |
 | --- | --- | --- |
