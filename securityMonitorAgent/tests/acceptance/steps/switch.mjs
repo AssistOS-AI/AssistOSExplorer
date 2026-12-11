@@ -6,9 +6,31 @@ import path from 'node:path';
 
 import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, newProgramsVerdict, raisedAgain, resumeVerdict, probeCurrentMonitor } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
+import { filterFixtureContainers } from '../lib/fixture-names.mjs';
 import { aboutExe, aboutPath, countsOf, findProgram, fingerprintOf, idOf, programsOf, tagOf, touchedSince } from './common.mjs';
 
 const hasAgent = (ref) => (program) => program?.owner?.agent === ref;
+
+export function a29StreamDiagnostic(records, longPath, knownIds = []) {
+    const snapshots = new Map();
+    const events = [];
+    for (const record of records) {
+        if (record.t === 'snapshot') {
+            const key = `${record.e}.${record.asOf}`;
+            const group = snapshots.get(key) || { epoch: record.e, asOf: record.asOf, sequences: [], parts: record.parts, seen: [], long: [] };
+            group.seen.push(record.part);
+            group.sequences.push(record.s);
+            if (group.parts !== record.parts) group.parts = null;
+            for (const program of record.programs || []) if (program.exe?.path === longPath) group.long.push(idOf(program));
+            snapshots.set(key, group);
+        } else if (record.t === 'started' && record.program?.exe?.path === longPath) {
+            events.push({ type: 'started', epoch: record.e, sequence: record.s, id: idOf(record.program) });
+        }
+    }
+    const ids = knownIds.concat([...snapshots.values()].flatMap((group) => group.long), events.map((event) => event.id));
+    for (const record of records) if (record.t === 'exited' && record.id && ids.some((id) => id.pid === record.id.pid && id.start === record.id.start && id.gen === record.id.gen)) events.push({ type: 'exited', epoch: record.e, sequence: record.s, id: record.id });
+    return { snapshots: [...snapshots.values()].map((group) => ({ ...group, complete: Number.isInteger(group.parts) && group.parts > 0 && group.seen.length === group.parts && group.seen.every((part) => Number.isInteger(part) && part >= 1 && part <= group.parts) && new Set(group.seen).size === group.parts })), events };
+}
 
 export async function A4(ctx, { world, admin }) {
     const session = await admin();
@@ -353,12 +375,32 @@ export async function A29(ctx, { world, admin, ploinky }) {
         await ctx.check(`[3] case 2: only the still-running long program's finding may rise, by at most ${CORE_RESTART_RISE} (a core restart, DS002-runtime-and-storage.md:26); the exited programs' counts stay, and no tracked program gets a second row`, () => raisedAgain(countsBefore, countsAfterCase2, 'case 2', case2Allowance, DS002_NOTE) || undefined);
     }
     // Case 3: enabling another agent while the stream is open ends the stream and it resumes from the cursor with no gap.
+    const diagnosticIds = [];
+    const case3Diagnostic = async (label) => {
+        try {
+            const container = await world.container('strictAgent');
+            const inspected = await world.box.inspectContainer(container);
+            const plainNames = filterFixtureContainers(await world.box.listContainers(), { repo: ctx.config.fixtureRepo, workspace: ctx.config.workspace, agents: ['plainAgent'] });
+            const plain = plainNames.length === 1 ? { name: plainNames[0], id: (await world.box.inspectContainer(plainNames[0])).Id } : { count: plainNames.length };
+            const monitorName = await world.monitorContainer();
+            const core = await world.box.execIn(monitorName, ['node', '-e', `const fs=require('fs');const rows=[];for(const p of fs.readdirSync('/proc')){if(!/^\\d+$/.test(p))continue;try{const cmd=fs.readFileSync('/proc/'+p+'/cmdline','utf8').split('\\0');if(!cmd.some(x=>x.endsWith('/server/core.mjs')))continue;const stat=fs.readFileSync('/proc/'+p+'/stat','utf8');rows.push({pid:Number(p),start:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19]});}catch{}}console.log(JSON.stringify(rows));`]);
+            const observation = await world.observe(5);
+            const stream = a29StreamDiagnostic(observation.records, longPath, diagnosticIds);
+            diagnosticIds.push(...stream.snapshots.flatMap((snapshot) => snapshot.long), ...stream.events.filter((event) => event.type === 'started').map((event) => event.id));
+            ctx.writeJson(`a29-case3-${label}`, { counts: [...await countsOfTracked()].map(([id, count]) => ({ id, count })), fixture: { strict: { name: container, id: inspected.Id }, plain }, core: core.status === 0 ? JSON.parse(core.stdout) : null, hello: { epoch: observation.hello?.e ?? null, sequence: observation.hello?.s ?? null }, cursor: observation.lastCursor, ...stream });
+        } catch {
+            ctx.info(`case 3 ${label} diagnostic`, 'unavailable');
+        }
+    };
+    await case3Diagnostic('before-disable');
     await ploinky.run(['disable', 'agent', await world.container('plainAgent')]);
     world.forget('plainAgent');
+    await case3Diagnostic('after-disable');
     const open = probeCurrentMonitor(world, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 60, project: true, maxRecords: 100000 });
     await sleep(8000);
     await ploinky.run(['enable', 'agent', world.ref('plainAgent')]);
     const ended = await open;
+    await case3Diagnostic('after-enable');
     await ctx.check('[1] case 3: the stream ends when another agent is enabled and resumes from the cursor with no gap', async () => {
         if (!ended.first?.lastCursor) return 'the ended stream returned no cursor';
         const resumed = await probeCurrentMonitor(world, { method: 'GET', query: `?follow=1&after=${ended.first.lastCursor}`, mode: 'stream', maxSeconds: 10, project: true, maxRecords: 100000 });

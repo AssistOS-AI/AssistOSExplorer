@@ -14,6 +14,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { mustSucceed, run } from './util.mjs';
+import { filterFixtureContainers } from './fixture-names.mjs';
+import { fixtureInventory } from './fixture-inventory.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const GUARD_DIR = path.resolve(HERE, '..', 'guard');
@@ -29,13 +31,17 @@ export function createPloinky(config, { runner = run, fixtureAgents = ['strictAg
         if (verb === 'uninstall' && a === 'repo' && b === config.fixtureRepo && args.length === 3) return;
         if (verb === 'enable' && a === 'agent' && isFixtureRef(b) && (c === undefined || c === 'global') && args.length <= 4) return;
         if (verb === 'restart' && fixtureAgents.includes(a) && args.length === 2) return;
-        if (verb === 'disable' && a === 'agent' && typeof b === 'string' && b.includes(`_${config.fixtureRepo}_`) && NAME.test(b) && args.length === 3) return;
+        if (verb === 'disable' && a === 'agent' && typeof b === 'string' && args.length === 3 && filterFixtureContainers([b], { repo: config.fixtureRepo, workspace: config.workspace, agents: fixtureAgents }).length === 1) return;
         throw new Error(`REFUSED: ploinky ${args.join(' ')} is not a command this run may issue`);
     }
     return {
         async run(args, { timeoutMs = 10 * 60_000 } = {}) {
             if (!config.ploinkyBin) throw new Error('SECMON_PLOINKY_BIN is required for a lifecycle step');
             validate(args);
+            if (args[0] === 'disable') {
+                const targets = await fixtureInventory(config, { runner, agents: fixtureAgents });
+                if (!targets.some((target) => target.key === args[2])) throw new Error('REFUSED: disable target is not an owned fixture registry and physical identity');
+            }
             const env = { ...process.env, PATH: `${GUARD_DIR}:${process.env.PATH || ''}` };
             return mustSucceed(await runner(config.ploinkyBin, args, { cwd: config.workspace, env, timeoutMs }), `ploinky ${args.join(' ')}`);
         },

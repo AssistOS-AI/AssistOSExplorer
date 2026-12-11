@@ -96,35 +96,36 @@ cmd_fixtures_enable() {
 # Ploinky gives them are kept: ploinky_<repo>_<agent>_<workspace folder name>_<8 hex of sha256 of the workspace path>
 # (lib/fixture-names.mjs, tested in lib/allowlist-selftest.mjs). Nothing else is ever listed for removal.
 fixture_containers() {
-    # shellcheck disable=SC2086
-    podman container exec --user podman "$SECMON_BOX_NAME" podman --cgroup-manager=cgroupfs ps -a --format '{{.Names}}' </dev/null \
-        | node "$HERE/lib/fixture-names.mjs" "$FIXTURE_REPO" "$SECMON_WORKSPACE" $FIXTURE_AGENTS_ALL
+    node "$HERE/lib/fixture-inventory.mjs" "$SECMON_WORKSPACE" "$SECMON_BOX_NAME" "$FIXTURE_REPO"
 }
 
 cmd_fixtures_teardown() {
-    local name
+    local name inventory current
+    inventory="$(fixture_containers)" || die 'fixture inventory failed; nothing was disabled'
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        case "$name" in
-            ploinky_"$FIXTURE_REPO"_*) ploinky_cli disable agent "$name" ;;
-            *) die "refusing to disable $name" ;;
-        esac
-    done < <(fixture_containers)
+        current="$(fixture_containers)" || die 'fixture inventory failed before disable'
+        printf '%s\n' "$current" | grep -Fxq -- "$name" || die "fixture identity disappeared before disable: $name"
+        ploinky_cli disable agent "$name"
+    done <<< "$inventory"
+    current="$(fixture_containers)" || die 'fixture inventory failed before uninstall'
+    [ -z "$current" ] || die 'fixture targets remain before uninstall'
     # `uninstall repo <name>` disables any remaining agent of the repository and unregisters it (Ploinky keeps a source folder
     # that lives in the workspace; `disable repo` only turns an enabled repository off and leaves it installed).
     ploinky_cli uninstall repo "$FIXTURE_REPO"
     local leftover
-    leftover="$(fixture_containers)"
-    [ -z "$leftover" ] || printf 'WARNING: fixture containers are still listed: %s\n' "$(printf '%s' "$leftover" | tr '\n' ' ')" >&2
+    leftover="$(fixture_containers)" || die 'fixture inventory failed after uninstall'
+    [ -z "$leftover" ] || die "fixture targets remain after uninstall: $leftover"
     # The fixture folder is removed only when this run created it (fixtures-prepare recorded its exact path) and it still is the
     # throwaway repository that run committed.
-    local target="$SECMON_WORKSPACE/$FIXTURE_REPO" record="$RUN_DIR/fixture-created.txt"
-    if [ -f "$record" ] && [ "$(cat "$record")" = "$target" ] && [ -n "$FIXTURE_REPO" ] && [ -d "$target/.git" ] && [ ! -L "$target" ] \
-        && [ "$(git -C "$target" rev-parse HEAD 2>/dev/null)" = "$(cat "$RUN_DIR/fixture-commit.txt" 2>/dev/null)" ]; then
+    local target="$SECMON_WORKSPACE/$FIXTURE_REPO" record="$RUN_DIR/fixture-created.txt" git_status
+    if [ -f "$record" ] && [ "$(cat "$record")" = "$target" ] && [ -n "$FIXTURE_REPO" ] && [ -d "$target/.git" ] && [ ! -L "$target" ] && [ ! -L "$target/.git" ] \
+        && [ "$(git -C "$target" rev-parse HEAD 2>/dev/null)" = "$(cat "$RUN_DIR/fixture-commit.txt" 2>/dev/null)" ] \
+        && git_status="$(git -C "$target" status --porcelain --untracked-files=all --ignored 2>/dev/null)" && [ -z "$git_status" ]; then
         rm -rf -- "$target"
         printf 'removed %s\n' "$target"
     else
-        printf 'kept %s (this run did not record creating it, or it no longer matches the committed fixture)\n' "$target"
+        die "kept $target (ownership, commit or a clean source tree could not be proved)"
     fi
 }
 

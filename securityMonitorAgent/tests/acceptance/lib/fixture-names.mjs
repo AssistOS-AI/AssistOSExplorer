@@ -16,7 +16,16 @@ export function fixtureContainerNames({ repo, workspace, agents }) {
 
 export function filterFixtureContainers(names, options) {
     const exact = new Set(fixtureContainerNames(options));
-    return names.filter((name) => exact.has(name));
+    return names.filter((name) => exact.has(name) || [...exact].some((base) => name.startsWith(`${base}__candidate_`) && /^[a-f0-9]{12}$/.test(name.slice(base.length + 12))));
+}
+
+export function fixtureNameForRecord(name, record, options) {
+    const base = fixtureContainerNames({ ...options, agents: [record?.agentName] })[0];
+    if (!options.agents.includes(record?.agentName) || record?.repoName !== options.repo || record?.type !== 'agent' || record?.alias || Object.hasOwn(record, 'canaryOf')) return false;
+    if (name === base) return true;
+    if (typeof record.instanceId !== 'string' || !record.instanceId || typeof record.enableGeneration !== 'string' || !record.enableGeneration) return false;
+    const suffix = crypto.createHash('sha256').update(record.instanceId).digest('hex').slice(0, 12);
+    return name === `${base}__candidate_${suffix}`;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

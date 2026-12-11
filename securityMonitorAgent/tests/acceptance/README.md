@@ -50,7 +50,7 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 
 ## 3. The test agents and the scanner image
 
-`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown` (it disables the fixture containers found with `ps -a` by exact name, runs `ploinky uninstall repo <fixture repo>`, and removes `<workspace>/secmonFixture` only when `fixtures-prepare` recorded creating it in `fixture-created.txt` of the run folder).
+`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown` (it inventories registry and physical fixture targets, refuses ambiguous or unowned records, disables only correlated exact targets through the Ploinky CLI, runs `ploinky uninstall repo <fixture repo>`, and removes `<workspace>/secmonFixture` only when the recorded fixture commit and clean source tree, including ignored files, still match).
 
 | Agent | Purpose |
 | --- | --- |
@@ -146,7 +146,7 @@ The plan's last limit says the handling of a read that really stalls has no test
 | Assumption | Where it matters |
 | --- | --- |
 | `ploinky install repo file://<path inside the workspace> <name>` accepts a local git repository and the fixture folder in the workspace root is preferred to the clone. The code reads `file://` as a repository address (`cli/utils/repos.js`); it was not run. | `fixtures-install`, A5, A18 edit the manifest and code of the fixture in `<workspace>/secmonFixture`. |
-| Container names are `ploinky_<repo>_<agent>` plus a suffix; the registry key equals the container name. | Every step that finds a container; `disable agent <name>`. |
+| Fixture container names use the workspace-derived stable name or its canonical replacement suffix. Registry and physical identity are correlated before CLI disable; the CLI performs its own locked ownership check. | Fixture lifecycle and teardown. |
 | The Router's pid is in `<workspace>/.ploinky/running/router.pid`, readable in the Box. `preflight` reads it. | A12, A38. |
 | `getconf CLK_TCK` is 100 on the Box (the sampler assumes it and says so in its result). | A12. |
 | A `Marketplace` `enable_agent`, `restart_agent`, `reinstall_agent` call without `Prefer: respond-async` runs to the end before it answers. | A16, A18, the browser data. |

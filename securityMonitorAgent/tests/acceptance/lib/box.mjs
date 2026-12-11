@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { checkGuard, verifyBoxMountsWorkspace } from './guard.mjs';
 import { mustSucceed, parseJson, run } from './util.mjs';
+import { filterFixtureContainers } from './fixture-names.mjs';
 
 const BOX_USER = 'podman';
 
@@ -63,7 +64,10 @@ export function createBox(config, { runner = run } = {}) {
         // Exactly one running container for `ploinky_<repo>_<agent>`; an ambiguous answer is an error, never a guess.
         async findContainer(repo, agent) {
             const base = `ploinky_${repo}_${agent}`;
-            const names = (await this.listContainers()).filter((name) => name === base || name.startsWith(`${base}_`));
+            const all = await this.listContainers();
+            const names = repo === config.fixtureRepo
+                ? filterFixtureContainers(all, { repo, workspace: config.workspace, agents: [agent] })
+                : all.filter((name) => name === base || name.startsWith(`${base}_`));
             if (names.length !== 1) throw new Error(`expected one running container for ${base}, found ${names.length}: ${names.join(', ') || 'none'}`);
             if (!execAllowed(names[0])) throw new Error(`${names[0]} is not a container this run may enter`);
             return names[0];
