@@ -33,7 +33,9 @@ test('the image has the scanner, the compiled rules, the index and the version f
     const version = JSON.parse(await fs.readFile(YARA_PATHS.version, 'utf8'));
     assert.equal(state.yaraVersion, version.yaraX.version);
     assert.equal(state.ruleSetVersion, `${version.forge.tag}:${version.compiledRulesSha256.slice(0, 16)}`);
-    assert.ok(state.ruleCount > 5000, `the index lists ${state.ruleCount} rules`);
+    // The image ships the licence-filtered package: every kept rule plus the test marker rule.
+    assert.ok(Number.isSafeInteger(version.ruleFilter.keptRules) && version.ruleFilter.keptRules > 4000, `the image keeps ${version.ruleFilter.keptRules} rules`);
+    assert.equal(state.ruleCount, version.ruleFilter.keptRules + 1, `the index lists ${state.ruleCount} rules`);
 });
 
 test('the marker file matches with the author and licence of the rule from the index', options, async (t) => {

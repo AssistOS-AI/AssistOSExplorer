@@ -37,6 +37,6 @@ The following limits must stay visible in the documentation and on the page, wit
 | E-mail alerts are deferred, so an administrator sees alerts only when Explorer is open | Alerts, DS005 |
 | Robot builds can raise findings, and a core restart judges running programs once more | Findings, DS004 |
 | Late fingerprint answers beyond 10,000 pending re-judgements are dropped and shown | Coverage, DS004 |
-| Which rule package ships and its licence terms are owner decisions | Image, DS002 |
+| The rule package drops the rules without an effective licence and the GPL rules, so their detection coverage is absent | Image, DS002 |
 
 A limit that the product does not state is a defect. A change that removes a limit must update this table, the Limits page and the page's health banner together.

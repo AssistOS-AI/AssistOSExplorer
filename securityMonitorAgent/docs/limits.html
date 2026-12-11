@@ -38,7 +38,7 @@
 <tr><td>The handling of a read that really stalls has no test on Linux</td><td>The limit on stuck readers per container and the helper's restart were tested only with synthetic inputs. A real test needs a FUSE server that never answers, and the test containers are deliberately not given <code>/dev/fuse</code>.</td></tr>
 <tr><td>The sampler costs more than the target on a very large fleet</td><td>Measured on Ploinky's side: about 1.5 to 1.7 percent of one core for 120 processes. At about 1,000 processes a proxy measurement gave 2.17 percent against a target of under 2 percent, and a decision on the sampling cadence is pending.</td></tr>
 <tr><td>The caller split of the local socket is not process isolation</td><td>The scanner and the tool scripts run as one user in one container with the core. The two secrets keep a confused process from reaching the other side's operations, nothing more.</td></tr>
-<tr><td>Rule package licences are an open owner decision</td><td>417 rules have no stated licence and 128 are GPL-3.0, so which package ships is not decided, and the image is not published.</td></tr>
+<tr><td>The rule package drops 545 rules for licence reasons</td><td>By the project owner's decision of 2026-12-11 the image keeps 4,529 rules of YARA Forge core 20261206 and drops the 417 rules without an effective licence and the 128 GPL rules. The detection coverage those rules would have given is not there, so a family only they describe is not matched by the scanner.</td></tr>
 <tr><td>Late fingerprint answers can be dropped</td><td>Past 10,000 pending re-judgements they are counted, noted once in coverage and shown in a banner.</td></tr>
 <tr><td>A switch list set by another grant holder can stay in force for a time</td><td>The monitor reports it with a High finding and publishes its own list again, but Ploinky accepts a list from any holder of the grant.</td></tr>
 <tr><td>On an existing Box, file fingerprints and scans can be blocked fleet-wide</td><td>Agents launched before the Router's file coverage check have launch history it cannot verify. Their executables and scripts are not fingerprinted or scanned until the named agents are recreated, for example with <code>ploinky restart &lt;agent&gt;</code>. The page shows one banner per blocked scope. Programs are still listed and every rule that does not need a file still applies.</td></tr>
@@ -46,7 +46,7 @@
 <tr><td>The program fingerprint of Ploinky's own <code>pasta</code> and a few other programs is missing</td><td>Programs that empty their own view of the file system have no identifiable executable mount.</td></tr>
 </tbody></table></div>
       <h2>Owner decisions still open</h2>
-      <p>Which YARA rule package ships, and the reading of the licence texts inside it, belong to the project owner. One of the largest sources requires the rule author to be credited, so a finding shows the author and licence of the rule that matched. Tests of the reader and the stream on a Linux-hosted Box and on a robot's inner container have not been run.</p>
+      <p>The rule package is decided: the filter above. One of the largest sources requires the rule author to be credited, so a finding shows the author and licence of the rule that matched. Tests of the reader and the stream on a Linux-hosted Box and on a robot's inner container have not been run.</p>
     </div>
   </main>
   <footer class="site-footer" data-include="partials/footer.html"></footer>

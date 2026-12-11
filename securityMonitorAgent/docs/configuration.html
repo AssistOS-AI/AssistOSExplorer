@@ -13,7 +13,7 @@
     <div class="page__panel">
       <p class="breadcrumbs"><a href="index.html">Documentation</a> / Configuration</p>
       <h1>Configuration</h1>
-      <p>The manifest starts <code>server/supervisor.mjs</code>, declares the grant <code>routerAccess.workspaceProcesses</code>, enables <code>soul-gateway no-wait</code>, and sets <code>SECURITY_MONITOR_DATA_ROOT</code> to <code>/root</code>, the automatic private home. It declares no credential variable, no extra volume and no CSV Mail entry. The image reference in the manifest is the digest-pinned Ploinky Node image, and the Security Monitor image is pending (see the <a href="index.html#implementation-status">status table</a>).</p>
+      <p>The manifest starts <code>server/supervisor.mjs</code>, declares the grant <code>routerAccess.workspaceProcesses</code>, enables <code>soul-gateway no-wait</code>, and sets <code>SECURITY_MONITOR_DATA_ROOT</code> to <code>/root</code>, the automatic private home. It declares no credential variable, no extra volume and no CSV Mail entry. The image reference in the manifest is <code>docker.io/assistos/security-monitor</code>, pinned by the digest of a multi-architecture index. It carries YARA-X 1.25.0 and a filtered YARA Forge core rule package under <code>/opt/security-monitor/</code>, and <code>version.json</code> there records the filter (see the <a href="index.html#implementation-status">status table</a>).</p>
       <h2>Environment</h2>
       <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Use</th></tr></thead><tbody>
 <tr><td><code>SECURITY_MONITOR_DATA_ROOT</code></td><td>Root of the private home. The database is <code>security-monitor.sqlite</code> in it. Default <code>/root</code>.</td></tr>

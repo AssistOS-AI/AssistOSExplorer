@@ -34,7 +34,7 @@ securityMonitorAgent is the administrator-only Security Monitor. It consumes Plo
 
 ## Runtime Defaults
 
-`manifest.json` uses the pinned Ploinky Node image, starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `soul-gateway no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. The Security Monitor image with YARA-X and a pinned rule package is not published yet, so the scanner reports itself unavailable until the manifest names it. `mcp-config.json` declares sixteen tools.
+`manifest.json` uses the pinned `docker.io/assistos/security-monitor` image (YARA-X 1.25.0 and a filtered YARA Forge core package), starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `soul-gateway no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. On an image without `yr` and rules the scanner reports itself unavailable. `mcp-config.json` declares sixteen tools.
 
 ## Key Paths
 
@@ -48,7 +48,7 @@ securityMonitorAgent is the administrator-only Security Monitor. It consumes Plo
 
 ## Known behavior and status
 
-The scanner, the AI second opinion and the page are wired into the running agent. E-mail alerts are deferred by the project owner: the notifier modules and their unit tests stay in `lib/notifier/` unwired, the CSV Mail alert tools are not part of this delivery, there is no `security_monitor_notify_status` tool, `status_get` has `openFindings` and no e-mail state, and `settings_update` refuses `email`. What is still pending is the published Security Monitor image (and the owner decision on the rule package licences), live acceptance, a decision on the sampling cadence (about 2.17 percent of one core at 1,000 processes against a target under 2 percent), and the registrations that depend on a commit. A core restart judges the running programs once more, which raises the counts on existing findings by one, and this is not fixed in this version. The status table on `docs/index.html` is the one place that tracks wiring and pending items, so update it with every change that moves one.
+The scanner, the AI second opinion and the page are wired into the running agent. E-mail alerts are deferred by the project owner: the notifier modules and their unit tests stay in `lib/notifier/` unwired, the CSV Mail alert tools are not part of this delivery, there is no `security_monitor_notify_status` tool, `status_get` has `openFindings` and no e-mail state, and `settings_update` refuses `email`. The rule package drops 417 rules without an effective licence and 128 GPL rules by the owner's decision, so their coverage is absent. What is still pending is live acceptance, a decision on the sampling cadence (about 2.17 percent of one core at 1,000 processes against a target under 2 percent), and the registrations that depend on a commit. A core restart judges the running programs once more, which raises the counts on existing findings by one, and this is not fixed in this version. The status table on `docs/index.html` is the one place that tracks wiring and pending items, so update it with every change that moves one.
 
 ## Validation
 

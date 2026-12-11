@@ -133,11 +133,10 @@ test('mcp-config.json: every tool is tagged admin, maps TOOL_NAME to its own nam
     }
 });
 
-test('the manifest follows Workspace Monitor\'s image and declares only the grant it needs', async () => {
+test('the manifest pins the published Security Monitor scanner image and declares only the grant it needs', async () => {
     const manifest = JSON.parse(await fs.readFile(path.join(agentRoot, 'manifest.json'), 'utf8'));
-    const workspaceMonitor = JSON.parse(await fs.readFile(path.join(agentRoot, '..', 'workspaceMonitorAgent', 'manifest.json'), 'utf8'));
-    assert.equal(manifest.container, workspaceMonitor.container);
-    assert.match(manifest.container, /^docker\.io\/assistos\/ploinky-node@sha256:[0-9a-f]{64}$/);
+    // The multi-architecture index published by container-image-builds run 48761473690 (licence-filtered YARA Forge core).
+    assert.equal(manifest.container, 'docker.io/assistos/security-monitor@sha256:8f2eb262db260b0d06c90821d0e76cc48e0a077078e747c086dc16c74037b5b4');
     assert.equal(manifest.agent, 'node /code/server/supervisor.mjs');
     assert.deepEqual(manifest.routerAccess, { workspaceProcesses: true });
     assert.deepEqual(manifest.enable, ['soul-gateway no-wait']);
