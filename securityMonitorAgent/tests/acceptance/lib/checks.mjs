@@ -38,15 +38,15 @@ export function duplicateIdentities(findings) {
     return duplicates.length ? `${duplicates.length} program identities with more than one row, first: ${duplicates[0]}` : null;
 }
 
-// A34 [3]: the five-second tool needs its Low entry; the quick tool needs one when the stream showed it, and is excused (INFO) only when
-// the stream never showed it. `fresh` are the findings about the tools that this step caused.
+// A34 [3]: both tools must be sighted and, when code is writable, have a Low entry.
 export function toolsVerdict({ fresh, quickSighted }) {
     const lowFor = (name) => fresh.filter((f) => f.rule === 'code-script-low' && new RegExp(`tools/${name}\\.sh`).test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
     const bad = fresh.filter((f) => f.severity !== 'low');
     if (bad.length) return { problem: `not Low: ${bad.map((f) => `${f.rule}/${f.severity}`).join(', ')}`, info: null };
     if (!lowFor('slow').length) return { problem: `no Low entry for the five-second tool: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`, info: null };
-    if (quickSighted && !lowFor('quick').length) return { problem: `the stream showed tools/quick.sh but no Low entry exists for it: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`, info: null };
-    return { problem: null, info: quickSighted ? null : 'not in the stream: a 200 ms tool can fall between two one-second samples; the five-second tool was required and found' };
+    if (!quickSighted) return { problem: 'the quick tool was not seen in the stream', info: null };
+    if (!lowFor('quick').length) return { problem: `the stream showed tools/quick.sh but no Low entry exists for it: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`, info: null };
+    return { problem: null, info: null };
 }
 
 // B0, Ploinky's own row: the stream is the witness. Seen as "ploinky" and no finding followed is a failure, and so is any other
@@ -71,6 +71,19 @@ export function differentInstancesVerdict(stale, current) {
     if (!a.instance || !b.instance || !a.enableGeneration || !b.enableGeneration) return `an owner has no instance id or no enable generation: ${shown}`;
     if (a.instance === b.instance) return `both findings are about the same instance id: ${shown}`;
     if (a.enableGeneration === b.enableGeneration) return `both findings are about the same enable generation: ${shown}`;
+    return undefined;
+}
+
+// A numbered observation and a committed cursor are indirect evidence about this specific quick process.
+export function quickRecordCoverage(status, record, agent) {
+    const cursor = status.stream?.cursor;
+    if (cursor?.epoch !== record.e || !Number.isSafeInteger(cursor.seq) || cursor.seq < record.s) {
+        return 'the monitor cursor does not cover the observed record in the same epoch';
+    }
+    if (!status.stream?.connected || status.storage?.state !== 'ok') return 'the stream or storage is unavailable';
+    if (!Array.isArray(status.coverage?.gaps) || !Number.isFinite(record.at)) return 'the observation has no gap evidence';
+    if (status.coverage.gaps.some((gap) => (gap.scope === 'all' || gap.scope === agent)
+        && gap.from <= record.at && gap.to >= record.at)) return 'a coverage gap overlaps the observed quick process';
     return undefined;
 }
 
@@ -163,6 +176,7 @@ export function resumeVerdict(ended, resumed) {
 export function cleanToolsVerdict({ writable, slowSighted, quickSighted, fresh }) {
     if (typeof writable !== 'boolean') return 'code writability is unknown';
     if (!slowSighted) return 'the five-second tool was not seen in the stream';
+    if (!quickSighted) return 'the quick tool was not seen in the stream';
     if (!writable) return fresh.length ? `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}` : undefined;
     return toolsVerdict({ fresh, quickSighted }).problem || undefined;
 }

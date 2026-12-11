@@ -1,3 +1,4 @@
+import { quickRecordCoverage } from './checks.mjs';
 // Offline proof that the rewritten checks can fail: synthetic findings, records and environments go through the same functions the steps
 // use. It calls no Box, no Router and no network.   node --test lib/checks-selftest.mjs
 import assert from 'node:assert/strict';
@@ -53,13 +54,12 @@ test('A29: two rows for one program identity fail; distinct programs and the exe
     assert.match(duplicateIdentities([{ ...row(1), dedupeKey: undefined }]), /does not return dedupeKey/);
 });
 
-test('A34: a sighted quick tool without a Low entry fails; an unsighted one is only information', () => {
+test('A34: both quick sighting and the Low entries are required', () => {
     const slow = { rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } };
     const quick = { rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/quick.sh' } } };
     assert.match(toolsVerdict({ fresh: [slow], quickSighted: true }).problem, /tools\/quick\.sh but no Low entry/);
     const unsighted = toolsVerdict({ fresh: [slow], quickSighted: false });
-    assert.equal(unsighted.problem, null);
-    assert.match(unsighted.info, /not in the stream/);
+    assert.match(unsighted.problem, /not seen/);
     assert.equal(toolsVerdict({ fresh: [slow, quick], quickSighted: true }).problem, null);
     assert.match(toolsVerdict({ fresh: [quick], quickSighted: false }).problem, /five-second tool/);
     assert.match(toolsVerdict({ fresh: [slow, { ...quick, severity: 'medium' }], quickSighted: true }).problem, /not Low/);
@@ -178,13 +178,14 @@ test('A29 resolves the replacement monitor and rejects empty or failed resumes',
 });
 
 test('A34 clean controls require known writability, slow sighting and the appropriate findings', () => {
-    const base = { writable: false, slowSighted: true, quickSighted: false, fresh: [] };
+    const base = { writable: false, slowSighted: true, quickSighted: true, fresh: [] };
     assert.equal(cleanToolsVerdict(base), undefined);
+    assert.match(cleanToolsVerdict({ ...base, quickSighted: false }), /quick tool was not seen/);
     assert.match(cleanToolsVerdict({ ...base, writable: undefined }), /unknown/);
     assert.match(cleanToolsVerdict({ ...base, slowSighted: false }), /not seen/);
     assert.match(cleanToolsVerdict({ ...base, fresh: [{ rule: 'R8', severity: 'high' }] }), /findings/);
     assert.match(cleanToolsVerdict({ ...base, writable: true }), /no Low/);
-    assert.equal(cleanToolsVerdict({ ...base, writable: true, fresh: [{ rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } }] }), undefined);
+    assert.match(cleanToolsVerdict({ ...base, writable: true, fresh: [{ rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } }] }), /quick.sh/);
 });
 
 test('A34 marker tool uses the exact script path and rejects stale or wrong scan facts', () => {
@@ -198,4 +199,15 @@ test('A34 marker tool uses the exact script path and rejects stale or wrong scan
     assert.equal(freshMarkerFinding({ ...finding, count: 3 }, 'a', 'sha', prior, 10), true);
     assert.equal(freshMarkerFinding({ ...finding, count: 3, facts: { which: 'exe', sha256: 'sha' } }, 'a', 'sha', prior, 10), false);
     assert.equal(freshMarkerFinding({ ...finding, count: 3, facts: { which: 'script', sha256: 'other' } }, 'a', 'sha', prior, 10), false);
+});
+
+test('A13 cursor coverage is scoped to the sighted program and time', () => {
+    const agent = 'r/tool';
+    const record = { e: 'e', s: 7, at: 20 };
+    const status = { stream: { connected: true, cursor: { epoch: 'e', seq: 10 } }, storage: { state: 'ok' },
+        coverage: { degraded: true, gaps: [{ scope: 'all', from: 1, to: 5 }, { scope: 'r/peer', from: 18, to: 21 }] } };
+    assert.equal(quickRecordCoverage(status, record, agent), undefined);
+    assert.ok(quickRecordCoverage(status, { ...record, e: 'other' }, agent));
+    status.coverage.gaps.push({ scope: agent, from: 19, to: 20 });
+    assert.ok(quickRecordCoverage(status, record, agent));
 });

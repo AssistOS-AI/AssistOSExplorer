@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding } from '../lib/checks.mjs';
+import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding, quickRecordCoverage } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
 
@@ -113,16 +113,30 @@ export async function A13(ctx, { world, admin }) {
     if (!await requireLearned(ctx, session, [ref])) return;
     const t = tagOf(ctx, 'a13');
     const tool = `/root/secmon-${t}-tool`;
-    const sha = await world.plantUnique(robo, tool, `${t}tool`, { source: '/bin/true', detached: false });
-    await world.writeFile(robo, `/tmp/secmon-${t}.sh`, `#!/bin/sh\n${tool}\n`, '755');
-    await world.runDetached(robo, ['sh', `/tmp/secmon-${t}.sh`]);
+    const sha = await world.plantUnique(robo, tool, `${t}tool`, { source: '/bin/sleep', detached: false });
+    await world.writeFile(robo, `/tmp/secmon-${t}.sh`, `#!/bin/sh\n${tool} 0.3\n`, '755');
+    let seenRecord = null;
+    for (let attempt = 0; attempt < 8 && !seenRecord; attempt += 1) {
+        const watched = await world.observe(5, async () => {
+            await sleep((attempt % 5) * 157);
+            await world.runDetached(robo, ['sh', `/tmp/secmon-${t}.sh`]);
+        });
+        const seen = programsOf(watched.records).find((p) => p.owner?.agent === ref && (p.exe?.path === tool || p.exe?.fingerprint?.sha256 === sha));
+        if (seen) seenRecord = watched.records.find((r) => r.e && Number.isSafeInteger(r.s) && (r.program ? [r.program] : r.programs || []).some((p) => p.pid === seen.pid && p.start === seen.start && p.gen === seen.gen));
+    }
     await sleep(25_000);
-    await ctx.check('[3, 4] the quick tool is recorded with no finding', async () => {
-        const known = (await session.tool('security_monitor_programs_list', { agent: ref, limit: 1000 })).programs.find((p) => p.exeSha256 === sha || p.exePath === tool);
-        const findings = (await world.allFindings(session)).filter((f) => f.agent === ref && (f.program?.exe?.sha256 === sha || f.program?.exe?.fingerprint?.sha256 === sha));
+    const absence = await ctx.check('[3, 4] the quick tool raises no finding', async () => {
+        const findings = (await world.allFindings(session)).filter((f) => f.agent === ref && (f.program?.exe?.path === tool || f.program?.exe?.fingerprint?.sha256 === sha));
         if (findings.length) return `${findings.length} findings about the tool: ${findings.map((f) => f.rule).join(', ')}`;
-        if (!known) ctx.info('normal list', 'the tool exits within 300 ms and may be missed by a one-second sampler (plan 5)');
+        if (!seenRecord) return 'the quick tool was not seen in a numbered stream record after eight attempts';
     });
+    if (absence.status === 'PASS') {
+        await ctx.check('[3, 4] the monitor cursor covers the observed quick tool', async () => {
+            const status = await world.status(session);
+            return quickRecordCoverage(status, seenRecord, ref);
+        });
+        ctx.notRun('[3, 4] the quick tool event is directly retrieved', 'relaxed or exec programs are recorded as events, not added to the normal list; no supported administrator tool exposes those events');
+    }
     await ctx.check('[3, 4] A1 still raises a finding in RoboWork', async () => {
         const file = `/tmp/secmon-${t}-sleep`;
         await world.plantSleep(robo, file, 120);
@@ -301,15 +315,18 @@ export async function A34(ctx, { world, admin }) {
     ctx.info('codeWritableByAgents', String(writable));
     const prior = countsOf(await world.allFindings(session));
     const before = Date.now();
-    // Both tools run inside an open observation, so the stream says whether each program was sighted at all.
-    const watched = await world.observe(30, async () => {
-        await session.tool('fixture_quick', {}, 'strictAgent');
-        await session.tool('fixture_slow', {}, 'strictAgent');
-    });
-    const sighted = (name) => programsOf(watched.records).some((p) => p.owner?.agent === ref && new RegExp(`tools/${name}\\.sh`).test(`${p.cmd?.text || ''} ${p.script?.path || ''}`));
-    const quickSighted = sighted('quick');
-    const slowSighted = sighted('slow');
-    ctx.info('sightings', `quick.sh ${quickSighted ? 'seen' : 'not seen'}, slow.sh ${sighted('slow') ? 'seen' : 'not seen'}`);
+    const sighted = (records, name) => programsOf(records).some((p) => p.owner?.agent === ref && new RegExp(`tools/${name}\\.sh`).test(`${p.cmd?.text || ''} ${p.script?.path || ''}`));
+    let quickSighted = false;
+    for (let attempt = 0; attempt < 8 && !quickSighted; attempt += 1) {
+        const watched = await world.observe(5, async () => {
+            await sleep((attempt % 5) * 157);
+            await session.tool('fixture_quick', {}, 'strictAgent');
+        });
+        quickSighted = sighted(watched.records, 'quick');
+    }
+    const watched = await world.observe(15, () => session.tool('fixture_slow', {}, 'strictAgent'));
+    const slowSighted = sighted(watched.records, 'slow');
+    ctx.info('sightings', `quick.sh ${quickSighted ? 'seen' : 'not seen'}, slow.sh ${slowSighted ? 'seen' : 'not seen'}`);
     await sleep(15_000);
     await ctx.check(writable === false
         ? '[3] where the code condition holds: no "new program" finding for either tool'
