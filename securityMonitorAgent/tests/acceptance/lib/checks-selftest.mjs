@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, holderScript, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
 import { wouldBeMasked } from '../steps/common.mjs';
@@ -117,4 +117,16 @@ test('Stream join: a fingerprint record is joined to its program, and is not inv
     const joined = programsOf([{ t: 'started', program: p }, { t: 'fingerprint', id: { pid: 5, start: 1, gen: 1 }, which: 'exe', sha256: 'ab', bytes: 3 }, { t: 'fingerprint', id: { pid: 6, start: 1, gen: 1 }, which: 'exe', sha256: 'zz' }]);
     assert.equal(joined[0].exe.fingerprint.sha256, 'ab');
     assert.equal(p.exe.fingerprint, undefined, 'the record itself is not changed');
+});
+
+test('B0: two instances of one agent pass with the same container name; the same instance, the same generation, a blank field or another agent fail', () => {
+    const f = (agent, instance, enableGeneration, container = 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10') => ({ agent, owner: { container, instance, enableGeneration } });
+    const ref = 'secmonFixture/plainAgent';
+    assert.equal(differentInstancesVerdict(f(ref, 'i1', 'g1'), f(ref, 'i2', 'g2')), undefined, 'the official run\'s case: same container name, new instance and generation');
+    assert.match(differentInstancesVerdict(f(ref, 'i1', 'g1'), f(ref, 'i1', 'g2')), /same instance id/);
+    assert.match(differentInstancesVerdict(f(ref, 'i1', 'g1'), f(ref, 'i2', 'g1')), /same enable generation/);
+    assert.match(differentInstancesVerdict(f(ref, '', 'g1'), f(ref, 'i2', 'g2')), /no instance id or no enable generation/);
+    assert.match(differentInstancesVerdict(f(ref, 'i1', undefined), f(ref, 'i2', 'g2')), /no instance id or no enable generation/);
+    assert.match(differentInstancesVerdict(f(ref, 'i1', 'g1'), f('secmonFixture/strictAgent', 'i2', 'g2')), /not about the same agent/);
+    assert.match(differentInstancesVerdict(f(undefined, 'i1', 'g1'), f(undefined, 'i2', 'g2')), /not about the same agent/);
 });

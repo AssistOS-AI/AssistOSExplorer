@@ -59,6 +59,21 @@ export function ploinkyRowVerdict({ sighted, finding, file }) {
     return { status: 'PASS', detail: '' };
 }
 
+// B0, the stop test's two findings (A9 [5], the stale message): they must be about the same agent and about two different instances of
+// it, which is what Ploinky's stale-target refusal compares (expectedInstanceId and expectedEnableGeneration). The container NAME is
+// derived from the agent and the workspace, so a disable and enable keeps it; it says nothing about the instance and is not compared.
+export function differentInstancesVerdict(stale, current) {
+    const owner = (f) => ({ agent: f?.agent, container: f?.owner?.container, instance: f?.owner?.instance, enableGeneration: f?.owner?.enableGeneration });
+    const a = owner(stale);
+    const b = owner(current);
+    const shown = `${JSON.stringify(a)} ${JSON.stringify(b)}`;
+    if (!a.agent || a.agent !== b.agent) return `the two findings are not about the same agent: ${shown}`;
+    if (!a.instance || !b.instance || !a.enableGeneration || !b.enableGeneration) return `an owner has no instance id or no enable generation: ${shown}`;
+    if (a.instance === b.instance) return `both findings are about the same instance id: ${shown}`;
+    if (a.enableGeneration === b.enableGeneration) return `both findings are about the same enable generation: ${shown}`;
+    return undefined;
+}
+
 // A5 [3]: the finding must be about the revision this run posted.
 export const isForeignPolicyOf = (finding, revision) => finding.rule === 'foreign-policy' && (finding.facts?.revision === revision || finding.event === `revision:${revision}`);
 

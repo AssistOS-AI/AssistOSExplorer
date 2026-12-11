@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { ploinkyRowVerdict } from '../lib/checks.mjs';
+import { differentInstancesVerdict, ploinkyRowVerdict } from '../lib/checks.mjs';
 import { until } from '../lib/util.mjs';
 import { aboutPath, findProgram, programsOf, tagOf, wouldBeMasked } from './common.mjs';
 
@@ -75,9 +75,7 @@ export async function B0(ctx, { world, admin, box, ploinky }) {
     const file = path.join(ctx.config.runDir, 'browser-setup.json');
     fs.writeFileSync(file, `${JSON.stringify(setup, null, 2)}\n`, { mode: 0o600 });
     ctx.writeJson('browser-setup', setup);
-    await ctx.check('the two findings of the stop test are about different instances of the same agent', () => {
-        if (stale.owner?.instance === current.owner?.instance || stale.owner?.container === current.owner?.container) return `the owners are the same: ${JSON.stringify(setup.staleOwner)} ${JSON.stringify(setup.currentOwner)}`;
-    });
+    await ctx.check('the two findings of the stop test are about different instances of the same agent', () => differentInstancesVerdict(stale, current));
     await ctx.check('the status counts the open High findings that the account-menu indicator shows (openFindings.high equals the open High findings of the list)', async () => {
         const status = await world.status(session);
         const listed = (await world.findings(session, 'open')).filter((f) => f.severity === 'high').length;
