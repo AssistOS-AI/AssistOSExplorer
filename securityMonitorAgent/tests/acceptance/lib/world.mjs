@@ -37,7 +37,10 @@ export function createWorld({ config, box, ploinky }) {
                     } else rows.push(record);
                 }
                 const kept = rows.length > 3000 ? [...rows.slice(0, 1500), { t: 'omitted', count: rows.length - 3000 }, ...rows.slice(-1500)] : rows;
-                stepCtx.writeJson(name, { hello: answer.hello, lastCursor: answer.lastCursor, total: answer.records.length, records: kept });
+                const meta = {};
+                if (answer.ended !== undefined) meta.ended = answer.ended;
+                if (answer.segments) meta.segments = answer.segments;
+                stepCtx.writeJson(name, { hello: answer.hello, lastCursor: answer.lastCursor, ...meta, total: answer.records.length, records: kept });
             } catch (error) {
                 stepCtx.writeText(`${name}-not-written`, `the stream window was not saved: ${String(error?.message || error).slice(0, 300)}`);
             }
@@ -118,8 +121,50 @@ export function createWorld({ config, box, ploinky }) {
             }
             const answer = await running;
             if (!answer.ok || answer.first?.status !== 200) throw new Error(`the stream did not open: ${JSON.stringify(answer).slice(0, 300)}`);
-            world.saveStream({ records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor });
-            return { records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor, duringResult };
+            world.saveStream({ records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor, ended: answer.first.ended ?? null });
+            return { records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor, ended: answer.first.ended ?? null, duringResult };
+        },
+        // Like observe, but the window survives the stream ending early. A lifecycle action (enable, restart) ends the Router stream by
+        // design (A29 case 3), so the stream is opened again from the last cursor until `seconds` have passed. Every segment's end
+        // reason is kept; a stream that cannot be opened again within the window throws, so a short window is never judged as complete.
+        async observeResuming(seconds, during = null) {
+            const container = await world.monitorContainer();
+            const deadline = Date.now() + seconds * 1000;
+            const segments = [];
+            const records = [];
+            let hello = null;
+            let after = null;
+            const loop = (async () => {
+                let refused = 0;
+                while (Date.now() < deadline - 1000) {
+                    const left = Math.max(2, Math.round((deadline - Date.now()) / 1000));
+                    const answer = await world.probe(container, { method: 'GET', query: `?follow=1${after ? `&after=${after}` : ''}`, mode: 'stream', maxSeconds: left, maxRecords: 100000, project: true });
+                    const first = answer.first || {};
+                    if (!answer.ok || first.status !== 200) {
+                        segments.push({ after, status: first.status ?? null, code: first.code || '', ended: 'not-opened' });
+                        refused += 1;
+                        if (refused > 10) throw new Error(`the stream could not be opened again after ${after}: ${JSON.stringify(answer).slice(0, 300)}`);
+                        await sleep(3000);
+                        continue;
+                    }
+                    refused = 0;
+                    hello = hello || first.hello;
+                    records.push(...first.records);
+                    segments.push({ after, status: 200, ended: first.ended ?? null, records: first.records.length, lastCursor: first.lastCursor });
+                    after = first.lastCursor || after;
+                    if (first.ended === 'deadline') return;
+                    await sleep(1000);
+                }
+            })();
+            let duringResult = null;
+            if (during) {
+                await sleep(3000);
+                duringResult = await during();
+            }
+            await loop;
+            if (!segments.some((segment) => segment.status === 200)) throw new Error('the stream did not open');
+            world.saveStream({ records, hello, lastCursor: after, ended: segments.at(-1)?.ended ?? null, segments });
+            return { records, hello, lastCursor: after, segments, duringResult };
         },
         async routerPid() { return box.boxReadRouterPid(); },
         // CPU and memory of a process and every descendant, sampled inside the Box (see probes/proc-sample.mjs). pid 0 measures

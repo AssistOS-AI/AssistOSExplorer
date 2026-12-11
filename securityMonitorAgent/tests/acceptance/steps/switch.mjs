@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, raisedAgain } from '../lib/checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, newProgramsVerdict, raisedAgain } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { aboutExe, aboutPath, countsOf, findProgram, fingerprintOf, idOf, programsOf, tagOf, touchedSince } from './common.mjs';
 
@@ -233,7 +233,7 @@ export async function A16(ctx, { world, admin, user }) {
     const before = Date.now();
     const highBefore = (await world.status(session)).openFindings?.high;
     let outcomes;
-    const obs = await world.observe(150, async () => {
+    const obs = await world.observeResuming(150, async () => {
         const restart = await session.marketplace({ action: 'restart_agent', agentRef: world.ref('strictAgent') });
         await sleep(20_000);
         const disable = await session.marketplace({ action: 'disable_agent', agentRef: ref });
@@ -241,15 +241,13 @@ export async function A16(ctx, { world, admin, user }) {
         const enable = await session.marketplace({ action: 'enable_agent', agentRef: ref });
         outcomes = { restart: restart.status, disable: disable.status, enable: enable.status };
         return outcomes;
-    }, {});
+    });
     world.forget('strictAgent'); world.forget('plainAgent');
     ctx.writeJson('marketplace-statuses', outcomes || {});
     await ctx.check('[1] no program is ever reported with owner "unknown", and every program of a new container is attributed from its first sighting', () => {
         const unknown = programsOf(obs.records).filter((p) => p.owner?.kind === 'unknown');
         if (unknown.length) return `${unknown.length} programs with owner unknown, first: ${JSON.stringify(unknown[0]).slice(0, 200)}`;
-        const started = obs.records.filter((r) => r.t === 'started' && r.program?.owner?.agent && [world.ref('strictAgent'), ref].includes(r.program.owner.agent));
-        if (!started.length) return 'no program of the restarted or re-enabled agents was seen: the lifecycle actions did not run';
-        if (started.some((r) => r.program.owner.kind !== 'agent')) return 'a first sighting was not attributed to its agent';
+        return newProgramsVerdict(obs.records, [world.ref('strictAgent'), ref]);
     });
     await ctx.check('[3] zero High findings appear during the lifecycle actions, and the open High count of the status does not rise', async () => {
         const newHigh = (await world.allFindings(session)).filter((f) => f.severity === 'high' && f.firstAt >= before);

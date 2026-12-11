@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
 import { wouldBeMasked } from '../steps/common.mjs';
@@ -129,4 +129,18 @@ test('B0: two instances of one agent pass with the same container name; the same
     assert.match(differentInstancesVerdict(f(ref, 'i1', undefined), f(ref, 'i2', 'g2')), /no instance id or no enable generation/);
     assert.match(differentInstancesVerdict(f(ref, 'i1', 'g1'), f('secmonFixture/strictAgent', 'i2', 'g2')), /not about the same agent/);
     assert.match(differentInstancesVerdict(f(undefined, 'i1', 'g1'), f(undefined, 'i2', 'g2')), /not about the same agent/);
+});
+
+test('A16: a new program of each agent (started or a later snapshot) passes; opening-snapshot programs, changed records, one missing agent or a pending owner fail', () => {
+    const strict = 'secmonFixture/strictAgent';
+    const plain = 'secmonFixture/plainAgent';
+    const p = (pid, start, agent, kind = 'agent') => ({ pid, start, gen: 1, owner: { kind, agent } });
+    const opening = [{ t: 'hello' }, { t: 'snapshot', programs: [p(1, 10, strict), p(2, 20, plain)] }];
+    const agents = [strict, plain];
+    assert.equal(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }, { t: 'snapshot', programs: [p(1, 10, strict), p(4, 40, plain)] }], agents), undefined);
+    assert.match(newProgramsVerdict([...opening, { t: 'changed', program: p(1, 10, strict) }, { t: 'changed', program: p(2, 20, plain) }], agents), /no new program of secmonFixture\/strictAgent and secmonFixture\/plainAgent/, 'the official run: only changed records of known programs');
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }], agents), /no new program of secmonFixture\/plainAgent was seen/);
+    assert.match(newProgramsVerdict([...opening, { t: 'snapshot', programs: [p(1, 10, strict), p(2, 20, plain)] }], agents), /no new program/, 'a later snapshot of the same programs is not new');
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }, { t: 'started', program: p(4, 40, plain, 'pending') }], agents), /not attributed as kind "agent"/);
+    assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(1, 11, strict) }, { t: 'started', program: p(2, 21, plain) }].slice(0), agents) ?? 'pass', /pass/, 'a reused pid with a new start time is a new program');
 });

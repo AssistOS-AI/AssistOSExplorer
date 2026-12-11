@@ -74,6 +74,32 @@ export function differentInstancesVerdict(stale, current) {
     return undefined;
 }
 
+// A16 [1]: the programs of each restarted or re-enabled agent's NEW container must be seen and attributed. A program is new when its
+// (pid, start) is not in the opening snapshot (the snapshot parts before the first other record). The Router announces a new program
+// with a `started` record, or lists it only in a later snapshot when a snapshot is pending for its owner (Phase 0 contract, the
+// `started` row: an unknown program in a snapshot is new), so both count. `changed` records are about programs already announced.
+export function newProgramsVerdict(records, agents) {
+    const key = (p) => `${p.pid}.${p.start}`;
+    const opening = new Set();
+    let index = 0;
+    for (; index < records.length; index += 1) {
+        const record = records[index];
+        if (record.t === 'hello') continue;
+        if (record.t !== 'snapshot') break;
+        for (const p of record.programs || []) opening.add(key(p));
+    }
+    const fresh = [];
+    for (const record of records.slice(index)) {
+        const programs = record.t === 'started' && record.program ? [record.program] : record.t === 'snapshot' ? (record.programs || []) : [];
+        for (const p of programs) if (agents.includes(p.owner?.agent) && !opening.has(key(p))) fresh.push(p);
+    }
+    const missing = agents.filter((agent) => !fresh.some((p) => p.owner.agent === agent));
+    if (missing.length) return `no new program of ${missing.join(' and ')} was seen after the lifecycle actions (${opening.size} programs in the opening snapshot, ${fresh.length} new ones of the other agents)`;
+    const wrong = fresh.filter((p) => p.owner?.kind !== 'agent');
+    if (wrong.length) return `${wrong.length} new programs of the agents were not attributed as kind "agent" at their first sighting, first: ${JSON.stringify(wrong[0]).slice(0, 200)}`;
+    return undefined;
+}
+
 // A5 [3]: the finding must be about the revision this run posted.
 export const isForeignPolicyOf = (finding, revision) => finding.rule === 'foreign-policy' && (finding.facts?.revision === revision || finding.event === `revision:${revision}`);
 
