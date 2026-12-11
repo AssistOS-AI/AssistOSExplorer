@@ -1,7 +1,16 @@
 {
+  "toolWorkers": {
+    "securityMonitorReads": {
+      "command": "node",
+      "args": ["tools/security_monitor_tool_worker.mjs"],
+      "cwd": "/code",
+      "size": 1
+    }
+  },
   "tools": [
     {
       "name": "security_monitor_status_get",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Status Get",
       "description": "Read stream health, coverage gaps, deployment support, storage state and counts for the health banner, and the open findings by severity for the alert indicator.",
       "command": "sh",
@@ -24,6 +33,7 @@
     },
     {
       "name": "security_monitor_findings_list",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Findings List",
       "description": "List findings, most severe and most recent first.",
       "command": "sh",
@@ -81,6 +91,7 @@
     },
     {
       "name": "security_monitor_finding_get",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Finding Get",
       "description": "Read one finding.",
       "command": "sh",
@@ -176,6 +187,7 @@
     },
     {
       "name": "security_monitor_agents_list",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Agents List",
       "description": "List every agent the monitor has seen with its switch, mode, exceptions and learning state.",
       "command": "sh",
@@ -310,6 +322,7 @@
     },
     {
       "name": "security_monitor_programs_list",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Programs List",
       "description": "List the known programs of one agent.",
       "command": "sh",
@@ -384,6 +397,7 @@
     },
     {
       "name": "security_monitor_settings_get",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Settings Get",
       "description": "Read the monitor settings.",
       "command": "sh",
@@ -468,6 +482,7 @@
     },
     {
       "name": "security_monitor_audit_list",
+      "worker": "securityMonitorReads",
       "title": "Security Monitor Audit List",
       "description": "Read the audit trail.",
       "command": "sh",

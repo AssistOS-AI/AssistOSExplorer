@@ -9,6 +9,8 @@ summary: Defines administrator authorization, the admin tools and their audit, t
 
 [Security Monitor](wiki.html#definition-security-monitor) exposes its controls only to a verified administrator, and keeps stop power outside the agent. Alerts are findings on the admin page and an open-findings indicator on the Explorer account-menu entry. This version sends no e-mail.
 
+The local read worker and the standalone tool script must each authorize the current invocation before sending its arguments to the core. On a worker call the configured tool name, the per-call tool environment and the envelope must agree. Each call must use its own administrator identity and IPC connection.
+
 ## Core Content
 
 ### Authorization and tools

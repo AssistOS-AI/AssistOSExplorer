@@ -111,6 +111,12 @@ test('an administrator gets a clear error while the core is not reachable', asyn
 test('mcp-config.json: every tool is tagged admin, maps TOOL_NAME to its own name and has a handler', async () => {
     const config = JSON.parse(await fs.readFile(path.join(agentRoot, 'mcp-config.json'), 'utf8'));
     const names = config.tools.map((tool) => tool.name);
+    const pooled = config.tools.filter((tool) => tool.worker);
+    const readNames = ['status_get', 'findings_list', 'finding_get', 'agents_list', 'programs_list', 'settings_get', 'audit_list'];
+    assert.deepEqual(pooled.map((tool) => tool.name).sort(), readNames.map((name) => 'security_monitor_' + name).sort());
+    assert.ok(pooled.every((tool) => tool.worker === 'securityMonitorReads' && tool.timeoutMs === 30000 && tool.cwd === '/code'));
+    assert.equal(config.toolWorkers.securityMonitorReads.size, 1);
+
     assert.equal(new Set(names).size, names.length);
     for (const tool of config.tools) {
         assert.deepEqual(tool.tags, ['admin'], tool.name);
