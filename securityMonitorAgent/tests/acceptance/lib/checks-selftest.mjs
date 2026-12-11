@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict, probeCurrentMonitor, resumeVerdict, cleanToolsVerdict } from './checks.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
 import { wouldBeMasked } from '../steps/common.mjs';
@@ -143,4 +143,28 @@ test('A16: a new program of each agent (started or a later snapshot) passes; ope
     assert.match(newProgramsVerdict([...opening, { t: 'snapshot', programs: [p(1, 10, strict), p(2, 20, plain)] }], agents), /no new program/, 'a later snapshot of the same programs is not new');
     assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(3, 30, strict) }, { t: 'started', program: p(4, 40, plain, 'pending') }], agents), /not attributed as kind "agent"/);
     assert.match(newProgramsVerdict([...opening, { t: 'started', program: p(1, 11, strict) }, { t: 'started', program: p(2, 21, plain) }].slice(0), agents) ?? 'pass', /pass/, 'a reused pid with a new start time is a new program');
+});
+
+test('A29 resolves the replacement monitor and rejects empty or failed resumes', async () => {
+    let name = 'old';
+    const used = [];
+    const world = { monitorContainer: async () => name, probe: async (container) => { used.push(container); return { ok: true, first: { status: 200, ended: 'closed', lastCursor: 'e.1', records: [{ t: 'started' }] } }; } };
+    const ended = await probeCurrentMonitor(world, {});
+    name = 'new';
+    const resumed = await probeCurrentMonitor(world, {});
+    assert.deepEqual(used, ['old', 'new']);
+    assert.equal(resumeVerdict(ended, resumed), undefined);
+    assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, records: [{ t: 'hello' }] } }), /no data/);
+    assert.match(resumeVerdict({ ok: true, first: { status: 200, ended: 'read-error', lastCursor: 'e.1' } }, resumed), /did not end/);
+    assert.match(resumeVerdict(ended, { ok: false }), /did not connect/);
+});
+
+test('A34 clean controls require known writability, slow sighting and the appropriate findings', () => {
+    const base = { writable: false, slowSighted: true, quickSighted: false, fresh: [] };
+    assert.equal(cleanToolsVerdict(base), undefined);
+    assert.match(cleanToolsVerdict({ ...base, writable: undefined }), /unknown/);
+    assert.match(cleanToolsVerdict({ ...base, slowSighted: false }), /not seen/);
+    assert.match(cleanToolsVerdict({ ...base, fresh: [{ rule: 'R8', severity: 'high' }] }), /findings/);
+    assert.match(cleanToolsVerdict({ ...base, writable: true }), /no Low/);
+    assert.equal(cleanToolsVerdict({ ...base, writable: true, fresh: [{ rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } }] }), undefined);
 });

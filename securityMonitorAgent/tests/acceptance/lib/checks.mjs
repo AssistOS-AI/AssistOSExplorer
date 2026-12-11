@@ -106,3 +106,24 @@ export const isForeignPolicyOf = (finding, revision) => finding.rule === 'foreig
 // A6 and A23: the holder of the environment canary must run and carry the variable with a non-empty value of the expected shape. The
 // value never goes on a command line, so only its constant prefix is matched. This is the shell text that runs in the container.
 export const holderScript = (name, prefix) => `kill -0 "$1" 2>/dev/null && tr "\\0" "\\n" < "/proc/$1/environ" | grep -q "^${name}=${prefix}[A-Za-z0-9]"`;
+
+// Resolve the monitor for each connection: a disable/enable may replace its container name.
+export async function probeCurrentMonitor(world, options) {
+    return world.probe(await world.monitorContainer(), options);
+}
+
+export function resumeVerdict(ended, resumed) {
+    if (!ended.ok || !ended.first?.lastCursor || ended.first?.status !== 200 || ended.first?.ended !== 'closed') return 'the original stream did not end with a cursor after the enable';
+    if (!resumed.ok || resumed.first?.status !== 200) return 'the resumed stream did not connect successfully';
+    const records = resumed.first?.records || [];
+    if (!records.some((r) => r.t !== 'hello')) return 'the resumed stream returned no data records';
+    const gaps = records.filter((r) => r.t === 'gap' && r.to - r.from > 5000);
+    return gaps.length ? `${gaps.length} gap records after the resume` : undefined;
+}
+
+export function cleanToolsVerdict({ writable, slowSighted, quickSighted, fresh }) {
+    if (typeof writable !== 'boolean') return 'code writability is unknown';
+    if (!slowSighted) return 'the five-second tool was not seen in the stream';
+    if (!writable) return fresh.length ? `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}` : undefined;
+    return toolsVerdict({ fresh, quickSighted }).problem || undefined;
+}

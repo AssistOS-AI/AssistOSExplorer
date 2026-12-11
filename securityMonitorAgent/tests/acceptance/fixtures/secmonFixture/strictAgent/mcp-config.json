@@ -43,6 +43,28 @@
       "env": {
         "TOOL_NAME": "fixture_slow"
       }
+    },
+    {
+      "name": "fixture_slow_marker",
+      "title": "Fixture slow marker tool",
+      "description": "A five-second inert marker tool for A34 scanner proof.",
+      "command": "sh",
+      "args": [
+        "tools/slow-marker.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "fixture_slow_marker"
+      }
     }
   ]
 }

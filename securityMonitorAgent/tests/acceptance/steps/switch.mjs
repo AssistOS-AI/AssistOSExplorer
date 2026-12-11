@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, newProgramsVerdict, raisedAgain } from '../lib/checks.mjs';
+import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, newProgramsVerdict, raisedAgain, resumeVerdict, probeCurrentMonitor } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { aboutExe, aboutPath, countsOf, findProgram, fingerprintOf, idOf, programsOf, tagOf, touchedSince } from './common.mjs';
 
@@ -280,6 +280,7 @@ export async function A29(ctx, { world, admin, ploinky }) {
     const countsOfTracked = async () => new Map((await trackedRows()).map((f) => [f.id, f.count]));
     const countsBefore = await countsOfTracked();
     if (countsBefore.size !== tracked.length) { ctx.record('FAIL', 'A29 setup', `${countsBefore.size} findings for ${tracked.length} planted programs`); return; }
+    ctx.writeJson('a29-counts-before', [...countsBefore].map(([id, count]) => ({ id, count })));
     const beforeRows = await trackedRows();
     const longRow = beforeRows.find((f) => f.program?.exe?.path === longPath);
     // DS002-runtime-and-storage.md:26 speaks of RUNNING programs: only the long program still runs in case 2, so only its finding may rise
@@ -334,22 +335,22 @@ export async function A29(ctx, { world, admin, ploinky }) {
         });
         // Read after the 20 s stream above, so the monitor has had time to judge the running programs again after it came back.
         countsAfterCase2 = await countsOfTracked();
+        ctx.writeJson('a29-counts-case2', [...countsAfterCase2].map(([id, count]) => ({ id, count })));
         const rises = [...countsBefore].map(([id, count]) => (countsAfterCase2.get(id) ?? NaN) - count);
         ctx.info('case 2 core restart', `${rises.some((r) => r > 0) ? 'counts rose by one: the core was restarted and judged the running programs again (DS002:26)' : 'counts did not move: no evidence that the core judged the programs again'}; rises ${JSON.stringify(rises)}`);
         await ctx.check(`[3] case 2: only the still-running long program's finding may rise, by at most ${CORE_RESTART_RISE} (a core restart, DS002-runtime-and-storage.md:26); the exited programs' counts stay, and no tracked program gets a second row`, () => raisedAgain(countsBefore, countsAfterCase2, 'case 2', case2Allowance, DS002_NOTE) || undefined);
     }
     // Case 3: enabling another agent while the stream is open ends the stream and it resumes from the cursor with no gap.
-    await ploinky.run(['disable', 'agent', await world.container('plainAgent').catch(() => '')]).catch(() => {});
+    await ploinky.run(['disable', 'agent', await world.container('plainAgent')]);
     world.forget('plainAgent');
-    const open = world.probe(monitor, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 60, project: true, maxRecords: 100000 });
+    const open = probeCurrentMonitor(world, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 60, project: true, maxRecords: 100000 });
     await sleep(8000);
     await ploinky.run(['enable', 'agent', world.ref('plainAgent')]);
     const ended = await open;
     await ctx.check('[1] case 3: the stream ends when another agent is enabled and resumes from the cursor with no gap', async () => {
-        if (ended.first?.ended === 'deadline') return 'the stream did not end by itself within 60 seconds of the enable';
-        const resumed = await world.probe(monitor, { method: 'GET', query: `?follow=1&after=${ended.first.lastCursor}`, mode: 'stream', maxSeconds: 10, project: true, maxRecords: 100000 });
-        const gaps = (resumed.first?.records || []).filter((r) => r.t === 'gap' && r.to - r.from > 5000);
-        if (gaps.length) return `${gaps.length} gap records after the resume`;
+        if (!ended.first?.lastCursor) return 'the ended stream returned no cursor';
+        const resumed = await probeCurrentMonitor(world, { method: 'GET', query: `?follow=1&after=${ended.first.lastCursor}`, mode: 'stream', maxSeconds: 10, project: true, maxRecords: 100000 });
+        return resumeVerdict(ended, resumed);
     });
     await ctx.check('[3] no duplicate rows, no raise after the reconnections, and the gap of case 2 is stored and shown', async () => {
         const status = await world.status(session);
@@ -358,7 +359,9 @@ export async function A29(ctx, { world, admin, ploinky }) {
         if (done && gapsShown < 1) return 'the status shows no coverage gap although case 2 caused one';
         // (1) Counts: after case 2 (where DS002-runtime-and-storage.md:26 allows one core-restart rise, checked above) case 3 must not move
         // any count, so the final counts must equal the counts after case 2.
-        const rise = raisedAgain(countsAfterCase2, await countsOfTracked(), 'case 3', 0, DS002_NOTE);
+        const finalCounts = await countsOfTracked();
+        ctx.writeJson('a29-counts-case3', [...finalCounts].map(([id, count]) => ({ id, count })));
+        const rise = raisedAgain(countsAfterCase2, finalCounts, 'case 3', 0, DS002_NOTE);
         if (rise) return rise;
         // (2) The store's UNIQUE (agent, rule, dedupe_key) cannot show a duplicate, so the identity is rebuilt from what the program is:
         // agent, rule, executable (sha256, else path), script (status, sha256, else path) and, for a refusal entry, which of the two

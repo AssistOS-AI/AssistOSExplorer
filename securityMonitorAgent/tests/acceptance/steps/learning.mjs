@@ -1,9 +1,10 @@
 // The preparation steps (P0 settings, P1 learning plants, P2 learned) and A3, A13, A15, A17, A18, A34, A35: what the monitor
 // does with the normal list, the modes and the learning windows, against real agents.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { toolsVerdict } from '../lib/checks.mjs';
+import { cleanToolsVerdict, toolsVerdict } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
 
@@ -90,7 +91,10 @@ export async function A3(ctx, { world, admin }) {
         await sleep(5000);
     }
     const after = await world.allFindings(session);
-    ctx.writeJson('a3-summary', { minutes, maxAgeMs: maxAge, disconnects, findingsBefore: before.length, findingsAfter: after.length });
+    const changed = after.filter((f) => !known.has(f.id) || f.count > known.get(f.id));
+    const safeText = (value) => String(value ?? '').replace(/[^a-zA-Z0-9_./-]/g, '?').slice(0, 100);
+    ctx.writeJson('a3-summary', { minutes, maxAgeMs: maxAge, disconnects, findingsBefore: before.length, findingsAfter: after.length,
+        changedTotal: changed.length, byRule: Object.fromEntries([...new Set(changed.map((f) => safeText(f.rule)))].map((rule) => [rule, changed.filter((f) => safeText(f.rule) === rule).length])), changed: changed.slice(0, 1000).map((f) => ({ id: f.id, rule: safeText(f.rule), agent: safeText(f.agent), severity: safeText(f.severity), beforeCount: known.get(f.id) ?? null, afterCount: f.count })) });
     await ctx.check(`[3] zero new findings and no repeat of an old one over ${label}`, () => {
         const fresh = after.filter((f) => !known.has(f.id));
         const repeated = after.filter((f) => known.has(f.id) && f.count > known.get(f.id));
@@ -304,6 +308,7 @@ export async function A34(ctx, { world, admin }) {
     });
     const sighted = (name) => programsOf(watched.records).some((p) => p.owner?.agent === ref && new RegExp(`tools/${name}\\.sh`).test(`${p.cmd?.text || ''} ${p.script?.path || ''}`));
     const quickSighted = sighted('quick');
+    const slowSighted = sighted('slow');
     ctx.info('sightings', `quick.sh ${quickSighted ? 'seen' : 'not seen'}, slow.sh ${sighted('slow') ? 'seen' : 'not seen'}`);
     await sleep(15_000);
     await ctx.check(writable === false
@@ -313,23 +318,38 @@ export async function A34(ctx, { world, admin }) {
         // dedupes against an earlier finding.
         const mine = touchedSince(before, prior);
         const fresh = (await world.allFindings(session)).filter((f) => f.agent === ref && mine(f) && /tools\/(quick|slow)\.sh/.test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
-        if (writable === false) {
-            if (fresh.length) return `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}`;
-            return;
+        if (writable === true) {
+            const verdict = toolsVerdict({ fresh, quickSighted });
+            if (verdict.info) ctx.info('quick tool', verdict.info);
         }
-        const verdict = toolsVerdict({ fresh, quickSighted });
-        if (verdict.info) ctx.info('quick tool', verdict.info);
-        return verdict.problem || undefined;
+        return cleanToolsVerdict({ writable, slowSighted, quickSighted, fresh });
     });
     const missing = await requireScanner(ctx, world, session);
-    if (missing) ctx.notRun('[4] the five-second tool\'s script is scanned', missing);
+    if (missing) ctx.notRun('[4] the five-second tool script is scanned', missing);
     else {
-        await ctx.check('[4] the five-second tool\'s script is scanned', async () => {
-            const finding = (await world.allFindings(session)).find((f) => f.agent === ref && /slow\.sh/.test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
-            if (!finding) return 'no finding or entry carries the slow tool';
-            const scan = (await session.tool('security_monitor_finding_get', { id: finding.id })).finding.scan;
-            if (!['clean', 'matched'].includes(scan?.state)) return `scan ${JSON.stringify(scan)}`;
-        });
+        // A separate marker tool preserves the unconditional clean negative control above. Change its task-owned source
+        // for each attempt so an old finding or scan cache entry cannot satisfy the positive control.
+        const source = path.join(ctx.config.workspace, ctx.config.fixtureRepo, 'strictAgent', 'tools', 'slow-marker.sh');
+        if (!fs.existsSync(source)) ctx.notRun('[4] the five-second tool script is scanned', 'the task-owned fixture source is unavailable');
+        else {
+            const original = fs.readFileSync(source, 'utf8');
+            const nonce = crypto.randomBytes(16).toString('hex');
+            try {
+                fs.writeFileSync(source, `${original}\n# ${nonce}\n`);
+                const strict = await world.container('strictAgent');
+                const sha = await world.sha256In(strict, '/code/tools/slow-marker.sh');
+                const expected = crypto.createHash('sha256').update(`${original}\n# ${nonce}\n`).digest('hex');
+                const priorIds = new Set((await world.allFindings(session)).map((f) => f.id));
+                await ctx.check('[4] the five-second marker tool script is scanned', async () => {
+                    if (sha !== expected) return 'the deployed marker does not match the fresh fixture';
+                    const observation = await world.observe(20, () => session.tool('fixture_slow_marker', {}, 'strictAgent'));
+                    if (!programsOf(observation.records).some((p) => p.owner?.agent === ref && p.script?.path === '/code/tools/slow-marker.sh')) return 'the marker tool was not sighted';
+                    const finding = await world.waitFinding(session, (f) => f.rule === 'R8' && f.agent === ref && f.facts?.which === 'script' && f.facts?.sha256 === sha && !priorIds.has(f.id), { timeoutMs: 60_000, label: 'fresh marker script scan' });
+                    if (finding.severity !== 'high') return `marker severity ${finding.severity}`;
+                    ctx.writeJson('a34-marker', { sha256: sha, findingId: finding.id, which: finding.facts?.which });
+                });
+            } finally { fs.writeFileSync(source, original); }
+        }
     }
     ctx.reserved('[3] local-llm: a stand-in that uses a full core for six minutes from its own process tree; no High R6 by default, R6 fires when enabled', 'The program must start from local-llm\'s own start program, which this run does not change (a stop or edit of an agent it did not create is not allowed), and local-llm is not part of every fresh Box. The R6 rule itself is covered by tests/rules.test.mjs (A20) and the "burn" order of the test agent.');
 }
