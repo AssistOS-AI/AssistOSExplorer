@@ -276,9 +276,17 @@ export async function A29(ctx, { world, admin, ploinky }) {
     const agentRef = world.ref('strictAgent');
     const tracked = [...names, longPath];
     for (const file of tracked) await world.waitFinding(session, aboutPath('R2', agentRef, file), { timeoutMs: 60_000, label: `the R2 finding of ${file}`, statuses: ['open', 'acknowledged', 'dismissed'] });
-    const countsOfTracked = async () => new Map((await world.allFindings(session)).filter((f) => f.agent === agentRef && f.rule === 'R2' && tracked.includes(f.program?.exe?.path)).map((f) => [f.id, f.count]));
+    // The rows of the tracked programs: every R2 row of the strict agent whose executable path is one of the planted paths. Each path must
+    // keep EXACTLY one row (a second row, for example a path-keyed row after a sha-keyed one, shows as a new id).
+    const trackedRows = async () => (await world.allFindings(session)).filter((f) => f.agent === agentRef && f.rule === 'R2' && tracked.includes(f.program?.exe?.path));
+    const countsOfTracked = async () => new Map((await trackedRows()).map((f) => [f.id, f.count]));
     const countsBefore = await countsOfTracked();
     if (countsBefore.size !== tracked.length) { ctx.record('FAIL', 'A29 setup', `${countsBefore.size} findings for ${tracked.length} planted programs`); return; }
+    const beforeRows = await trackedRows();
+    const longRow = beforeRows.find((f) => f.program?.exe?.path === longPath);
+    // DS002-runtime-and-storage.md:26 speaks of RUNNING programs: only the long program still runs in case 2, so only its finding may rise
+    // by one; the three `sleep 3` programs have exited and may not rise at all.
+    const case2Allowance = new Map([[longRow?.id, CORE_RESTART_RISE]]);
     await sleep(20_000);
     const replay = await world.probe(monitor, { method: 'GET', query: `?follow=1&after=${cursor}`, mode: 'stream', maxSeconds: 20, project: true, maxRecords: 100000 });
     await ctx.check('[1] case 1: after a 20 second disconnect every record arrives exactly once, in order and without a gap', () => {
@@ -297,7 +305,7 @@ export async function A29(ctx, { world, admin, ploinky }) {
         const sawStarts = names.filter((name) => numbered.some((r) => r.t === 'started' && r.program?.exe?.path === name));
         if (sawStarts.length !== names.length) return `only ${sawStarts.length} of ${names.length} planted programs were replayed as started`;
     });
-    await ctx.check('[3] case 1: the findings of the planted programs keep their counts after the reconnection (no replayed raise)', async () => {
+    await ctx.check('[3] case 1: counts stay stable while a second subscriber reconnects (the monitor\'s own core does not reconnect here, so this is not replay evidence), one row per planted program', async () => {
         const problem = raisedAgain(countsBefore, await countsOfTracked(), 'the reconnection', 0, DS002_NOTE);
         if (problem) return problem;
     });
@@ -330,7 +338,7 @@ export async function A29(ctx, { world, admin, ploinky }) {
         countsAfterCase2 = await countsOfTracked();
         const rises = [...countsBefore].map(([id, count]) => (countsAfterCase2.get(id) ?? NaN) - count);
         ctx.info('case 2 core restart', `${rises.some((r) => r > 0) ? 'counts rose by one: the core was restarted and judged the running programs again (DS002:26)' : 'counts did not move: no evidence that the core judged the programs again'}; rises ${JSON.stringify(rises)}`);
-        await ctx.check(`[3] case 2: each finding of the planted programs rises by at most ${CORE_RESTART_RISE} (a core restart, DS002-runtime-and-storage.md:26), never more`, () => raisedAgain(countsBefore, countsAfterCase2, 'case 2', CORE_RESTART_RISE, DS002_NOTE) || undefined);
+        await ctx.check(`[3] case 2: only the still-running long program's finding may rise, by at most ${CORE_RESTART_RISE} (a core restart, DS002-runtime-and-storage.md:26); the exited programs' counts stay, and no tracked program gets a second row`, () => raisedAgain(countsBefore, countsAfterCase2, 'case 2', case2Allowance, DS002_NOTE) || undefined);
     }
     // Case 3: enabling another agent while the stream is open ends the stream and it resumes from the cursor with no gap.
     await ploinky.run(['disable', 'agent', await world.container('plainAgent').catch(() => '')]).catch(() => {});
@@ -357,7 +365,9 @@ export async function A29(ctx, { world, admin, ploinky }) {
         // (2) The store's UNIQUE (agent, rule, dedupe_key) cannot show a duplicate, so the identity is rebuilt from what the program is:
         // agent, rule, executable (sha256, else path), script (status, sha256, else path) and, for a refusal entry, which of the two
         // (exe or script) the entry is about, as the suffix of the dedupe key says. Two rows with the same identity are a duplicate.
-        return duplicateIdentities(await world.allFindings(session)) || undefined;
+        // Scoped to the rows of this step's own programs: other rows of the store are legitimately distinct (a stop per `disabled-agent-running`,
+        // an `agent-image-changed` per change, name-only executables) and are not this check's subject.
+        return duplicateIdentities(await trackedRows()) || undefined;
     });
 }
 

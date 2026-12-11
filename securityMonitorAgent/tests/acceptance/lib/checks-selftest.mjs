@@ -12,7 +12,7 @@ import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
 import { wouldBeMasked } from '../steps/common.mjs';
 
-const row = (id, over = {}) => ({ id, agent: 'secmonFixture/strictAgent', rule: 'R2', severity: 'medium', dedupeKey: `k${id}`, program: { exe: { sha256: `sha${id}` } }, ...over });
+const row = (id, over = {}) => ({ id, agent: 'secmonFixture/strictAgent', rule: 'R2', severity: 'medium', dedupeKey: `k${id}`, program: { exe: { fingerprint: { sha256: `sha${id}` } } }, ...over });
 
 test('A29: a replayed raise (a count that went up across the reconnection) fails; an unchanged set passes', () => {
     assert.equal(raisedAgain(new Map([[1, 1], [2, 1]]), new Map([[1, 1], [2, 1]]), 'the reconnection'), null);
@@ -30,9 +30,23 @@ test('A29 counts (DS002:26): +1 after case 2 passes, +2 after case 2 fails, +1 a
     assert.match(raisedAgain(before, new Map([[1, 0], [2, 3]]), 'case 2', CORE_RESTART_RISE), /count 1 before case 2, 0 after/, 'a count that fell is not accepted');
 });
 
+test('A29 rows: a second row for a tracked program (a new id after a reconnection) fails, and so does a missing one', () => {
+    const before = new Map([[1, 1], [2, 1]]);
+    assert.match(raisedAgain(before, new Map([[1, 1], [2, 1], [7, 1]]), 'case 2', CORE_RESTART_RISE, DS002_NOTE), /finding 7 is a new row for a tracked program after case 2/);
+    assert.match(raisedAgain(before, new Map([[1, 1]]), 'case 2', 0), /finding 2: .*gone after/);
+});
+
+test('A29 allowance split (DS002:26 names running programs): the long program may rise by one in case 2, the exited ones may not', () => {
+    const before = new Map([[1, 1], [2, 1], [3, 1], [4, 1]]);
+    const allowance = new Map([[4, CORE_RESTART_RISE]]);
+    assert.equal(raisedAgain(before, new Map([[1, 1], [2, 1], [3, 1], [4, 2]]), 'case 2', allowance, DS002_NOTE), null);
+    assert.match(raisedAgain(before, new Map([[1, 2], [2, 1], [3, 1], [4, 2]]), 'case 2', allowance, DS002_NOTE), /finding 1: count 1 before case 2, 2 after \(allowed rise 0\)/);
+    assert.match(raisedAgain(before, new Map([[1, 1], [2, 1], [3, 1], [4, 3]]), 'case 2', allowance, DS002_NOTE), /finding 4: .*allowed rise 1/);
+});
+
 test('A29: two rows for one program identity fail; distinct programs and the exe/script entries of one program pass', () => {
     assert.equal(duplicateIdentities([row(1), row(2)]), null);
-    assert.match(duplicateIdentities([row(1), row(2, { dedupeKey: 'other', program: { exe: { sha256: 'sha1' } } })]), /more than one row/);
+    assert.match(duplicateIdentities([row(1), row(2, { dedupeKey: 'other', program: { exe: { fingerprint: { sha256: 'sha1' } } } })]), /more than one row/);
     const refusal = (id, kind) => row(id, { rule: 'scan-refused', dedupeKey: `exe=path:/usr/bin/dash|script=path:/x.sh|${kind}`, program: { exe: { path: '/usr/bin/dash' }, script: { status: 'found', path: '/x.sh' } } });
     assert.equal(duplicateIdentities([refusal(1, 'exe'), refusal(2, 'script')]), null, 'the exe and the script refusal are separate subjects');
     assert.match(duplicateIdentities([refusal(1, 'exe'), refusal(2, 'exe')]), /more than one row/);

@@ -3,11 +3,17 @@
 
 // A29 [3]: a finding that existed before a reconnection must not be raised again by it (the count must not move), and the store's own
 // unique key cannot show a duplicate, so the identity of a program is rebuilt from what it is.
-export function raisedAgain(before, after, label, maxRise = 0, note = '') {
+// `before` and `after` are Maps of finding id to count for the rows of the tracked programs. The SET of ids must not change (a new id is
+// a second row for a tracked program, a missing id a vanished one), and each count may rise by its allowance: a number for every id, or a
+// Map of id to allowance (an id that is not in the Map may not rise).
+export function raisedAgain(before, after, label, allowance = 0, note = '') {
+    const allowed = (id) => (typeof allowance === 'number' ? allowance : (allowance.get(id) ?? 0));
+    const tail = note ? ` ${note}` : '';
+    for (const id of after.keys()) if (!before.has(id)) return `finding ${id} is a new row for a tracked program after ${label}: exactly one row per program is allowed${tail}`;
     for (const [id, count] of before) {
         const now = after.get(id);
         if (now === undefined) return `finding ${id}: count ${count} before ${label}, gone after`;
-        if (now < count || now - count > maxRise) return `finding ${id}: count ${count} before ${label}, ${now} after (allowed rise ${maxRise})${note ? ` ${note}` : ''}`;
+        if (now < count || now - count > allowed(id)) return `finding ${id}: count ${count} before ${label}, ${now} after (allowed rise ${allowed(id)})${tail}`;
     }
     return null;
 }
