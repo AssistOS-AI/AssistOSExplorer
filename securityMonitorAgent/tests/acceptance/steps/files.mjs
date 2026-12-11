@@ -2,6 +2,7 @@
 // agent's own process tree are started by the test agent's start program (an order file), everything else is planted by exec.
 import { MARKER } from '../lib/context.mjs';
 import { PROC_SAMPLE } from '../lib/world.mjs';
+import { holderScript } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { CASES, countsOf, fill, findProgram, fingerprintOf, handOver, idOf, programsOf, requireScanner, sameId, tagOf, touchedSince } from './common.mjs';
 
@@ -66,8 +67,8 @@ export async function A23(ctx, { world, admin, box }) {
     const holderPid = (await box.execInOk(strict, ['cat', '/tmp/secmon-a23-holder.pid'])).trim();
     // The holder must outlive the attached exec and really carry the variable, or "the canary is not in the stream" would be vacuous.
     if (!/^[0-9]+$/.test(holderPid)) throw new Error(`A23: the environment-canary holder pid file holds ${JSON.stringify(holderPid.slice(0, 40))}`);
-    const alive = await box.execIn(strict, ['sh', '-c', 'kill -0 "$1" 2>/dev/null && tr "\\0" " " < "/proc/$1/environ" | grep -c SECMON_CANARY=', 'sh', holderPid]);
-    if (alive.status !== 0) throw new Error('A23: the environment-canary holder is not running or lacks the variable (it did not outlive the exec session), so the check would prove nothing');
+    const alive = await box.execIn(strict, ['sh', '-c', holderScript('SECMON_CANARY', 'envcanary'), 'sh', holderPid]);
+    if (alive.status !== 0) throw new Error('A23: the environment-canary holder is not running or lacks the variable (it did not outlive the exec session or its value is empty), so the check would prove nothing');
     const cases = [];
     for (const entry of CASES.a23) {
         const file = fill(entry.path, { holderPid, tag: t });

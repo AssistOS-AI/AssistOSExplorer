@@ -4,8 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { ploinkyRowVerdict } from '../lib/checks.mjs';
 import { until } from '../lib/util.mjs';
-import { aboutPath, tagOf, wouldBeMasked } from './common.mjs';
+import { aboutPath, findProgram, programsOf, tagOf, wouldBeMasked } from './common.mjs';
 
 const HTML_ONE = '<script>window.__xss=1</script>';
 const HTML_TWO = '<img src=x onerror=window.__xss=1>';
@@ -51,20 +52,23 @@ export async function B0(ctx, { world, admin, box, ploinky }) {
         await world.plantSleep(await find(), file, 3000);
         protectedIds[key] = (await world.waitFinding(session, aboutPath('R2', agent, file), { timeoutMs: 40_000, label: `the finding of ${agent}` })).id;
     }
-    // A program started by `podman container exec <box>` has not always been in the Router's inventory (under diagnosis). When no finding
-    // of a ploinky-owned program appears, only this part is NOT_RUN: the setup file is still written, with `notRun.ploinky`, and the
-    // spec skips just the assertion about Ploinky's own row.
-    const notRun = {};
-    const ploinkyFile = await box.boxPlantSleep('b0p', 3000);
-    try {
-        protectedIds.ploinky = (await world.waitFinding(session, aboutPath('R2', 'ploinky', ploinkyFile), { timeoutMs: 40_000, label: 'the finding of Ploinky\'s own program' })).id;
-    } catch (error) {
-        notRun.ploinky = `no finding for a program Ploinky owns within 40 s: ${String(error?.message || error).slice(0, 200)}`;
-        ctx.notRun('the finding of Ploinky\'s own program', notRun.ploinky);
+    // Ploinky's own row. The program is planted INSIDE an open observation, so the stream says what the Router published, and the failure
+    // message says which link is missing. The deployed Router publishes Box-exec'd processes as owner "ploinky", origin "exec": the
+    // program must be in the stream with that owner and an R2 finding must follow; any other outcome FAILS B0 (no tolerance).
+    const ploinkyFile = names.ploinky;
+    const watched = await world.observe(45, async () => { await box.boxPlantSleep('b0p', 3000); });
+    ctx.writeJson('ploinky-sighting', { path: ploinkyFile, sightings: programsOf(watched.records).filter((p) => p.exe?.path === ploinkyFile).map((p) => ({ pid: p.pid, owner: p.owner?.kind, origin: p.origin })) });
+    const sighted = findProgram(watched.records, (p) => p.exe?.path === ploinkyFile);
+    let found = null;
+    if (sighted?.owner?.kind === 'ploinky') {
+        try { found = await world.waitFinding(session, aboutPath('R2', 'ploinky', ploinkyFile), { timeoutMs: 40_000, label: 'the finding of Ploinky\'s own program' }); } catch { found = null; }
     }
+    const verdict = ploinkyRowVerdict({ sighted, finding: found, file: ploinkyFile });
+    ctx.record(verdict.status, 'the finding of Ploinky\'s own program', verdict.detail);
+    if (found) protectedIds.ploinky = found.id;
     const setup = {
         runId: ctx.config.runId, agentRef: ref, staleFindingId: stale.id, currentFindingId: current.id, htmlFindingId: html.id,
-        protectedFindingIds: protectedIds, notRun, htmlStrings: [HTML_ONE, HTML_TWO],
+        protectedFindingIds: protectedIds, htmlStrings: [HTML_ONE, HTML_TWO],
         staleOwner: { container: stale.owner?.container, instance: stale.owner?.instance, enableGeneration: stale.owner?.enableGeneration },
         currentOwner: { container: current.owner?.container, instance: current.owner?.instance, enableGeneration: current.owner?.enableGeneration },
     };

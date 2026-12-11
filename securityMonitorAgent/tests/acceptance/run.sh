@@ -91,11 +91,12 @@ cmd_fixtures_enable() {
 }
 
 # Names of this run's own fixture containers, running or exited (`ps -a`), from the Box's nested engine. Only the exact names
-# ploinky_<fixture repo>_<fixture agent> with Ploinky's one suffix are kept; nothing else is ever listed for removal.
+# Ploinky gives them are kept: ploinky_<repo>_<agent>_<workspace folder name>_<8 hex of sha256 of the workspace path>
+# (lib/fixture-names.mjs, tested in lib/allowlist-selftest.mjs). Nothing else is ever listed for removal.
 fixture_containers() {
-    local agents_re="${FIXTURE_AGENTS_ALL// /|}"
+    # shellcheck disable=SC2086
     podman container exec --user podman "$SECMON_BOX_NAME" podman --cgroup-manager=cgroupfs ps -a --format '{{.Names}}' </dev/null \
-        | grep -E "^ploinky_${FIXTURE_REPO}_(${agents_re})(_[A-Za-z0-9]+)?\$" || true
+        | node "$HERE/lib/fixture-names.mjs" "$FIXTURE_REPO" "$SECMON_WORKSPACE" $FIXTURE_AGENTS_ALL
 }
 
 cmd_fixtures_teardown() {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createBox } from './box.mjs';
+import { filterFixtureContainers, fixtureContainerNames } from './fixture-names.mjs';
 import { createPloinky } from './ploinky.mjs';
 
 const config = {
@@ -38,4 +39,17 @@ test('Box: only the fixture containers, the monitor, RoboWork, Explorer and User
 test('Box: a protected Box cannot even be constructed', () => {
     assert.throws(() => createBox({ ...config, box: 'ploinky-box-file-parser-ccefd59995ab' }), /REFUSED/);
     assert.throws(() => createBox({ ...config, workspace: '/Users/danielsava/work/file-parser' }), /REFUSED/);
+});
+
+test('Teardown: only the exact Ploinky names of the fixture agents in this workspace are listed', () => {
+    const options = { repo: 'secmonFixture', workspace: '/Users/danielsava/work/testExplorerFresh', agents: ['strictAgent', 'plainAgent', 'grantAgent'] };
+    const real = 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10';
+    assert.equal(fixtureContainerNames(options)[1], real, 'the hash and the folder name are derived the way Ploinky derives them');
+    const own = fixtureContainerNames(options);
+    assert.deepEqual([...new Set(filterFixtureContainers([...own, real], options))].sort(), [...own].sort());
+    for (const near of ['ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a11', 'ploinky_secmonFixture_plainAgent_otherWorkspace_d8f88a10', 'ploinky_secmonFixtureX_plainAgent_testExplorerFresh_d8f88a10',
+        'ploinky_secmonFixture_otherAgent_testExplorerFresh_d8f88a10', 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10_x', 'xploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10',
+        'ploinky_AchillesIDE_explorer_testExplorerFresh_d8f88a10', 'ploinky_secmonFixture_plainAgent', 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10;rm']) {
+        assert.deepEqual(filterFixtureContainers([near], options), [], near);
+    }
 });

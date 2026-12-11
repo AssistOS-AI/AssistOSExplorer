@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { EXPLORER_ROOT } from '../lib/context.mjs';
+import { holderScript } from '../lib/checks.mjs';
 import { sleep, tapProblem, until } from '../lib/util.mjs';
 import { findProgram, tagOf } from './common.mjs';
 
@@ -57,8 +58,8 @@ export async function A6(ctx, { world, admin }) {
         await sleep(1500);
         const holderPid = (await world.box.execInOk(strict, ['cat', '/tmp/secmon-a6-holder.pid'])).trim();
         if (!/^[0-9]+$/.test(holderPid)) throw new Error(`A6: the environment-canary holder pid file holds ${JSON.stringify(holderPid.slice(0, 40))}`);
-        const alive = await world.box.execIn(strict, ['sh', '-c', 'kill -0 "$1" 2>/dev/null && tr "\\0" " " < "/proc/$1/environ" | grep -c SECMON_CANARY_ENV=', 'sh', holderPid]);
-        if (alive.status !== 0) throw new Error('A6: the environment-canary holder is not running (it did not outlive the exec session), so the check would prove nothing');
+        const alive = await world.box.execIn(strict, ['sh', '-c', holderScript('SECMON_CANARY_ENV', 'canenv'), 'sh', holderPid]);
+        if (alive.status !== 0) throw new Error('A6: the environment-canary holder is not running (it did not outlive the exec session or its value is empty), so the check would prove nothing');
     });
     const second = await world.observe(15, null, { query: `?follow=1&after=${first.lastCursor}` });
     const all = JSON.stringify([...first.records, ...second.records]);

@@ -4,8 +4,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, isForeignPolicyOf, raisedAgain } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
-import { aboutExe, findProgram, fingerprintOf, idOf, programsOf, tagOf } from './common.mjs';
+import { aboutExe, aboutPath, countsOf, findProgram, fingerprintOf, idOf, programsOf, tagOf, touchedSince } from './common.mjs';
 
 const hasAgent = (ref) => (program) => program?.owner?.agent === ref;
 
@@ -132,9 +133,13 @@ export async function A5(ctx, { world, admin, box, ploinky }) {
     if ((await world.status(session)).policy?.off?.length) { ctx.notRun('[3] foreign holder and foreign policy', 'an agent is switched off: a foreign policy would switch its monitoring on for a moment'); return; }
     const holder = world.ref('grantAgent');
     await ctx.check('[3] when another holder appears the monitor raises a High finding', async () => {
+        // This run's finding: new, or one an earlier run raised that this enable updated (a later lastAt and a higher count).
+        const prior = countsOf(await world.allFindings(session));
+        const since = Date.now();
         await ploinky.run(['enable', 'agent', holder]);
         world.forget('grantAgent');
-        const finding = await world.waitFinding(session, (f) => f.rule === 'foreign-grant-holder' && f.agent === holder, { timeoutMs: 120_000, label: 'the foreign-grant-holder finding' });
+        const mine = touchedSince(since, prior);
+        const finding = await world.waitFinding(session, (f) => f.rule === 'foreign-grant-holder' && f.agent === holder && mine(f), { timeoutMs: 120_000, label: 'the foreign-grant-holder finding' });
         if (finding.severity !== 'high') return `severity ${finding.severity}`;
     });
     await ctx.check('[3] a switch list that is not the monitor\'s raises a High finding', async () => {
@@ -150,7 +155,7 @@ export async function A5(ctx, { world, admin, box, ploinky }) {
         const answer = await world.probe(grantContainer, { method: 'POST', body: { action: 'policy', revision, off: current.off || [], scanPrivateHome: current.scanPrivateHome || [] }, mode: 'once' });
         ctx.writeJson('foreign-policy-answer', { status: answer.first?.status, code: answer.first?.code });
         if (answer.first?.status !== 200) return `the foreign holder's list was answered ${answer.first?.status} ${answer.first?.code || ''}`;
-        const finding = await world.waitFinding(session, (f) => f.rule === 'foreign-policy', { timeoutMs: 180_000, label: 'the foreign-policy finding' });
+        const finding = await world.waitFinding(session, (f) => isForeignPolicyOf(f, revision), { timeoutMs: 180_000, label: `the foreign-policy finding of revision ${revision}` });
         if (finding.severity !== 'high') return `severity ${finding.severity}`;
     });
     // The extra holder is this run's own agent: it goes away again.
@@ -263,6 +268,17 @@ export async function A29(ctx, { world, admin, ploinky }) {
     if (!cursor) { ctx.notRun('A29', 'the first connection returned no cursor'); return; }
     const names = [1, 2, 3].map((n) => `/tmp/secmon-${tagOf(ctx, 'a29')}-${n}`);
     for (const name of names) await world.plantUnique(strict, name, name, { argv: ['3'] });
+    // One program that keeps running across the reconnections of cases 1 and 2.
+    const longPath = `/tmp/secmon-${tagOf(ctx, 'a29')}-long`;
+    await world.plantUnique(strict, longPath, longPath, { argv: ['1500'] });
+    // The findings of these programs, and their counts before any reconnection: a program that is seen again after a reconnection must
+    // not raise its finding a second time (the replayed or re-snapshotted sighting is the same program).
+    const agentRef = world.ref('strictAgent');
+    const tracked = [...names, longPath];
+    for (const file of tracked) await world.waitFinding(session, aboutPath('R2', agentRef, file), { timeoutMs: 60_000, label: `the R2 finding of ${file}`, statuses: ['open', 'acknowledged', 'dismissed'] });
+    const countsOfTracked = async () => new Map((await world.allFindings(session)).filter((f) => f.agent === agentRef && f.rule === 'R2' && tracked.includes(f.program?.exe?.path)).map((f) => [f.id, f.count]));
+    const countsBefore = await countsOfTracked();
+    if (countsBefore.size !== tracked.length) { ctx.record('FAIL', 'A29 setup', `${countsBefore.size} findings for ${tracked.length} planted programs`); return; }
     await sleep(20_000);
     const replay = await world.probe(monitor, { method: 'GET', query: `?follow=1&after=${cursor}`, mode: 'stream', maxSeconds: 20, project: true, maxRecords: 100000 });
     await ctx.check('[1] case 1: after a 20 second disconnect every record arrives exactly once, in order and without a gap', () => {
@@ -281,6 +297,10 @@ export async function A29(ctx, { world, admin, ploinky }) {
         const sawStarts = names.filter((name) => numbered.some((r) => r.t === 'started' && r.program?.exe?.path === name));
         if (sawStarts.length !== names.length) return `only ${sawStarts.length} of ${names.length} planted programs were replayed as started`;
     });
+    await ctx.check('[3] case 1: the findings of the planted programs keep their counts after the reconnection (no replayed raise)', async () => {
+        const problem = raisedAgain(countsBefore, await countsOfTracked(), 'the reconnection', 0, DS002_NOTE);
+        if (problem) return problem;
+    });
     // Case 2: every subscriber away for two minutes. The monitor is a subscriber that this run did not create.
     const lastBefore = replay.first?.lastCursor || cursor;
     const done = await ctx.gate('a29-all-subscribers-away', [
@@ -292,6 +312,10 @@ export async function A29(ctx, { world, admin, ploinky }) {
         '  4. wait until the Security Monitor is ready again (status page shows the stream connected)',
         `Cursor to check: ${lastBefore}`,
     ].join('\n'));
+    // Counts across case 2: the monitor was taken away and back, which restarts its core, and DS002-runtime-and-storage.md:26 documents that
+    // a core restart judges the running programs once more and raises the counts on existing findings by one (not fixed in this
+    // version). So each tracked finding may rise by AT MOST one here, never more; cases 1 and 3 allow no rise at all.
+    let countsAfterCase2 = await countsOfTracked();
     if (done) {
         const after = await world.probe(await world.monitorContainer(), { method: 'GET', query: `?follow=1&after=${lastBefore}`, mode: 'stream', maxSeconds: 20, project: true, maxRecords: 100000 });
         await ctx.check('[1] case 2: a gap record with the real interval, then a fresh snapshot', () => {
@@ -302,6 +326,11 @@ export async function A29(ctx, { world, admin, ploinky }) {
             if (!(gap.to - gap.from >= 100_000)) return `the gap covers ${gap.to - gap.from} ms, expected about two minutes`;
             if (snapshot < 0 || snapshot < records.indexOf(gap)) return 'no snapshot after the gap';
         });
+        // Read after the 20 s stream above, so the monitor has had time to judge the running programs again after it came back.
+        countsAfterCase2 = await countsOfTracked();
+        const rises = [...countsBefore].map(([id, count]) => (countsAfterCase2.get(id) ?? NaN) - count);
+        ctx.info('case 2 core restart', `${rises.some((r) => r > 0) ? 'counts rose by one: the core was restarted and judged the running programs again (DS002:26)' : 'counts did not move: no evidence that the core judged the programs again'}; rises ${JSON.stringify(rises)}`);
+        await ctx.check(`[3] case 2: each finding of the planted programs rises by at most ${CORE_RESTART_RISE} (a core restart, DS002-runtime-and-storage.md:26), never more`, () => raisedAgain(countsBefore, countsAfterCase2, 'case 2', CORE_RESTART_RISE, DS002_NOTE) || undefined);
     }
     // Case 3: enabling another agent while the stream is open ends the stream and it resumes from the cursor with no gap.
     await ploinky.run(['disable', 'agent', await world.container('plainAgent').catch(() => '')]).catch(() => {});
@@ -316,18 +345,19 @@ export async function A29(ctx, { world, admin, ploinky }) {
         const gaps = (resumed.first?.records || []).filter((r) => r.t === 'gap' && r.to - r.from > 5000);
         if (gaps.length) return `${gaps.length} gap records after the resume`;
     });
-    await ctx.check('[3] no duplicate rows, and the gap of case 2 is stored and shown', async () => {
+    await ctx.check('[3] no duplicate rows, no raise after the reconnections, and the gap of case 2 is stored and shown', async () => {
         const status = await world.status(session);
         const gapsShown = status.coverage?.gaps?.length ?? 0;
         ctx.info('gaps in the last 24 hours', String(gapsShown));
         if (done && gapsShown < 1) return 'the status shows no coverage gap although case 2 caused one';
-        const findings = await world.allFindings(session);
-        // The store's own key, as the list returns it: UNIQUE (agent, rule, dedupe_key). A key built from the published program fields is
-        // not the same thing (the list withholds some paths), so rows that differ only there looked like duplicates.
-        if (findings.some((f) => typeof f.dedupeKey !== 'string')) return 'the findings list does not return dedupeKey, so duplicates cannot be judged';
-        const keys = findings.map((f) => `${f.agent}|${f.rule}|${f.dedupeKey}`);
-        const duplicated = keys.filter((key, index) => keys.indexOf(key) !== index);
-        if (duplicated.length) return `${duplicated.length} duplicated finding keys, first ${duplicated[0]}`;
+        // (1) Counts: after case 2 (where DS002-runtime-and-storage.md:26 allows one core-restart rise, checked above) case 3 must not move
+        // any count, so the final counts must equal the counts after case 2.
+        const rise = raisedAgain(countsAfterCase2, await countsOfTracked(), 'case 3', 0, DS002_NOTE);
+        if (rise) return rise;
+        // (2) The store's UNIQUE (agent, rule, dedupe_key) cannot show a duplicate, so the identity is rebuilt from what the program is:
+        // agent, rule, executable (sha256, else path), script (status, sha256, else path) and, for a refusal entry, which of the two
+        // (exe or script) the entry is about, as the suffix of the dedupe key says. Two rows with the same identity are a duplicate.
+        return duplicateIdentities(await world.allFindings(session)) || undefined;
     });
 }
 

@@ -1,0 +1,106 @@
+// Offline proof that the rewritten checks can fail: synthetic findings, records and environments go through the same functions the steps
+// use. It calls no Box, no Router and no network.   node --test lib/checks-selftest.mjs
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { CORE_RESTART_RISE, DS002_NOTE, duplicateIdentities, holderScript, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict } from './checks.mjs';
+import { filterFixtureContainers } from './fixture-names.mjs';
+import { programsOf } from './world.mjs';
+import { wouldBeMasked } from '../steps/common.mjs';
+
+const row = (id, over = {}) => ({ id, agent: 'secmonFixture/strictAgent', rule: 'R2', severity: 'medium', dedupeKey: `k${id}`, program: { exe: { sha256: `sha${id}` } }, ...over });
+
+test('A29: a replayed raise (a count that went up across the reconnection) fails; an unchanged set passes', () => {
+    assert.equal(raisedAgain(new Map([[1, 1], [2, 1]]), new Map([[1, 1], [2, 1]]), 'the reconnection'), null);
+    assert.match(raisedAgain(new Map([[1, 1], [2, 1]]), new Map([[1, 1], [2, 2]]), 'the reconnection'), /finding 2: count 1 before the reconnection, 2 after/);
+    assert.match(raisedAgain(new Map([[1, 1]]), new Map(), 'cases 2 and 3'), /after/, 'a finding that vanished is not an unchanged count');
+});
+
+test('A29 counts (DS002:26): +1 after case 2 passes, +2 after case 2 fails, +1 after case 1 or case 3 fails', () => {
+    const before = new Map([[1, 1], [2, 3]]);
+    assert.equal(raisedAgain(before, new Map([[1, 2], [2, 4]]), 'case 2', CORE_RESTART_RISE, DS002_NOTE), null, 'a core restart raises each count by one');
+    assert.equal(raisedAgain(before, new Map([[1, 1], [2, 3]]), 'case 2', CORE_RESTART_RISE, DS002_NOTE), null, 'and no rise is fine too');
+    assert.match(raisedAgain(before, new Map([[1, 3], [2, 3]]), 'case 2', CORE_RESTART_RISE, DS002_NOTE), /finding 1: count 1 before case 2, 3 after \(allowed rise 1\).*DS002-runtime-and-storage\.md:26/);
+    assert.match(raisedAgain(before, new Map([[1, 2], [2, 4]]), 'the reconnection', 0, DS002_NOTE), /finding 1: .*allowed rise 0/, 'case 1 allows no rise');
+    assert.match(raisedAgain(new Map([[1, 2]]), new Map([[1, 3]]), 'case 3', 0, DS002_NOTE), /allowed rise 0/, 'case 3 allows no rise over the counts after case 2');
+    assert.match(raisedAgain(before, new Map([[1, 0], [2, 3]]), 'case 2', CORE_RESTART_RISE), /count 1 before case 2, 0 after/, 'a count that fell is not accepted');
+});
+
+test('A29: two rows for one program identity fail; distinct programs and the exe/script entries of one program pass', () => {
+    assert.equal(duplicateIdentities([row(1), row(2)]), null);
+    assert.match(duplicateIdentities([row(1), row(2, { dedupeKey: 'other', program: { exe: { sha256: 'sha1' } } })]), /more than one row/);
+    const refusal = (id, kind) => row(id, { rule: 'scan-refused', dedupeKey: `exe=path:/usr/bin/dash|script=path:/x.sh|${kind}`, program: { exe: { path: '/usr/bin/dash' }, script: { status: 'found', path: '/x.sh' } } });
+    assert.equal(duplicateIdentities([refusal(1, 'exe'), refusal(2, 'script')]), null, 'the exe and the script refusal are separate subjects');
+    assert.match(duplicateIdentities([refusal(1, 'exe'), refusal(2, 'exe')]), /more than one row/);
+    assert.match(duplicateIdentities([{ ...row(1), dedupeKey: undefined }]), /does not return dedupeKey/);
+});
+
+test('A34: a sighted quick tool without a Low entry fails; an unsighted one is only information', () => {
+    const slow = { rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/slow.sh' } } };
+    const quick = { rule: 'code-script-low', severity: 'low', program: { script: { path: '/code/tools/quick.sh' } } };
+    assert.match(toolsVerdict({ fresh: [slow], quickSighted: true }).problem, /tools\/quick\.sh but no Low entry/);
+    const unsighted = toolsVerdict({ fresh: [slow], quickSighted: false });
+    assert.equal(unsighted.problem, null);
+    assert.match(unsighted.info, /not in the stream/);
+    assert.equal(toolsVerdict({ fresh: [slow, quick], quickSighted: true }).problem, null);
+    assert.match(toolsVerdict({ fresh: [quick], quickSighted: false }).problem, /five-second tool/);
+    assert.match(toolsVerdict({ fresh: [slow, { ...quick, severity: 'medium' }], quickSighted: true }).problem, /not Low/);
+});
+
+test('B0: a program seen as ploinky with no finding after it fails; so do a wrong owner and a program never seen; a finding passes', () => {
+    const file = '/tmp/secmon-outside-ab12cd34-b0p';
+    const seen = { owner: { kind: 'ploinky' }, origin: 'exec' };
+    assert.equal(ploinkyRowVerdict({ sighted: seen, finding: null, file }).status, 'FAIL');
+    assert.match(ploinkyRowVerdict({ sighted: seen, finding: null, file }).detail, /owner "ploinky".*no R2 finding followed/);
+    assert.match(ploinkyRowVerdict({ sighted: { owner: { kind: 'agent' } }, finding: null, file }).detail, /not "ploinky"/);
+    assert.match(ploinkyRowVerdict({ sighted: null, finding: null, file }).detail, /never showed the program/);
+    assert.equal(ploinkyRowVerdict({ sighted: seen, finding: { id: 9 }, file }).status, 'PASS');
+});
+
+test('B0: the planned paths survive the Router masking rule, and the old long name is caught', () => {
+    assert.deepEqual(wouldBeMasked(['/tmp/secmon-b0T124702Z-pusr', '/tmp/secmon-outside-ab12cd34-b0p']), []);
+    assert.equal(wouldBeMasked(['/tmp/secmon-b0T124702Z-protuserPersisto']).length, 1);
+});
+
+test('Teardown: real Ploinky names match; other repo, other agent, other workspace folder and an extra suffix do not', () => {
+    const options = { repo: 'secmonFixture', workspace: '/Users/danielsava/work/testExplorerFresh', agents: ['strictAgent', 'plainAgent', 'grantAgent'] };
+    const real = 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a10';
+    assert.deepEqual(filterFixtureContainers([real], options), [real]);
+    for (const near of ['ploinky_otherRepo_plainAgent_testExplorerFresh_d8f88a10', 'ploinky_secmonFixture_otherAgent_testExplorerFresh_d8f88a10',
+        'ploinky_secmonFixture_plainAgent_otherFolder_d8f88a10', `${real}_extra`, `${real}x`, 'ploinky_secmonFixture_plainAgent_testExplorerFresh_d8f88a11']) {
+        assert.deepEqual(filterFixtureContainers([near], options), [], near);
+    }
+});
+
+test('A5 [3]: a foreign-policy finding of another revision is rejected, this run\'s revision is accepted', () => {
+    assert.equal(isForeignPolicyOf({ rule: 'foreign-policy', facts: { revision: 41 } }, 42), false);
+    assert.equal(isForeignPolicyOf({ rule: 'foreign-policy', facts: { revision: 42 } }, 42), true);
+    assert.equal(isForeignPolicyOf({ rule: 'foreign-policy', event: 'revision:42' }, 42), true);
+    assert.equal(isForeignPolicyOf({ rule: 'foreign-grant-holder', facts: { revision: 42 } }, 42), false);
+});
+
+test('A6 and A23: the holder check fails on an empty value, a missing variable and a dead pid, and passes on a real value', () => {
+    const run = (name, prefix, environ, pid = String(process.pid)) => {
+        const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'secmon-holder-')), 'environ');
+        fs.writeFileSync(file, environ);
+        const script = holderScript(name, prefix).replace('/proc/$1/environ', file);
+        return spawnSync('sh', ['-c', script, 'sh', pid]).status;
+    };
+    assert.equal(run('SECMON_CANARY_ENV', 'canenv', 'A=1\0SECMON_CANARY_ENV=canenva1b2c3\0B=2\0'), 0);
+    assert.notEqual(run('SECMON_CANARY_ENV', 'canenv', 'A=1\0SECMON_CANARY_ENV=\0'), 0, 'an empty value');
+    assert.notEqual(run('SECMON_CANARY_ENV', 'canenv', 'A=1\0'), 0, 'no variable');
+    assert.notEqual(run('SECMON_CANARY_ENV', 'canenv', 'SECMON_CANARY_ENV=other123\0'), 0, 'a value of another shape');
+    assert.notEqual(run('SECMON_CANARY', 'envcanary', 'SECMON_CANARY=envcanaryT1\0', '999999999'), 0, 'a pid that is not running');
+    assert.equal(run('SECMON_CANARY', 'envcanary', 'SECMON_CANARY=envcanaryT1\0'), 0);
+});
+
+test('Stream join: a fingerprint record is joined to its program, and is not invented for another', () => {
+    const p = { pid: 5, start: 1, gen: 1, exe: { path: '/x' } };
+    const joined = programsOf([{ t: 'started', program: p }, { t: 'fingerprint', id: { pid: 5, start: 1, gen: 1 }, which: 'exe', sha256: 'ab', bytes: 3 }, { t: 'fingerprint', id: { pid: 6, start: 1, gen: 1 }, which: 'exe', sha256: 'zz' }]);
+    assert.equal(joined[0].exe.fingerprint.sha256, 'ab');
+    assert.equal(p.exe.fingerprint, undefined, 'the record itself is not changed');
+});

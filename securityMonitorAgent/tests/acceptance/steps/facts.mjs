@@ -216,6 +216,7 @@ export async function A27(ctx, { world, admin }) {
         const sameProgram = third.records.filter((r) => r.t === 'changed' && r.program && r.program.pid === program.pid && r.program.start === program.start);
         if (sameProgram.some((r) => r.program.gen !== program.gen)) return 'the exec generation changed';
         const mine = sameProgram.filter((r) => r.what === 'arguments');
+        if (mine.length < 1) return `no argument-rewrite record in 75 seconds (${sameProgram.length} other changed records): the rewrite was not reported, so the rate proves nothing`;
         if (mine.length > 2) return `${mine.length} argument-rewrite records in 75 seconds`;
         const sha = fingerprintOf(third.records, idOf(program), 'exe')?.sha256;
         if (!sha) return 'no executable fingerprint';

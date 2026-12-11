@@ -3,8 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { toolsVerdict } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
-import { countsOf, findProgram, requireScanner, tagOf, touchedSince } from './common.mjs';
+import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
 
 const learningState = async (session, ref) => (await session.tool('security_monitor_agents_list', {})).agents.find((row) => row.agent === ref)?.learning;
 
@@ -282,8 +283,14 @@ export async function A34(ctx, { world, admin }) {
     ctx.info('codeWritableByAgents', String(writable));
     const prior = countsOf(await world.allFindings(session));
     const before = Date.now();
-    await session.tool('fixture_quick', {}, 'strictAgent');
-    await session.tool('fixture_slow', {}, 'strictAgent');
+    // Both tools run inside an open observation, so the stream says whether each program was sighted at all.
+    const watched = await world.observe(30, async () => {
+        await session.tool('fixture_quick', {}, 'strictAgent');
+        await session.tool('fixture_slow', {}, 'strictAgent');
+    });
+    const sighted = (name) => programsOf(watched.records).some((p) => p.owner?.agent === ref && new RegExp(`tools/${name}\\.sh`).test(`${p.cmd?.text || ''} ${p.script?.path || ''}`));
+    const quickSighted = sighted('quick');
+    ctx.info('sightings', `quick.sh ${quickSighted ? 'seen' : 'not seen'}, slow.sh ${sighted('slow') ? 'seen' : 'not seen'}`);
     await sleep(15_000);
     await ctx.check(writable === false
         ? '[3] where the code condition holds: no "new program" finding for either tool'
@@ -296,13 +303,9 @@ export async function A34(ctx, { world, admin }) {
             if (fresh.length) return `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}`;
             return;
         }
-        const bad = fresh.filter((f) => f.severity !== 'low');
-        if (bad.length) return `not Low: ${bad.map((f) => `${f.rule}/${f.severity}`).join(', ')}`;
-        // The five-second tool is always sampled; the 200 ms quick tool can fall between two one-second samples (as A13 notes), so it
-        // is required only when it was sighted at all.
-        const lowFor = (name) => fresh.filter((f) => f.rule === 'code-script-low' && new RegExp(`tools/${name}\\.sh`).test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
-        if (!lowFor('slow').length) return `no Low entry for the five-second tool: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`;
-        if (!lowFor('quick').length) ctx.info('quick tool', 'not sighted: a 200 ms tool can fall between two one-second samples; the five-second tool was required and found');
+        const verdict = toolsVerdict({ fresh, quickSighted });
+        if (verdict.info) ctx.info('quick tool', verdict.info);
+        return verdict.problem || undefined;
     });
     const missing = await requireScanner(ctx, world, session);
     if (missing) ctx.notRun('[4] the five-second tool\'s script is scanned', missing);

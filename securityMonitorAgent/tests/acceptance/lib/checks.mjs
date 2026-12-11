@@ -1,0 +1,61 @@
+// The decisions of the checks that were rewritten after the rehearsals, as pure functions, so that lib/checks-selftest.mjs can show with
+// synthetic records that each of them can FAIL. A function returns a problem text (the check fails with it) or null.
+
+// A29 [3]: a finding that existed before a reconnection must not be raised again by it (the count must not move), and the store's own
+// unique key cannot show a duplicate, so the identity of a program is rebuilt from what it is.
+export function raisedAgain(before, after, label, maxRise = 0, note = '') {
+    for (const [id, count] of before) {
+        const now = after.get(id);
+        if (now === undefined) return `finding ${id}: count ${count} before ${label}, gone after`;
+        if (now < count || now - count > maxRise) return `finding ${id}: count ${count} before ${label}, ${now} after (allowed rise ${maxRise})${note ? ` ${note}` : ''}`;
+    }
+    return null;
+}
+// DS002-runtime-and-storage.md line 26: "A core restart judges the running programs once more, which raises the counts on existing findings
+// by one. This behavior is not fixed in this version." So across a reconnection that did not restart the core (A29 cases 1 and 3) the
+// counts must not move, and across the one that took the monitor away and back (case 2) each may rise by at most one.
+export const CORE_RESTART_RISE = 1;
+export const DS002_NOTE = '(DS002-runtime-and-storage.md:26: only a core restart may raise a count, by one)';
+export function findingIdentity(f) {
+    return [f.agent, f.rule, f.program?.exe?.sha256 || f.program?.exe?.fingerprint?.sha256 || f.program?.exe?.path || '',
+        f.program?.script?.status || '', f.program?.script?.fingerprint?.sha256 || f.program?.script?.path || '', /\|(exe|script)$/.exec(f.dedupeKey || '')?.[1] || ''].join('|');
+}
+
+export function duplicateIdentities(findings) {
+    if (findings.some((f) => typeof f.dedupeKey !== 'string')) return 'the findings list does not return dedupeKey, so the entry kind cannot be judged';
+    const seen = new Map();
+    const duplicates = [];
+    for (const f of findings) {
+        const key = findingIdentity(f);
+        if (seen.has(key)) duplicates.push(`${seen.get(key)} and ${f.id} (${key.slice(0, 160)})`); else seen.set(key, f.id);
+    }
+    return duplicates.length ? `${duplicates.length} program identities with more than one row, first: ${duplicates[0]}` : null;
+}
+
+// A34 [3]: the five-second tool needs its Low entry; the quick tool needs one when the stream showed it, and is excused (INFO) only when
+// the stream never showed it. `fresh` are the findings about the tools that this step caused.
+export function toolsVerdict({ fresh, quickSighted }) {
+    const lowFor = (name) => fresh.filter((f) => f.rule === 'code-script-low' && new RegExp(`tools/${name}\\.sh`).test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
+    const bad = fresh.filter((f) => f.severity !== 'low');
+    if (bad.length) return { problem: `not Low: ${bad.map((f) => `${f.rule}/${f.severity}`).join(', ')}`, info: null };
+    if (!lowFor('slow').length) return { problem: `no Low entry for the five-second tool: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`, info: null };
+    if (quickSighted && !lowFor('quick').length) return { problem: `the stream showed tools/quick.sh but no Low entry exists for it: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`, info: null };
+    return { problem: null, info: quickSighted ? null : 'not in the stream: a 200 ms tool can fall between two one-second samples; the five-second tool was required and found' };
+}
+
+// B0, Ploinky's own row: the stream is the witness. Seen as "ploinky" and no finding followed is a failure, and so is any other
+// owner and so is a program the stream never showed (the Router publishes Box-exec'd processes as ploinky/exec); the message says
+// which of these it was.
+export function ploinkyRowVerdict({ sighted, finding, file }) {
+    if (!sighted) return { status: 'FAIL', detail: `the stream never showed the program planted at ${file}, so the Router did not publish it and no finding can exist` };
+    if (sighted.owner?.kind !== 'ploinky') return { status: 'FAIL', detail: `the program at ${file} is in the stream with owner ${JSON.stringify(sighted.owner?.kind)}, not "ploinky"` };
+    if (!finding) return { status: 'FAIL', detail: `the stream shows ${file} with owner "ploinky" (origin ${sighted.origin}) but no R2 finding followed within the wait` };
+    return { status: 'PASS', detail: '' };
+}
+
+// A5 [3]: the finding must be about the revision this run posted.
+export const isForeignPolicyOf = (finding, revision) => finding.rule === 'foreign-policy' && (finding.facts?.revision === revision || finding.event === `revision:${revision}`);
+
+// A6 and A23: the holder of the environment canary must run and carry the variable with a non-empty value of the expected shape. The
+// value never goes on a command line, so only its constant prefix is matched. This is the shell text that runs in the container.
+export const holderScript = (name, prefix) => `kill -0 "$1" 2>/dev/null && tr "\\0" "\\n" < "/proc/$1/environ" | grep -q "^${name}=${prefix}[A-Za-z0-9]"`;
