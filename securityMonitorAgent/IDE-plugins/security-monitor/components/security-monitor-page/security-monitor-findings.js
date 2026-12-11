@@ -23,7 +23,8 @@ function role(root, name) {
 
 // Findings tab: the list, one selected finding in detail, its actions and its stop button.
 export class SecurityMonitorFindings {
-    constructor(root, { callMonitor, disable, setStatus = () => {}, schedule = setTimeout, unschedule = clearTimeout }) {
+    constructor(root, { callMonitor, disable, setStatus = () => {}, schedule = (callback, ms) => setTimeout(callback, ms), unschedule = (timer) => clearTimeout(timer) }) {
+        // A browser's timers throw "Illegal invocation" when called as methods of this object, so the defaults call them plainly.
         this.root = root;
         this.callMonitor = callMonitor;
         this.disable = disable;

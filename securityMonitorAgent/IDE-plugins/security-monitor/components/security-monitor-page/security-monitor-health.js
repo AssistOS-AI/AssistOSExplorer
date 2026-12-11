@@ -8,7 +8,8 @@ const BANNER_TICK_MS = 1_000;
 // The health banner above the tabs. The status is polled; the banner is redrawn every second from the last answer,
 // so the age of the stream keeps counting between polls. Screen readers hear it only when a condition appears or goes.
 export class SecurityMonitorHealth {
-    constructor(root, { callMonitor, now = () => Date.now(), schedule = setTimeout, unschedule = clearTimeout }) {
+    constructor(root, { callMonitor, now = () => Date.now(), schedule = (callback, ms) => setTimeout(callback, ms), unschedule = (timer) => clearTimeout(timer) }) {
+        // A browser's timers throw "Illegal invocation" when called as methods of this object, so the defaults call them plainly.
         this.root = root;
         this.callMonitor = callMonitor;
         this.now = now;
