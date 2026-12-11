@@ -202,16 +202,30 @@ export async function A18(ctx, { world, admin, ploinky, box }) {
         if (after?.imageId !== owner0?.imageId || after?.imageRef !== owner0?.imageRef) return `image facts changed: ${JSON.stringify({ before: owner0?.imageId, after: after?.imageId })}`;
     });
     // 2. An administrator's Reinstall opens a one-hour window.
+    // The evidence says which link of the chain broke when no window opens: the whole Marketplace answer, whether the container was
+    // replaced, the owner record the stream published AFTER the Reinstall (with its lastReinstall), and the raw window with the read time.
     const idBefore = await idNow();
+    const reinstallAt = Date.now();
     const reinstall = await session.marketplace({ action: 'reinstall_agent', agentRef: ref });
-    ctx.writeJson('reinstall-answer', { status: reinstall.status, error: reinstall.body?.error });
-    await waitContainerChange(idBefore).catch(() => {});
+    try {
+        ctx.writeJson('reinstall-answer', { at: new Date(reinstallAt).toISOString(), status: reinstall.status, body: reinstall.body });
+    } catch {
+        // The evidence writer refuses anything that looks like a credential; keep what decides the check.
+        ctx.writeJson('reinstall-answer', { at: new Date(reinstallAt).toISOString(), status: reinstall.status, ok: reinstall.body?.ok, action: reinstall.body?.action, error: reinstall.body?.error, bodyKeys: Object.keys(reinstall.body || {}) });
+    }
+    const replaced = await waitContainerChange(idBefore).then(() => true, () => false);
+    if (!replaced) ctx.info('Reinstall container', `the container ${idBefore.slice(0, 12)} was not replaced within 240 s of the Reinstall`);
     await sleep(20_000);
+    const afterReinstall = await world.observe(8);
+    const ownerAfter = findProgram(afterReinstall.records, (p) => p.owner?.agent === ref)?.owner;
+    const windowAfter = await windowOf();
+    ctx.writeJson('after-reinstall', { readAt: new Date().toISOString(), containerReplaced: replaced, owner: ownerAfter || null, window: windowAfter || null });
     await ctx.check(`[3] an administrator's Reinstall opens a learning window of ${relearn} minutes`, async () => {
-        if (reinstall.status >= 400) return `the Marketplace answered ${reinstall.status}`;
-        const learning = await windowOf();
-        if (learning?.state !== 'learning' || learning.reason !== 'admin-reinstall') return `window ${JSON.stringify(learning)}`;
-        if (!nearly(learning.until, relearn)) return `the window ends in ${Math.round((learning.until - Date.now()) / 60000)} minutes`;
+        if (reinstall.status !== 200 || reinstall.body?.ok !== true) return `the Marketplace answered ${reinstall.status} with ok ${JSON.stringify(reinstall.body?.ok)}: ${JSON.stringify(reinstall.body?.error || '')}`;
+        const learning = windowAfter;
+        const why = `window ${JSON.stringify(learning)}; owner.lastReinstall after the Reinstall ${JSON.stringify(ownerAfter?.lastReinstall ?? null)}; container replaced ${replaced}`;
+        if (learning?.state !== 'learning' || learning.reason !== 'admin-reinstall') return why;
+        if (!nearly(learning.until, relearn)) return `the window ends in ${Math.round((learning.until - Date.now()) / 60000)} minutes; ${why}`;
     });
     // 3. "Learn again" opens a window and is in the audit trail.
     await session.tool('security_monitor_agent_learn_again', { agent: ref });
