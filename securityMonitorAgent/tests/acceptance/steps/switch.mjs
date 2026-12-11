@@ -1,4 +1,4 @@
-// A4, A5, A9 (HTTP), A16, A29, A39: the per-agent switch, the grant, the stale-target refusal, attribution and reconnection,
+// A4, A5, A9 (HTTP), A16, A29 (and A39, out of scope): the per-agent switch, the grant, the stale-target refusal, attribution and reconnection,
 // against the real Router. Every stream and file call is made from inside a container (see probes/private-call.mjs).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -371,29 +371,9 @@ export async function A29(ctx, { world, admin, ploinky }) {
     });
 }
 
-export async function A39(ctx, { world, admin }) {
-    const session = await admin();
-    const ref = world.ref('plainAgent');
-    const sha = ctx.config.fixtureCommit || '<the commit of the fixture repository>';
-    const done = await ctx.gate('a39-canary', [
-        'A39 needs an agent that runs as a canary container. Ploinky canary rollouts need a pinned commit and a share, so this is the operator\'s step.',
-        `From the test workspace, with the lsof guard first on PATH, run (the commit is the HEAD of the fixture repository, ${sha}):`,
-        `  ploinky canary start ${ref} --commit <40-hex commit> --share 10`,
-        'Wait until `ploinky canary status` shows the canary container running. Leave it running until this step has read the stream.',
-        'Afterwards abort it: ploinky canary abort ' + ref,
-    ].join('\n'));
-    if (!done) return;
-    const obs = await world.observe(20);
-    await ctx.check('[1] the canary container\'s programs are attributed to the agent and marked canary', () => {
-        const canary = programsOf(obs.records).filter((p) => p.owner?.agent === ref && p.owner?.canary === true);
-        if (!canary.length) return 'no program of the agent is marked canary';
-    });
-    await ctx.check('[1] pasta is owner ploinky and nothing is unknown', () => {
-        const all = programsOf(obs.records);
-        const unknown = all.filter((p) => p.owner?.kind === 'unknown');
-        if (unknown.length) return `${unknown.length} programs with owner unknown`;
-        const pasta = all.filter((p) => p.name === 'pasta' || p.exe?.path?.endsWith('/pasta'));
-        if (pasta.some((p) => p.owner?.kind !== 'ploinky')) return 'a pasta program is not owned by ploinky';
-        if (!pasta.length) ctx.info('pasta', 'no pasta process was in the sample; the first half was checked');
-    });
+// A39 is OUT OF SCOPE by the owner's decision of 2026-12-11: the agent canary branch is parked indefinitely. It is not in `all`
+// (lib/matrix.mjs), and run by name it only records that, with no gate, no Ploinky command and no stream read. The gate version of
+// this step is in commit ce17646b.
+export async function A39(ctx) {
+    ctx.info('out of scope', 'OUT OF SCOPE (owner, 2026-12-11): agent canary rollouts are parked indefinitely; nothing was run and nothing is asserted');
 }

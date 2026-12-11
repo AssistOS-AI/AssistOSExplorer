@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { MATRIX, MATRIX_IDS, ORDER } from './matrix.mjs';
+import { MATRIX, MATRIX_IDS, ORDER, OUT_OF_SCOPE } from './matrix.mjs';
 import { REGISTRY } from '../steps/index.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -54,9 +54,11 @@ for (const entry of MATRIX) {
 for (const id of MATRIX_IDS) if (!Object.hasOwn(REGISTRY, id)) note(`${id} has no step in the registry`);
 const preparation = ['P0', 'P1', 'P2', 'B0', 'B1', 'A23stall'];
 for (const key of Object.keys(REGISTRY)) if (!MATRIX_IDS.includes(key) && !preparation.includes(key)) note(`registry step ${key} is not in the matrix`);
-// B1 runs by hand after the browser spec and A23stall only on the owner's opt-in: `all` includes neither.
-const manual = ['B1', 'A23stall'];
-if (JSON.stringify([...ORDER].sort()) !== JSON.stringify(Object.keys(REGISTRY).filter((key) => !manual.includes(key)).sort())) note('ORDER does not list every registry step (except B1 and A23stall) exactly once');
+// B1 runs by hand after the browser spec and A23stall only on the owner's opt-in: `all` includes neither. Out-of-scope steps are never in it.
+const manual = ['B1', 'A23stall', ...OUT_OF_SCOPE];
+if (JSON.stringify(OUT_OF_SCOPE) !== JSON.stringify(['A39'])) note(`expected exactly A39 out of scope (owner, 2026-12-11), found ${OUT_OF_SCOPE.join(',') || 'none'}`);
+for (const id of OUT_OF_SCOPE) if (ORDER.includes(id)) note(`${id} is out of scope and must not be in ORDER`);
+if (JSON.stringify([...ORDER].sort()) !== JSON.stringify(Object.keys(REGISTRY).filter((key) => !manual.includes(key)).sort())) note('ORDER does not list every registry step (except B1, A23stall and the out-of-scope steps) exactly once');
 if (new Set(ORDER).size !== ORDER.length) note('ORDER repeats a step');
 const document = path.join(HERE, '..', 'CHECK-MATRIX.md');
 if (fs.existsSync(document)) {

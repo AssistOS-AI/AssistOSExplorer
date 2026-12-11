@@ -18,6 +18,7 @@ const FLAG_TEXT = {
     scanner: 'the [4] parts need the scanner image in the monitor\'s manifest, otherwise NOT_RUN',
     browser: 'runs in the Playwright spec 99-security-monitor-admin.spec.mjs',
     fuse: 'the /dev/fuse stall fixture is reserved; its opt-in step is described in README.md',
+    'out-of-scope': 'OUT OF SCOPE by the owner (2026-12-11, agent canary parked indefinitely): not in `all`, never run, retried or waited for, not a gate and never a pass',
     'scanner:no': '',
     'gate:none': '',
 };
@@ -29,7 +30,7 @@ const lines = [
     '',
     'Generated from `lib/matrix.mjs` by `lib/render-matrix.mjs`; `lib/matrix-selftest.mjs` compares it with the plan\'s section 7, the step registry and the run order. Brackets are the plan\'s phases: [1] Ploinky inventory, [1b] disable precondition, [2a] image, [3] agent core, [4] scanner, [5] page, [6] AI, [7a] CSV Mail, [7b] notifier, [10] QA.',
     '',
-    'Result vocabulary of a run: PASS, FAIL, RESERVED (not run by design), DEFERRED (not run by the owner\'s decision of 2026-12-11 to leave the CSV Mail e-mail path out; the administrator sees alerts in the UI), NOT_RUN (a prerequisite or an operator gate is missing) and INFO. Only PASS counts as a pass. The exit status of the driver is 0 only when nothing failed and nothing is RESERVED, DEFERRED or NOT_RUN.',
+    'Result vocabulary of a run: PASS, FAIL, RESERVED (not run by design), DEFERRED (not run by the owner\'s decision of 2026-12-11 to leave the CSV Mail e-mail path out; the administrator sees alerts in the UI), NOT_RUN (a prerequisite or an operator gate is missing) and INFO. Only PASS counts as a pass. The exit status of the driver is 0 only when nothing failed and nothing is RESERVED, DEFERRED or NOT_RUN. A check marked OUT OF SCOPE (A39, the owner\'s decision of 2026-12-11: the agent canary branch is parked indefinitely) is not run at all, so it adds no result and does not hold a run open.',
     '',
     '| ID | Parts and how they are run | Step | What it asserts | Flags |',
     '| --- | --- | --- | --- | --- |',

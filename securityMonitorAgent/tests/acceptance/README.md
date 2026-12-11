@@ -98,7 +98,8 @@ A step that needs an action on something this run did not create does not do it.
 | `a29-all-subscribers-away` | A29 case 2 | Disable the monitor for two minutes and enable it again. |
 | `a18-manifest-image`, `a18-image-replaced`, `a18-agent-reinstall` | A18 | Name another image in the fixture manifest; tag another image under the same reference; run Reinstall from an agent that holds the lifecycle capability. |
 | `a36-start-order` | A36 | Start the monitor before the AI gateway is ready, then add a model. |
-| `a39-canary` | A39 | `ploinky canary start <fixture agent> --commit <sha> --share 10`. |
+
+A39 (a canary container's programs) is OUT OF SCOPE by the owner's decision of 2026-12-11: the agent canary branch is parked indefinitely. It is not in `all` or `full`, has no gate, is never retried and is not a pass, a failure or a pending part. Run by name it only records an INFO line. The NOT_RUN of the earlier runs stays in their evidence as it was.
 
 ## 5. Evidence
 

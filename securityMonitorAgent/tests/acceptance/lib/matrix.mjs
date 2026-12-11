@@ -13,6 +13,8 @@
 //   scanner        the [4] parts need the YARA scanner image in the monitor's manifest; without it they are NOT_RUN
 //   browser        runs in tests/smoke/specs/99-security-monitor-admin.spec.mjs
 //   fuse           the plan's /dev/fuse stall fixture (reserved, opt-in step written, never run here)
+//   out-of-scope   removed from acceptance by the owner (2026-12-11: the agent canary branch is parked indefinitely); not in `all`,
+//                  never run, retried or waited for, and never a pass
 export const MATRIX = [
     { id: 'A1', step: 'A1', parts: ['[1] live', '[3] live', '[5] data'], flags: [], asserts: 'a sleep copy under /tmp is reported with its path, dirWorldWritable and a fingerprint equal to sha256sum in the container; a High R2 finding within 10 s of the first sighting; the status counts it (openFindings.high equals the open High findings of the list, which is what the account-menu indicator shows)' },
     { id: 'A2', step: 'A2', parts: ['[1] live', '[4] live'], flags: ['scanner'], asserts: 'the marker script is eligible and its fingerprint equals the file; the bytes handed over hash to it; a High R8 finding within 30 s and an evidence copy whose SHA-256 equals the file' },
@@ -53,7 +55,7 @@ export const MATRIX = [
     { id: 'A36', step: 'A36', parts: ['[6] live'], flags: ['gate'], asserts: 'with SECMON_AI_MODEL set and the gateway started after the monitor: the model appears without restarting the monitor, is stored provider-qualified, and a call with it succeeds' },
     { id: 'A37', step: 'A37', parts: ['[2a] cib repo', '[4] live'], flags: ['scanner'], asserts: 'the monitor container runs the Security Monitor image as 1000:1000, yr --version works, the database is in the private home and the scanner is ok with a rule-set version' },
     { id: 'A38', step: 'A38', parts: ['[1] live on the Router', '[4] live'], flags: ['heavy', 'scanner'], asserts: 'a 200 MiB executable streams with Router growth below 64 MiB and the digest of the file; the monitor tree grows by less than 64 MiB, the scan result is for that digest and the scratch area is empty' },
-    { id: 'A39', step: 'A39', parts: ['[1] live'], flags: ['gate'], asserts: 'a canary container (operator gate: ploinky canary start): its programs are attributed to the agent and marked canary, pasta is owner ploinky, nothing is unknown' },
+    { id: 'A39', step: 'A39', parts: ['[1] out of scope'], flags: ['out-of-scope'], asserts: 'OUT OF SCOPE (owner, 2026-12-11): agent canary rollouts are parked indefinitely, so nothing is asserted. The plan\'s check was: a canary container\'s programs are attributed to the agent and marked canary, pasta is owner ploinky, nothing is unknown' },
 ];
 
 export const MATRIX_IDS = MATRIX.map((entry) => entry.id);
@@ -62,8 +64,12 @@ export const MATRIX_IDS = MATRIX.map((entry) => entry.id);
 export const ORDER = [
     'P0', 'P1', 'P2', 'A3',
     'A1', 'A2', 'A8', 'A21', 'A33', 'A6', 'A27', 'A22', 'A7', 'A23', 'A28', 'A17', 'A34', 'A35', 'A13', 'A15',
-    'A4', 'A9', 'A16', 'A18', 'A11', 'A31', 'A5', 'A29', 'A39', 'B0',
+    'A4', 'A9', 'A16', 'A18', 'A11', 'A31', 'A5', 'A29', 'B0',
     'A14', 'A20', 'A37', 'A24', 'A30', 'A38', 'A12', 'A36',
     // Deferred by the owner on 2026-12-11 (e-mail alerts): each only records DEFERRED.
     'A10a', 'A19', 'A32', 'A10b', 'A25', 'A26',
+    // Out of scope by the owner on 2026-12-11 (agent canary parked indefinitely): A39 is not run at all.
 ];
+
+// Steps the owner removed from acceptance. They stay in the matrix (the plan still names them) and in the registry, but never in ORDER.
+export const OUT_OF_SCOPE = MATRIX.filter((entry) => entry.flags.includes('out-of-scope')).map((entry) => entry.id);
