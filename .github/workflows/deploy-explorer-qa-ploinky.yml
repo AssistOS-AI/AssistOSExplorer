@@ -410,6 +410,7 @@ jobs:
           SOURCE="$GITHUB_WORKSPACE/.qa-scriptahub-source"
           AGENT_REPO=docker.io/assistos/scriptahub-agent
           ROBOTEAM_REPO=docker.io/assistos/roboteam-agent
+          FIREWALL_REPO=docker.io/assistos/security-firewall-agent
           source_git() { git -C "$SOURCE" "$@"; }
           HEAD_COMMIT="$(source_git rev-parse HEAD)"
           BRANCH="$(source_git symbolic-ref --short HEAD)"
@@ -422,6 +423,10 @@ jobs:
           }
           if ! AGENT_INDEX="$(index_digest "$AGENT_REPO:runtime")" || ! ROBOTEAM_INDEX="$(index_digest "$ROBOTEAM_REPO:runtime")"; then
             echo "::error::Published image indexes could not be read. Nothing was changed."
+            exit 1
+          fi
+          if ! FIREWALL_INDEX="$(index_digest "$FIREWALL_REPO:runtime")"; then
+            echo "::error::The Security Firewall image required by RoboTeam could not be resolved. The QA workspace was not changed."
             exit 1
           fi
           docker buildx imagetools inspect "$AGENT_REPO@$AGENT_INDEX" --format '{{json .Image}}' > "$RUNNER_TEMP/qa-scriptahub-agent-image.json"
@@ -555,9 +560,10 @@ jobs:
             printf 'SCRIPTA_AGENT_REVISION=%s\n' "$AGENT_REVISION"
             printf 'SCRIPTA_AGENT_INDEX=%s\n' "$AGENT_INDEX"
             printf 'SCRIPTA_ROBOTEAM_INDEX=%s\n' "$ROBOTEAM_INDEX"
+            printf 'QA_FIREWALL_INDEX=%s\n' "$FIREWALL_INDEX"
             printf 'SCRIPTA_DEPENDENCY_FINGERPRINT=%s\n' "$HEAD_FINGERPRINT"
           } >> "$GITHUB_ENV"
-          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX"
+          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Security Firewall $FIREWALL_REPO@$FIREWALL_INDEX"
 
       - name: Check out Bizanso
         uses: actions/checkout@v4
@@ -1844,38 +1850,43 @@ jobs:
           GRAPH_RUNTIMES="$GRAPH_RUNTIMES deep-proof-agent"
 
           # BEGIN QA ScriptaHub images
-          # Both images are pinned to registry indexes resolved on the runner. The generic RoboTeam tag may
+          # The three images are pinned to registry indexes resolved on the runner. The generic RoboTeam tag may
           # still name an older custom image, so it is always restored from the registry-resolved image.
           IMAGE_FREE_GIB="$(free_disk_gib)" || { echo "::error::Could not read free disk; repositories may already have changed."; exit 1; }
           if [ "$IMAGE_FREE_GIB" -lt $((DISK_MIN_FREE_GIB + SCRIPTA_AGENT_IMAGE_NEW_GIB)) ]; then
             echo "::error::Insufficient disk for the prepared agent image; repositories may already have changed, no image was pulled or restarted."
             exit 1
           fi
-          if ! printf '%s\n%s\n%s\n' "$SCRIPTA_AGENT_INDEX" "$SCRIPTA_ROBOTEAM_INDEX" "$SCRIPTA_AGENT_REVISION" | run_in_box 'set -eu
+          if ! printf '%s\n' "$SCRIPTA_AGENT_INDEX" "$SCRIPTA_ROBOTEAM_INDEX" "$QA_FIREWALL_INDEX" "$SCRIPTA_AGENT_REVISION" | run_in_box 'set -eu
           read -r agent_digest
           read -r robot_digest
+          read -r firewall_digest
           read -r revision
-          case "$agent_digest$robot_digest" in *[!a-z0-9:]*) exit 1 ;; esac
-          case "$agent_digest" in sha256:*) ;; *) exit 1 ;; esac
-          case "$robot_digest" in sha256:*) ;; *) exit 1 ;; esac
-          test "${#agent_digest}" -eq 71
-          test "${#robot_digest}" -eq 71
-          case "${agent_digest#sha256:}${robot_digest#sha256:}" in *[!0-9a-f]*) exit 1 ;; esac
+          for digest in "$agent_digest" "$robot_digest" "$firewall_digest"; do
+            case "$digest" in sha256:*) ;; *) exit 1 ;; esac
+            test "${#digest}" -eq 71
+            case "${digest#sha256:}" in *[!0-9a-f]*) exit 1 ;; esac
+          done
           agent=docker.io/assistos/scriptahub-agent@$agent_digest
           robot=docker.io/assistos/roboteam-agent@$robot_digest
+          firewall=docker.io/assistos/security-firewall-agent@$firewall_digest
           podman pull -q "$agent" > /dev/null
           podman pull -q "$robot" > /dev/null
+          podman pull -q "$firewall" > /dev/null
           test "$(podman image inspect --format "{{index .Labels \"org.opencontainers.image.revision\"}}" "$agent")" = "$revision"
           podman tag "$agent" docker.io/assistos/scriptahub-agent:runtime
+          podman tag "$firewall" docker.io/assistos/security-firewall-agent:runtime
           podman tag "$robot" docker.io/assistos/roboteam-agent:runtime
           printf "AGENT_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$agent")"
-          printf "ROBOTEAM_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$robot")"' > "$RUNNER_TEMP/qa-scriptahub-pull.txt"; then
+          printf "ROBOTEAM_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$robot")"
+          printf "FIREWALL_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$firewall")"' > "$RUNNER_TEMP/qa-scriptahub-pull.txt"; then
             echo "::error::Image preparation failed; images may have been pulled and runtime tags may have moved. Repositories may already have changed; no restart has occurred."
             exit 1
           fi
           AGENT_ID="$(sed -n 's/^AGENT_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
           ROBOTEAM_ID="$(sed -n 's/^ROBOTEAM_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
-          if [[ ! "$AGENT_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$ROBOTEAM_ID" =~ ^[0-9a-f]{64}$ ]]; then
+          FIREWALL_ID="$(sed -n 's/^FIREWALL_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
+          if [[ ! "$AGENT_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$ROBOTEAM_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$FIREWALL_ID" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Image IDs were not reported; images were pulled and tags may have moved. No restart has occurred."
             exit 1
           fi
@@ -1974,11 +1985,12 @@ jobs:
           qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.
-          if ! printf '%s\n%s\n%s\n' "$AGENT_ID" "$ROBOTEAM_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
+          if ! printf '%s\n' "$AGENT_ID" "$ROBOTEAM_ID" "$FIREWALL_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
           read -r agent_id
           read -r robot_id
+          read -r firewall_id
           read -r deepproof_id
-          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id" "ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do
+          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id" "ploinky_AchillesIDE_securityFirewallAgent_:$firewall_id" "ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do
             prefix=${spec%:*}; expected=${spec#*:}
             lines=$(podman ps --no-trunc --format "{{.Names}} {{.ImageID}}" | awk -v p="$prefix" "index(\$1,p)==1 {print \$2}")
             test "$(printf "%s\n" "$lines" | grep -c .)" -eq 1

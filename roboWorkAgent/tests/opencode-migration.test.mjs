@@ -103,7 +103,7 @@ test('native readiness waits for asynchronous history import before checking ses
     const binary = path.join(root, 'opencode.mjs');
     await fs.writeFile(binary, `#!${process.execPath}
 import http from 'node:http';
-if (process.argv[2] === 'service') process.exit(0);
+if (process.argv[2] === 'service') process.exit(143);
 let checks = 0;
 const server = http.createServer((req, res) => {
     let value;
@@ -115,7 +115,11 @@ const server = http.createServer((req, res) => {
 });
 server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
 `, { mode: 0o700 });
+    const serviceFile = path.join(root, '.config/opencode/service.json');
+    await fs.mkdir(path.dirname(serviceFile), { recursive: true });
+    await fs.writeFile(serviceFile, JSON.stringify({ disabled: false, port: 4321 }));
     await upgradeDatabase(binary, root, process.env, { sessions: ['ses_existing'] });
+    assert.deepEqual(JSON.parse(await fs.readFile(serviceFile, 'utf8')), { disabled: true, port: 4321 });
 });
 
 const exists = file => fs.lstat(file).then(() => true, () => false);

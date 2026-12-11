@@ -206,6 +206,25 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
     // administrator can still copy them with Save as. A workflow from a workspace file shows its path.
     const saveAsButton = document.querySelector('#workflowSaveAsButton');
     const source = document.querySelector('#workflowSource');
+    const securityFirewallSwitch = document.querySelector('#workflowSecurityFirewall');
+    const securityFirewallStatus = document.querySelector('#workflowSecurityFirewallStatus');
+    function showSecurityFirewall() {
+        if (!securityFirewallSwitch) return;
+        securityFirewallSwitch.checked = graph.securityFirewallEnabled !== false;
+        securityFirewallSwitch.disabled = !canAdmin || !graph.id;
+        securityFirewallStatus.textContent = securityFirewallSwitch.checked ? 'Checks user input before the robot starts.' : 'securityFirewall is disabled for this workflow.';
+    }
+    if (securityFirewallSwitch) securityFirewallSwitch.onchange = async () => {
+        const enabled = securityFirewallSwitch.checked;
+        const confirmed = enabled || confirm('Disable securityFirewall for this workflow? Future runs can receive user text and files without securityFirewall checks for malware or prohibited content.');
+        if (!confirmed) { showSecurityFirewall(); return; }
+        securityFirewallSwitch.disabled = true;
+        try {
+            const result = await api(`api/roboflow/workflows/${graph.id}/securityFirewall`, { method: 'PUT', body: { enabled, confirmed } });
+            graph.securityFirewallEnabled = result.enabled;
+        } catch (error) { showError(error); }
+        finally { showSecurityFirewall(); }
+    };
     const fileLocation = document.querySelector('#flowLocation');
     const folderPicker = saveAsButton && initScheduleFolderPicker({ api, input: fileLocation, prefix: 'flow', relative: true,
         returnFocus: saveAsButton, onSelect: location => save(location) });
@@ -747,6 +766,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
             source.hidden = !graph.source?.path;
             source.textContent = graph.source?.path ? `Source: ${graph.source.path}` : '';
         }
+        showSecurityFirewall();
         showTaskEditor(false); render();
         try { const result = await api('api/roboflow/skillsets'); catalog = result.skillsets; catalogLoaded = true; render(); if (result.diagnostics.length) message.textContent = result.diagnostics.map(item => item.message).join('\n'); } catch (error) { showError(error); }
         try { environments = (await api('api/roboflow/environments')).environments || []; renderTaskEditor(); } catch { environments = []; }

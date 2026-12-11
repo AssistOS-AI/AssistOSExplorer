@@ -51,8 +51,11 @@ export class ScheduleStore {
             if (graph.kind === 'default' ? !['terminal', 'browser', 'desktop'].includes(value.executionType) : input.executionType !== undefined) throw invalid('Execution mode is required only for Standard development');
             const timestamp = this.now(), now = new Date(timestamp).toISOString(), enabled = value.enabled ?? true;
             const configChanged = !current || current.enabled !== enabled || JSON.stringify(current.timing) !== JSON.stringify(timing);
+            const trustedObjective = Boolean(agentPrincipal) || (current?.untrustedObjective === false
+                && current.objective === objective && current.privateContext === privateContext);
             const record = { ...current, id: id || `cron_${crypto.randomBytes(12).toString('hex')}`, revision: (current?.revision || 0) + 1,
-                objective, privateContext, folder, workflowTypeId: graph.id, ...(graph.kind === 'default' ? { executionType: value.executionType } : {}), timing, enabled,
+                objective, privateContext, untrustedObjective: !trustedObjective, folder, workflowTypeId: graph.id,
+                ...(graph.kind === 'default' ? { executionType: value.executionType } : {}), timing, enabled,
                 ...(agentPrincipal ? { agentPrincipal, agentKey } : {}),
                 createdBy: current?.createdBy || createdBy, updatedBy: createdBy, ownerPrincipal: ownerPrincipal || null,
                 createdAt: current?.createdAt || now, updatedAt: now,

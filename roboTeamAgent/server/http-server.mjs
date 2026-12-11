@@ -490,6 +490,13 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
         sendJson(res, 201, { ok: true, workflow: await roboflow.createWorkflow(await readJsonBody(req)) });
         return true;
     }
+    const securityFirewallWorkflow = pathname.match(new RegExp(`^${WORKFLOW_PATH}/securityFirewall$`))?.[1];
+    if (securityFirewallWorkflow && req.method === 'PUT') {
+        if (!req[ACCESS].canAdmin) { sendError(res, 403, 'administrator role is required'); return true; }
+        if (!await roboflow.registry.get(securityFirewallWorkflow)) { sendError(res, 404, 'workflow not found'); return true; }
+        sendJson(res, 200, { ok: true, ...roboflow.securityFirewall.configure(securityFirewallWorkflow, await readJsonBody(req), signedOwner(req)) });
+        return true;
+    }
     const workflowId = pathname.match(new RegExp(`^${WORKFLOW_PATH}$`))?.[1];
     if (workflowId && req.method === 'PUT') {
         if (!isAdminActor(actor)) { sendError(res, 403, 'administrator role is required'); return true; }
@@ -507,7 +514,9 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
     }
     if (pathname === '/api/roboflow/flows' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        sendJson(res, 201, { ok: true, flow: await roboflow.startFlow({ ...body, createdBy: actor.id, ownerPrincipal: flowOwner(req, body) }) });
+        const ownerPrincipal = flowOwner(req, body);
+        const untrustedObjective = Boolean(ownerPrincipal || req.headers['x-roboteam-user-id']);
+        sendJson(res, 201, { ok: true, flow: await roboflow.startFlow({ ...body, untrustedObjective, createdBy: actor.id, ownerPrincipal }) });
         return true;
     }
     const eventsId = pathname.match(new RegExp(`^${FLOW_PATH}/events$`))?.[1];
@@ -515,11 +524,20 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
         await streamFlowEvents({ req, res, roboflow, flowId: eventsId, instanceId: url.searchParams.get('instanceId') || null });
         return true;
     }
+    const securityFirewallReviewId = pathname.match(new RegExp(`^${FLOW_PATH}/securityFirewall-review$`))?.[1];
+    if (securityFirewallReviewId && req.method === 'POST') {
+        if (!req[ACCESS].canAdmin) { sendError(res, 403, 'administrator role is required'); return true; }
+        const { decision } = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, flow: await roboflow.reviewSecurityFirewall(securityFirewallReviewId, decision, signedOwner(req)) });
+        return true;
+    }
     const flowId = pathname.match(new RegExp(`^${FLOW_PATH}$`))?.[1];
     if (flowId && req.method === 'GET') {
         const requested = String(url.searchParams.get('logs') || 'tail');
         const logMode = requested === 'full' ? 'full' : requested === 'none' ? 'none' : 'tail';
-        sendJson(res, 200, { ok: true, flow: await roboflow.getFlow(flowId, { logMode }) });
+        const canReviewSecurityFirewall = req[ACCESS].canAdmin;
+        const flow = await roboflow.getFlow(flowId, { logMode, includeSecurityFirewallContext: canReviewSecurityFirewall });
+        sendJson(res, 200, { ok: true, flow: { ...flow, canReviewSecurityFirewall } });
         return true;
     }
     const answerId = pathname.match(new RegExp(`^${FLOW_PATH}/human-input/answer$`))?.[1];
@@ -707,7 +725,7 @@ export function createRoboTeamServer(options) {
             }
             if (['/workflow-editor.js', '/workflow-board.js', '/workflow-routing.js', '/workflow-generator.js', '/workflow-editor.css',
                 '/flows.js', '/editor.js', '/generate.js', '/roboflow.js', '/roboflow.css', '/roboflow-api.js', '/workflow-execution.css', '/workflow-phase-list.js', '/workflow-execution-state.js', '/workflow-live-updates.js',
-                '/log-render.js', '/webchat-logs.js', '/robot-logs.js', '/robot-log-viewer.js', '/summary.js', '/conversation-skills.js', '/conversation-skills-model.js'].includes(pathname) && req.method === 'GET') return serveFile(req, res, publicDir, pathname.slice(1));
+                '/securityFirewall-review.js', '/log-render.js', '/webchat-logs.js', '/robot-logs.js', '/robot-log-viewer.js', '/summary.js', '/conversation-skills.js', '/conversation-skills-model.js'].includes(pathname) && req.method === 'GET') return serveFile(req, res, publicDir, pathname.slice(1));
             if (pathname === '/dashboard-tabs.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'dashboard-tabs.js');
             if (pathname === '/robot-controls.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-controls.js');
             if (pathname === '/page-navigation.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'page-navigation.js');

@@ -1,4 +1,5 @@
 import { EXECUTION_TYPES, WORKFLOW_ID_PATTERN } from './constants.mjs';
+import { securityFirewallNodeId, workflowIntakeProvider } from './securityFirewall-state.mjs';
 
 export const invalid = message => Object.assign(new Error(message), { statusCode: 400 });
 export const slugifyWorkflow = value => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'workflow';
@@ -38,7 +39,7 @@ export function normalizeWorkflow(input, { id, builtin = false } = {}) {
     if (!Array.isArray(input.tasks) || input.tasks.length > 100) throw invalid('workflow allows at most 100 tasks');
     const ids = new Set();
     const tasks = input.tasks.map(task => {
-        if (!task || !identifier.test(task.id) || ids.has(task.id)) throw invalid('task IDs must be valid and unique');
+        if (!task || task.id === securityFirewallNodeId || !identifier.test(task.id) || ids.has(task.id)) throw invalid('task IDs must be valid and unique');
         ids.add(task.id);
         if (task.kind !== undefined && task.kind !== 'run-workflows') throw invalid('invalid task kind');
         if (task.allowsHumanInput !== undefined && typeof task.allowsHumanInput !== 'boolean') throw invalid('allowsHumanInput must be boolean');
@@ -89,7 +90,11 @@ export function normalizeWorkflow(input, { id, builtin = false } = {}) {
         return [task.id, { x: Number.isFinite(point?.x) ? Math.max(0, Math.min(10000, point.x)) : 60 + index % 4 * 240,
             y: Number.isFinite(point?.y) ? Math.max(0, Math.min(10000, point.y)) : 60 + Math.floor(index / 4) * 140 }];
     }));
-    const graph = { schemaVersion: 2, id: workflowId, name, description: textField(input.description, 'description', 4000),
+    const securityFirewallInput = workflowIntakeProvider(input);
+    if (securityFirewallInput !== undefined && (!securityFirewallInput || typeof securityFirewallInput !== 'object'
+        || typeof securityFirewallInput.agent !== 'string' || !identifier.test(securityFirewallInput.agent)
+        || typeof securityFirewallInput.queue !== 'string' || !identifier.test(securityFirewallInput.queue))) throw invalid('Invalid workflow intake provider');
+    const graph = { ...(securityFirewallInput ? {securityFirewallInput: {agent: securityFirewallInput.agent, queue: securityFirewallInput.queue}} : {}), schemaVersion: 2, id: workflowId, name, description: textField(input.description, 'description', 4000),
         ...(builtin ? { kind: 'default' } : {}), entryTaskId: input.entryTaskId || '', tasks, edges, layout };
     graph.defaultObjective = workflowDefaultObjective({ ...graph, defaultObjective: textField(input.defaultObjective, 'defaultObjective', 32768) });
     return graph;

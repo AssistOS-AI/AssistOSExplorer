@@ -106,6 +106,7 @@ jobs:
           SOURCE="$GITHUB_WORKSPACE/.qa-scriptahub-source"
           AGENT_REPO=docker.io/assistos/scriptahub-agent
           ROBOTEAM_REPO=docker.io/assistos/roboteam-agent
+          FIREWALL_REPO=docker.io/assistos/security-firewall-agent
           source_git() { git -C "$SOURCE" "$@"; }
           HEAD_COMMIT="$(source_git rev-parse HEAD)"
           BRANCH="$(source_git symbolic-ref --short HEAD)"
@@ -118,6 +119,10 @@ jobs:
           }
           if ! AGENT_INDEX="$(index_digest "$AGENT_REPO:runtime")" || ! ROBOTEAM_INDEX="$(index_digest "$ROBOTEAM_REPO:runtime")"; then
             echo "::error::Published image indexes could not be read. Nothing was changed."
+            exit 1
+          fi
+          if ! FIREWALL_INDEX="$(index_digest "$FIREWALL_REPO:runtime")"; then
+            echo "::error::The Security Firewall image required by RoboTeam could not be resolved. The QA workspace was not changed."
             exit 1
           fi
           docker buildx imagetools inspect "$AGENT_REPO@$AGENT_INDEX" --format '{{json .Image}}' > "$RUNNER_TEMP/qa-scriptahub-agent-image.json"
@@ -251,9 +256,10 @@ jobs:
             printf 'SCRIPTA_AGENT_REVISION=%s\n' "$AGENT_REVISION"
             printf 'SCRIPTA_AGENT_INDEX=%s\n' "$AGENT_INDEX"
             printf 'SCRIPTA_ROBOTEAM_INDEX=%s\n' "$ROBOTEAM_INDEX"
+            printf 'QA_FIREWALL_INDEX=%s\n' "$FIREWALL_INDEX"
             printf 'SCRIPTA_DEPENDENCY_FINGERPRINT=%s\n' "$HEAD_FINGERPRINT"
           } >> "$GITHUB_ENV"
-          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX"
+          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Security Firewall $FIREWALL_REPO@$FIREWALL_INDEX"
 
       - name: Test the unpublished-source check
         run: node --test tests/smoke/lib/qa-unpublished-acceptance.test.mjs tests/smoke/lib/qa-predeploy.test.mjs tests/smoke/lib/qa-copy-manifest.test.mjs tests/smoke/lib/qa-source-inventory.test.mjs tests/smoke/lib/qa-publication.test.mjs
@@ -697,6 +703,7 @@ jobs:
             scripta) prefix=ploinky_ScriptaHubAgent_scriptahubAgent_ ;;
             roboteam) prefix=ploinky_AchillesIDE_roboTeamAgent_ ;;
             robowork) prefix=ploinky_AchillesIDE_roboWorkAgent_ ;;
+            firewall) prefix=ploinky_AchillesIDE_securityFirewallAgent_ ;;
             *) echo "Unexpected container probe." >&2; exit 1 ;;
           esac
           podman ps --no-trunc --filter "name=^$prefix" --format "{{.ImageID}} {{.StartedAt}} {{.Names}}"'
@@ -833,18 +840,25 @@ jobs:
           SCRIPTAHUB_PULL_PROGRAM='set -eu
           read -r agent
           read -r robot
+          read -r firewall
           agent_repo=docker.io/assistos/scriptahub-agent@sha256:
           robot_repo=docker.io/assistos/roboteam-agent@sha256:
+          firewall_repo=docker.io/assistos/security-firewall-agent@sha256:
           case "$agent" in "$agent_repo"*) ;; *) exit 1 ;; esac
           case "$robot" in "$robot_repo"*) ;; *) exit 1 ;; esac
+          case "$firewall" in "$firewall_repo"*) ;; *) exit 1 ;; esac
+          test "${#firewall}" -eq $((${#firewall_repo} + 64))
           test "${#agent}" -eq $((${#agent_repo} + 64))
           test "${#robot}" -eq $((${#robot_repo} + 64))
-          case "${agent#"$agent_repo"}${robot#"$robot_repo"}" in *[!0-9a-f]*) exit 1 ;; esac
+          case "${agent#"$agent_repo"}${robot#"$robot_repo"}${firewall#"$firewall_repo"}" in *[!0-9a-f]*) exit 1 ;; esac
           podman pull -q "$agent" > /dev/null
           podman pull -q "$robot" > /dev/null
+          podman pull -q "$firewall" > /dev/null
           printf "AGENT_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$agent")"
           printf "AGENT_REVISION=%s\n" "$(podman image inspect --format "{{index .Labels \"org.opencontainers.image.revision\"}}" "$agent")"
           printf "ROBOT_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$robot")"
+          printf "FIREWALL_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$firewall")"
+          printf "FIREWALL_TAG_ID=%s\n" "$(podman image inspect --format "{{.Id}}" docker.io/assistos/security-firewall-agent:runtime 2> /dev/null || true)"
           printf "ROBOTEAM_ID=%s\n" "$(podman image inspect --format "{{.Id}}" docker.io/assistos/roboteam-agent:runtime 2> /dev/null || true)"
           podman tag "$agent" docker.io/assistos/scriptahub-agent:runtime'
           # The commit and the branch arrive on stdin. The checkout fast-forwards to exactly that commit, and only when it is
@@ -885,6 +899,10 @@ jobs:
             ""|*[!0-9a-f]*) echo "Unexpected image ID." >&2; exit 1 ;;
           esac
           test "${#id}" -eq 64
+          read -r firewall_id
+          case "$firewall_id" in ""|*[!0-9a-f]*) exit 1 ;; esac
+          test "${#firewall_id}" -eq 64
+          podman tag "$firewall_id" docker.io/assistos/security-firewall-agent:runtime
           podman tag "$id" docker.io/assistos/roboteam-agent:runtime'
 
           # Sets CONTAINER_LINE to the probe's one line. Not run in a substitution, so its error reaches the log.
@@ -908,7 +926,7 @@ jobs:
           # run the pulled generic RoboTeam image (5 s of clock skew allowed on the start time).
           product_check() {
             local key image started name summary=''
-            for key in scripta roboteam robowork; do
+            for key in scripta roboteam robowork firewall; do
               if ! container_line "$key"; then return 1; fi
               read -r image started name <<< "$CONTAINER_LINE"
               if [[ ! "$image" =~ ^[a-f0-9]{64}$ ]] || [[ ! "$started" =~ ^[0-9]+$ ]]; then
@@ -922,6 +940,11 @@ jobs:
                 fi
                 if [ "$started" -lt $((UPDATE_EPOCH - 5)) ]; then
                   echo "::error::The ScriptaHub agent started at $started, before the update at $UPDATE_EPOCH."
+                  return 1
+                fi
+              elif [ "$key" = firewall ]; then
+                if [ "$image" != "$FIREWALL_ID" ]; then
+                  echo "::error::Security Firewall runs image $image, expected $FIREWALL_ID."
                   return 1
                 fi
               elif [ "$image" != "$ROBOT_ID" ]; then
@@ -1152,7 +1175,7 @@ jobs:
               exit 1
             fi
           fi
-          for key in scripta roboteam robowork; do
+          for key in scripta roboteam robowork firewall; do
             if ! container_line "$key"; then
               echo "::error::The product check found no single running $key container. Nothing was changed. Dispatch deploy-explorer-qa-ploinky.yml."
               exit 1
@@ -1166,6 +1189,7 @@ jobs:
               scripta) LIVE_AGENT_ID="$image" ;;
               roboteam) LIVE_ROBOTEAM_ID="$image" ;;
               robowork) LIVE_ROBOWORK_ID="$image" ;;
+              firewall) LIVE_FIREWALL_ID="$image" ;;
             esac
           done
           # A draining route on any agent would make the whole restart refuse its graph after it stopped everything.
@@ -1208,23 +1232,27 @@ jobs:
           # From here on the QA Box changes. Each later failure says what is left changed.
           AGENT_REF="docker.io/assistos/scriptahub-agent@$SCRIPTA_AGENT_INDEX"
           ROBOT_REF="docker.io/assistos/roboteam-agent@$SCRIPTA_ROBOTEAM_INDEX"
-          if [[ ! "$AGENT_REF" =~ ^docker\.io/assistos/scriptahub-agent@sha256:[0-9a-f]{64}$ ]] ||
+          FIREWALL_REF="docker.io/assistos/security-firewall-agent@$QA_FIREWALL_INDEX"
+          if [[ ! "$FIREWALL_REF" =~ ^docker\.io/assistos/security-firewall-agent@sha256:[0-9a-f]{64}$ ]] ||
+            [[ ! "$AGENT_REF" =~ ^docker\.io/assistos/scriptahub-agent@sha256:[0-9a-f]{64}$ ]] ||
             [[ ! "$ROBOT_REF" =~ ^docker\.io/assistos/roboteam-agent@sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::The resolved image references are malformed. Nothing was changed."
             exit 1
           fi
-          if ! PULL_OUTPUT="$(printf '%s\n%s\n' "$AGENT_REF" "$ROBOT_REF" | run_in_box "$SCRIPTAHUB_PULL_PROGRAM")"; then
-            echo "::error::Pulling the ScriptaHub images inside the Box failed. Either image may have been pulled and the agent runtime tag may have moved; the checkout and agents were not changed."
+          if ! PULL_OUTPUT="$(printf '%s\n' "$AGENT_REF" "$ROBOT_REF" "$FIREWALL_REF" | run_in_box "$SCRIPTAHUB_PULL_PROGRAM")"; then
+            echo "::error::Pulling the ScriptaHub images inside the Box failed. Images may have been pulled and the agent runtime tag may have moved; the checkout and agents were not changed."
             exit 1
           fi
           pulled() { sed -n "s/^$1=//p" <<< "$PULL_OUTPUT" | tail -n 1; }
           AGENT_ID="$(pulled AGENT_ID)"
           ROBOT_ID="$(pulled ROBOT_ID)"
+          FIREWALL_ID="$(pulled FIREWALL_ID)"
+          FIREWALL_TAG_ID="$(pulled FIREWALL_TAG_ID)"
           AGENT_REVISION="$(pulled AGENT_REVISION)"
           ROBOTEAM_ID="$(pulled ROBOTEAM_ID)"
           if [[ ! "$ROBOTEAM_ID" =~ ^[a-f0-9]{64}$ ]]; then ROBOTEAM_ID=''; fi
-          if [[ ! "$AGENT_ID" =~ ^[a-f0-9]{64}$ ]] || [[ ! "$ROBOT_ID" =~ ^[a-f0-9]{64}$ ]]; then
-            echo "::error::The pull did not report both image IDs. The images may have been pulled and the agent runtime tag may have moved; the checkout and agents were not changed."
+          if [[ ! "$AGENT_ID" =~ ^[a-f0-9]{64}$ ]] || [[ ! "$ROBOT_ID" =~ ^[a-f0-9]{64}$ ]] || [[ ! "$FIREWALL_ID" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::The pull did not report all image IDs. The images may have been pulled and the agent runtime tag may have moved; the checkout and agents were not changed."
             exit 1
           fi
           if [ "$AGENT_REVISION" != "$SCRIPTA_AGENT_REVISION" ]; then
@@ -1234,7 +1262,8 @@ jobs:
           CHECKOUT_MOVES=false
           if [ "$OLD_HEAD" != "$SCRIPTA_HEAD" ]; then CHECKOUT_MOVES=true; fi
           ROBOT_CHANGES=false
-          if [ "$ROBOT_ID" != "$ROBOTEAM_ID" ] || [ "$ROBOT_ID" != "$LIVE_ROBOTEAM_ID" ] || [ "$ROBOT_ID" != "$LIVE_ROBOWORK_ID" ]; then ROBOT_CHANGES=true; fi
+          if [ "$ROBOT_ID" != "$ROBOTEAM_ID" ] || [ "$ROBOT_ID" != "$LIVE_ROBOTEAM_ID" ] || [ "$ROBOT_ID" != "$LIVE_ROBOWORK_ID" ] ||
+            [ "$FIREWALL_ID" != "$LIVE_FIREWALL_ID" ] || [ "$FIREWALL_ID" != "$FIREWALL_TAG_ID" ]; then ROBOT_CHANGES=true; fi
           AGENT_CHANGES=false
           if [ "$AGENT_ID" != "$LIVE_AGENT_ID" ]; then AGENT_CHANGES=true; fi
 
@@ -1270,13 +1299,13 @@ jobs:
               fi
             fi
             if [ "$ROBOT_CHANGES" = true ]; then
-              if ! printf '%s\n' "$ROBOT_ID" | run_in_box "$SCRIPTAHUB_TAG_PROGRAM"; then
-                echo "::error::Post-mutation failure: the ScriptaHub checkout is at $(printable "$NEW_HEAD"), but the RoboTeam tag operation failed; roboteam-agent:runtime may have moved (the scriptahub-agent:runtime tag names the pulled agent image). Nothing was restarted."
+              if ! printf '%s\n' "$ROBOT_ID" "$FIREWALL_ID" | run_in_box "$SCRIPTAHUB_TAG_PROGRAM"; then
+                echo "::error::Post-mutation failure: the ScriptaHub checkout is at $(printable "$NEW_HEAD"), but tagging the RoboTeam and Security Firewall images failed; their runtime tags may have moved (the scriptahub-agent:runtime tag names the pulled agent image). Nothing was restarted."
                 exit 1
               fi
             fi
             echo "[deploy-qa-scriptahub] checkout $OLD_HEAD -> $(printable "$NEW_HEAD")"
-            echo "[deploy-qa-scriptahub] agent image $AGENT_ID; RoboTeam image $ROBOT_ID; roboteam-agent:runtime before ${ROBOTEAM_ID:-none}"
+            echo "[deploy-qa-scriptahub] agent image $AGENT_ID; RoboTeam image $ROBOT_ID; Security Firewall image $FIREWALL_ID; roboteam-agent:runtime before ${ROBOTEAM_ID:-none}"
             RESTART_STATUS=0
             restart_product whole || RESTART_STATUS=$?
             if [ "$RESTART_STATUS" -ne 0 ]; then
@@ -1285,7 +1314,7 @@ jobs:
             fi
           else
             echo "[deploy-qa-scriptahub] checkout $OLD_HEAD -> $OLD_HEAD"
-            echo "[deploy-qa-scriptahub] agent image $AGENT_ID; RoboTeam image $ROBOT_ID; roboteam-agent:runtime before ${ROBOTEAM_ID:-none}"
+            echo "[deploy-qa-scriptahub] agent image $AGENT_ID; RoboTeam image $ROBOT_ID; Security Firewall image $FIREWALL_ID; roboteam-agent:runtime before ${ROBOTEAM_ID:-none}"
           fi
           echo "[deploy-qa-scriptahub] restart result: $RESTART_RESULT"
           printf 'QA_RESTART_RESULT=%s\n' "$RESTART_RESULT" >> "$GITHUB_ENV"
@@ -1392,7 +1421,7 @@ jobs:
             echo "- Host: \`${SSH_USER}@${SSH_HOST}\`, workspace \`~/${WORKSPACE}\`"
             echo "- Scope: the ScriptaHub checkout and images inside the running Box. The Ploinky checkout, the Box, the tunnel and every other repository are untouched"
             echo "- Source: ScriptaHubAgent \`${SCRIPTA_BRANCH:-not-resolved}@${SCRIPTA_HEAD:-not-resolved}\`, agent image revision \`${SCRIPTA_AGENT_REVISION:-not-resolved}\`"
-            echo "- Images: RoboTeam \`${SCRIPTA_ROBOTEAM_INDEX:-not-resolved}\`, agent \`${SCRIPTA_AGENT_INDEX:-not-resolved}\`"
+            echo "- Images: RoboTeam \`${SCRIPTA_ROBOTEAM_INDEX:-not-resolved}\`, Security Firewall \`${QA_FIREWALL_INDEX:-not-resolved}\`, agent \`${SCRIPTA_AGENT_INDEX:-not-resolved}\`"
             echo "- Restart result: the \`restart result\` line of the deploy step. A change always takes one whole-workspace restart, guarded only by the running-graph and route checks before it"
             echo "- A whole-workspace restart interrupts in-flight robot work on QA"
             echo "- Concurrency: any dispatch in the group \`deploy-explorer-qa\` (the Ploinky-command deploy, its destroy, the Bizanso workflow, the image cleanup) cancels a queued, not running, run of the same group"

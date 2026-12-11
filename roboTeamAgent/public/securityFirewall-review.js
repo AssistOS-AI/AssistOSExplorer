@@ -1,0 +1,70 @@
+const reasons = {
+    sexually_explicit: 'Possible sexually explicit content',
+    graphic_violence: 'Possible graphic violence',
+    violent_extremism: 'Possible violent extremist material',
+    hate_or_harassment: 'Possible hate or harassment',
+};
+const reviewKeys = new WeakMap();
+
+export function showSecurityFirewallReview(flow, anchor, element, request, refresh, setMessage) {
+    const review = flow.securityFirewallReview;
+    const pending = flow.status === 'paused' && review?.status === 'pending';
+    let section = anchor.parentElement.querySelector('[data-security-firewall-review]');
+    if (!pending) { section?.remove(); return; }
+    const excerpts = flow.canReviewSecurityFirewall ? review.excerpts ?? [] : [];
+    const objective = flow.canReviewSecurityFirewall ? review.objective : undefined;
+    const key = JSON.stringify([flow.id, review.instanceId, flow.canReviewSecurityFirewall, review.reasons, excerpts, objective]);
+    if (section && reviewKeys.get(section) === key) return;
+    section?.remove();
+    section = element('div');
+    section.dataset.securityFirewallReview = '';
+    reviewKeys.set(section, key);
+    for (const reason of review.reasons) {
+        section.append(element('p', reasons[reason] || 'Needs editorial review'));
+        for (const { field, excerpt } of excerpts.filter(item => item.reason === reason)) {
+            section.append(element('p', field === 'objective' ? 'Workflow objective' : field), element('blockquote', excerpt));
+        }
+    }
+    if (flow.canReviewSecurityFirewall) {
+        const canApprove = excerpts.length > 0 || typeof objective === 'string';
+        if (typeof objective === 'string') {
+            section.append(element('p', 'Review the workflow objective'), element('blockquote', objective));
+        }
+        if (!canApprove) section.append(element('p', 'The workflow input could not be opened for review.'));
+        const approve = element('button', 'Approve input');
+        approve.disabled = !canApprove;
+        const reject = element('button', 'Reject input');
+        for (const [button, decision] of [[approve, 'approve'], [reject, 'reject']]) {
+            button.type = 'button';
+            button.className = 'button';
+            button.onclick = async () => {
+                if (!confirm(decision === 'approve' ? 'Approve the input and start the workflow?' : 'Reject the input and stop the workflow?')) return;
+                approve.disabled = reject.disabled = true;
+                try {
+                    await request(`api/roboflow/flows/${flow.id}/securityFirewall-review`, { decision });
+                    await refresh();
+                } catch (error) { setMessage(error.message, true); }
+                finally { approve.disabled = !canApprove; reject.disabled = false; }
+            };
+        }
+        section.append(reject, approve);
+    }
+    anchor.after(section);
+}
+
+export function showSecurityFirewallDeferred(flow, anchor, element) {
+    const count = flow.instances.find(instance => instance.securityFirewallDeferred)?.securityFirewallDeferred;
+    let notice = anchor.parentElement.querySelector('[data-security-firewall-deferred]');
+    if (!count) { notice?.remove(); return; }
+    if (!notice) {
+        notice = element('p');
+        notice.className = 'message';
+        notice.dataset.securityFirewallDeferred = '';
+        notice.setAttribute('role', 'status');
+        anchor.after(notice);
+    }
+    const text = count === 1
+        ? 'One submission is still waiting for a security check. It can be checked on the next run.'
+        : `${count} submissions are still waiting for a security check. They can be checked on the next run.`;
+    if (notice.textContent !== text) notice.textContent = text;
+}

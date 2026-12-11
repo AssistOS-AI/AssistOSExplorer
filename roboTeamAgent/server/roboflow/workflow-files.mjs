@@ -86,6 +86,7 @@ export class WorkflowFiles {
         const definition = { schemaVersion: graph.schemaVersion, name: graph.name, description: graph.description, entryTaskId: graph.entryTaskId,
             tasks: graph.tasks,
             edges: graph.edges, layout: graph.layout,
+            ...(graph.securityFirewallInput && { securityFirewallInput: graph.securityFirewallInput }),
             ...(graph.defaultObjective && graph.defaultObjective !== derived ? { defaultObjective: graph.defaultObjective } : {}) };
         return `${JSON.stringify(definition, null, 2)}\n`;
     }

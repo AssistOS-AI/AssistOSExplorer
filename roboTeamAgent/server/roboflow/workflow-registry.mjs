@@ -115,7 +115,8 @@ export class WorkflowRegistry {
         if (!entry) return null;
         const previous = this.presentEntry(entry);
         if (input.revision !== previous.revision) throw conflict('workflow changed; reload before saving');
-        const graph = normalizeWorkflow({ ...input, defaultObjective: editedObjective(input, previous) }, { id });
+        const graph = normalizeWorkflow({ ...input, defaultObjective: editedObjective(input, previous),
+            securityFirewallInput: input.securityFirewallInput === undefined ? previous.securityFirewallInput : input.securityFirewallInput }, { id });
         assertSavable(graph);
         const written = await this.files.write(entry, graph);
         if (written.error) throw invalid(written.error);

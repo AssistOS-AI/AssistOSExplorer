@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,24 +8,42 @@ import { createRoboTeamServer } from '../server/http-server.mjs';
 import { RobotStore } from '../server/robot-store.mjs';
 import { RoboFlowService } from '../server/roboflow/roboflow-service.mjs';
 import { authHeader, routerFetch as fetch } from './helpers/router-signed.mjs';
-const graph = { id: 'example', name: 'Example', entryTaskId: 'one', tasks: [{ id: 'one', name: 'One', prompt: 'Execute objective', skillsets: [], executionType: 'terminal' }], edges: [] };
+const graph = { id: 'example', name: 'Example', description: 'Example workflow', entryTaskId: 'one', tasks: [{ id: 'one', name: 'One', prompt: 'Execute objective', skillsets: [], executionType: 'terminal' }], edges: [] };
 const headers = role => ({ 'content-type': 'application/json', 'x-ploinky-auth-info': authHeader('actor', [role]) });
 async function fixture(t) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'roboflow-http-')));
-    const robotStore = new RobotStore({ dataDir: path.join(root, 'data') }); await robotStore.initialize(); await robotStore.ensureDefaultRobot();
+    const robotStore = new RobotStore({ dataDir: path.join(root, 'data'), roboWork: { call: async () => ({}) } }); await robotStore.initialize(); await robotStore.ensureDefaultRobot();
     const started = [];
     const runtimeManager = { workspaceRoot: root, status: () => ({ state: 'stopped' }), resolveCwd: async () => root,
         startTask(robot, type, request) { started.push({ robot, type, request }); return { taskId: request.runtimeTaskId, state: 'queued' }; },
         stopTask() {}, sendTaskMessage() { return { delivery: 'sent' }; },
         resumeTask(robot, taskId, prompt, options = {}) { return { taskId: options.runtimeTaskId, state: 'queued' }; }, activePort: () => null };
     const roboflow = new RoboFlowService({ robotStore, runtimeManager, skillsets: { repositoriesClient: { listRepositories: async () => [{ name: 'DocumentationSkills', source: root, origin: 'local' }] }, start: async (robot, input, enqueue) => enqueue(robot) }, databaseFile: path.join(root, 'roboflow.sqlite'), workflowsDirectory: path.join(root, 'old'), discoverSkillsets: async () => ({ skillsets: [], diagnostics: [] }) });
+    const inputs = new Map();
+    roboflow.securityFirewall.call = async (_agent, _tool, { action, id, fields, files }) => {
+        if (action === 'prepare') {
+            const id = randomUUID();
+            inputs.set(id, createHash('sha256').update(JSON.stringify({ fields, files })).digest('hex'));
+            return { id };
+        }
+        if (action === 'inspect') return { state: 'passed', findings: [], digest: inputs.get(id) };
+        inputs.delete(id);
+        return { ok: true };
+    };
     await roboflow.initialize();
     const server = createRoboTeamServer({ robotStore, runtimeManager, roboflow, internalToken: 'test-token', publicBasePath: '/rt/' });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(async () => { await new Promise(resolve => server.close(resolve)); await roboflow.close(); await fs.rm(root, { recursive: true, force: true }); });
     const base = `http://127.0.0.1:${server.address().port}`;
     const request = (url, role = 'admin', body, method = body ? 'POST' : 'GET') => fetch(base + url, { method, headers: headers(role), ...(body ? { body: JSON.stringify(body) } : {}) });
-    return { request, roboflow, started, base, root };
+    async function launch() {
+        const response = await request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' });
+        assert.equal(response.status, 201);
+        const { flow } = await response.json();
+        while (roboflow.chains.size) await Promise.allSettled(roboflow.chains.values());
+        return roboflow.getFlow(flow.id);
+    }
+    return { request, roboflow, started, base, root, launch };
 }
 test('schedule folder HTTP picker is administrator-only, read-only on browse and creates confined folders', async t => {
     const f = await fixture(t), route = '/api/roboflow/schedule-folders';
@@ -113,10 +132,14 @@ test('scheduled HTTP runs use ordinary RoboFlow launch, history and actor identi
     const { schedule } = await (await f.request('/api/roboflow/schedules', 'admin', { name: 'Report', workflowTypeId: 'default', objective: 'Write a report', folder: '/workspace/project', executionType: 'terminal', timing: { kind: 'interval', everyMinutes: 1 } })).json();
     const record = f.roboflow.schedules.getSync(schedule.id); record.nextRunAt = new Date(Date.now() - 1000).toISOString(); f.roboflow.schedules.saveSync(record);
     f.roboflow.scheduler.start(); await f.roboflow.scheduler.tick();
+    await Promise.allSettled(f.roboflow.chains.values());
     const { schedules } = await (await f.request('/api/roboflow/schedules', 'user')).json();
     assert.equal(schedules[0].lastOutcome, 'started'); assert.equal(f.started.length, 1);
     const { flow } = await (await f.request(`/api/roboflow/flows/${schedules[0].lastFlowId}?logs=none`, 'user')).json();
-    assert.equal(flow.scheduleId, schedule.id); assert.equal(flow.createdBy, 'actor'); assert.equal(flow.objective, 'Write a report');
+    assert.equal(flow.scheduleId, schedule.id); assert.equal(flow.createdBy, 'actor');
+    const stored = await f.roboflow.store.get(flow.id);
+    assert.equal(stored.instances[0].taskId, 'roboflow-security-firewall');
+    assert.equal(await f.roboflow.securityFirewall.objective(stored.quarantine), 'Write a report');
     assert.equal((await f.request('/cron-jobs.js', 'user')).status, 200); assert.equal((await fetch(f.base + '/cron-jobs.js')).status, 401);
 });
 test('Run now HTTP requires an administrator and revision, launches once and resets scheduling', async t => {
@@ -137,6 +160,7 @@ test('Run now HTTP requires an administrator and revision, launches once and res
     assert.equal(result.flow.createdBy, 'actor'); assert.equal(result.flow.scheduleId, schedule.id);
     assert.equal(result.schedule.nextRunAt, null); assert.equal(result.schedule.enabled, false);
     assert.equal(result.schedule.revision, 2); assert.equal(result.schedule.lastFlowId, result.flow.id);
+    await Promise.allSettled(f.roboflow.chains.values());
     assert.equal(f.started.length, 1);
     assert.equal((await f.request(route, 'admin', { revision: 2 })).status, 409);
     const missing = '/api/roboflow/schedules/cron_000000000000000000000000/run-now';
@@ -147,6 +171,7 @@ test('Run now HTTP requires an administrator and revision, launches once and res
     const second = await (await f.request(route, 'admin', { revision: enabled.revision })).json();
     assert.ok(Date.parse(second.schedule.nextRunAt) >= before + 3600000);
     assert.ok(Date.parse(second.schedule.nextRunAt) <= Date.now() + 3600000);
+    await Promise.allSettled(f.roboflow.chains.values());
     assert.equal(f.started.length, 2);
 });
 test('Cron job HTTP validation rejects malformed schedules, missing workflows and extraneous modes', async t => {
@@ -169,13 +194,14 @@ test('graph HTTP CRUD and coverage preserve administrator boundaries', async t =
 });
 test('HTTP runs return task instances and project logs; retired execution controls are absent', async t => {
     const f = await fixture(t); await f.request('/api/roboflow/workflows', 'admin', graph);
-    const response = await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' }); assert.equal(response.status, 201);
-    const { flow } = await response.json(); const taskId = f.started[0].request.runtimeTaskId;
+    const flow = await f.launch();
+    assert.equal(flow.instances[0].taskId, 'roboflow-security-firewall');
+    const taskId = f.started[0].request.runtimeTaskId;
     f.roboflow.onRuntimeTaskEvent({ kind: 'progress', taskId, chunk: 'Task progress' });
     f.roboflow.onRuntimeTaskEvent({ kind: 'terminal', taskId, state: 'completed', result: 'Final response' });
     while (f.roboflow.chains.size) await Promise.allSettled(f.roboflow.chains.values());
     const result = await (await f.request(`/api/roboflow/flows/${flow.id}?logs=none`, 'user')).json(); assert.equal(result.flow.result, 'Final response');
-    assert.equal(await (await f.request(`/api/roboflow/flows/${flow.id}/logs/${flow.instances[0].id}`)).text(), 'Task progress');
+    assert.equal(await (await f.request(`/api/roboflow/flows/${flow.id}/logs/${flow.instances.at(-1).id}`)).text(), 'Task progress');
     assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/launch`, 'user', { member: 'one' })).status, 404);
     assert.equal((await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'default', objective: 'Work' })).status, 400);
 });
@@ -252,18 +278,18 @@ test('human-report HTTP view excludes routing fields while debug output retains 
 });
 test('HTTP stops a single phase and stops the whole flow with it', async t => {
     const f = await fixture(t); await f.request('/api/roboflow/workflows', 'admin', graph);
-    const { flow } = await (await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' })).json();
-    const instanceId = flow.instances[0].id;
+    const flow = await f.launch();
+    const instanceId = flow.instances.at(-1).id;
     const paused = await f.request(`/api/roboflow/flows/${flow.id}/instances/${instanceId}/pause`, 'user', {});
     assert.equal(paused.status, 200);
     const { flow: after } = await paused.json();
     assert.equal(after.status, 'paused');
-    assert.equal(after.instances[0].state, 'paused');
+    assert.equal(after.instances.at(-1).state, 'paused');
     assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/instances/not-an-instance/pause`, 'user', {})).status, 404);
 });
 test('HTTP messages and continues a single phase', async t => {    const f = await fixture(t); await f.request('/api/roboflow/workflows', 'admin', graph);
-    const { flow } = await (await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' })).json();
-    const instanceId = flow.instances[0].id;
+    const flow = await f.launch();
+    const instanceId = flow.instances.at(-1).id;
     const message = await f.request(`/api/roboflow/flows/${flow.id}/instances/${instanceId}/message`, 'user', { prompt: 'go' });
     assert.equal(message.status, 200);
     assert.equal((await message.json()).delivery, 'sent');
@@ -292,7 +318,7 @@ test('HTTP async generation starts, streams logs and cancels', async t => {
 test('human-input answer route requires authentication and resumes with a validated choice', async t => {
     const f = await fixture(t);
     await f.request('/api/roboflow/workflows', 'admin', { ...graph, tasks: [{ ...graph.tasks[0], allowsHumanInput: true }] });
-    const { flow } = await (await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' })).json();
+    const flow = await f.launch();
     const taskId = f.started[0].request.runtimeTaskId;
     const question = await f.roboflow.requestHumanInput(taskId, { question: 'Q?', options: ['A', 'B', 'C'] });
     f.roboflow.onRuntimeTaskEvent({ kind: 'terminal', taskId, state: 'completed', result: 'Waiting' });
@@ -309,10 +335,54 @@ test('human-input answer route requires authentication and resumes with a valida
 
 test('HTTP termination blocks workflow and phase continuation', async t => {
     const f = await fixture(t); await f.request('/api/roboflow/workflows', 'admin', graph);
-    const { flow } = await (await f.request('/api/roboflow/flows', 'user', { workflowTypeId: 'example', objective: 'Work' })).json();
+    const flow = await f.launch();
     const response = await f.request(`/api/roboflow/flows/${flow.id}/terminate`, 'user', {});
     assert.equal(response.status, 200);
     assert.equal((await response.json()).flow.status, 'terminated');
     assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/resume`, 'user', {})).status, 400);
-    assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/instances/${flow.instances[0].id}/resume`, 'user', { prompt: 'Continue' })).status, 400);
+    assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/instances/${flow.instances.at(-1).id}/resume`, 'user', { prompt: 'Continue' })).status, 400);
+});
+
+test('only an administrator can override securityFirewall after confirming the warning', async t => {
+    const f = await fixture(t);
+    await f.roboflow.createWorkflow({ ...graph, description: 'Example workflow' });
+    const url = '/api/roboflow/workflows/example/securityFirewall';
+    assert.equal((await f.request(url, 'user', { enabled: false, confirmed: true }, 'PUT')).status, 403);
+    assert.equal((await f.request(url, 'admin', { enabled: false }, 'PUT')).status, 400);
+    assert.equal(f.roboflow.securityFirewall.enabled('example'), true);
+    assert.equal((await f.request(url, 'admin', { enabled: false, confirmed: true }, 'PUT')).status, 200);
+    assert.equal(f.roboflow.securityFirewall.enabled('example'), false);
+    assert.equal((await f.request(url, 'admin', { enabled: true }, 'PUT')).status, 200);
+    assert.equal(f.roboflow.securityFirewall.enabled('example'), true);
+});
+
+test('only signed administrators receive pending review excerpts', async t => {
+    const f = await fixture(t);
+    const objective = 'Private text including <em>flagged wording</em>';
+    f.roboflow.securityFirewall.call = async (_agent, _tool, { action }) => {
+        if (action === 'prepare') return { id: randomUUID() };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'graphic_violence',
+            range: { start: 27, end: 42 } }], digest: createHash('sha256')
+            .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        return { ok: true };
+    };
+    await f.roboflow.createWorkflow(graph);
+    const flow = await f.roboflow.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    while (f.roboflow.chains.size) await Promise.allSettled(f.roboflow.chains.values());
+    const route = `/api/roboflow/flows/${flow.id}`;
+    const view = async role => {
+        const response = await f.request(route, role);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        return (await response.json()).flow;
+    };
+    const member = await view('user');
+    assert.equal(member.canReviewSecurityFirewall, false);
+    assert.equal(member.securityFirewallReview.excerpts, undefined);
+    const admin = await view('admin');
+    assert.equal(admin.canReviewSecurityFirewall, true);
+    assert.deepEqual(admin.securityFirewallReview.excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
+    assert.equal((await f.request(route + '/securityFirewall-review', 'user', { decision: 'reject' })).status, 403);
+    assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision: 'reject' })).status, 200);
+    assert.equal((await view('admin')).securityFirewallReview.excerpts, undefined);
 });

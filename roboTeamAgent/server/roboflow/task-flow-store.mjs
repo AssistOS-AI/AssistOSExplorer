@@ -8,6 +8,7 @@ import path from 'node:path';
 import { RoboFlowDatabase } from './database.mjs';
 import { FLOW_ID_PATTERN, INVOCATION_ID_PATTERN } from './constants.mjs';
 import { invalid, resolveWorkflowObjective } from './graph.mjs';
+import { restoreSecurityFirewallRun } from './securityFirewall-state.mjs';
 
 const activePhase = phase => ['starting', 'running', 'pausing'].includes(phase.state);
 const flowTiming = flow => executionTiming(flow, flow.status === 'running', flow.createdAt, flow.finishedAt);
@@ -31,7 +32,8 @@ export class TaskFlowStore {
     getSync(id) {
         const row = this.database.db.prepare('SELECT record FROM workflow_runs WHERE id=?').get(id);
         if (!row) return null;
-        return { ...JSON.parse(row.record), instances: this.database.db.prepare('SELECT record FROM task_instances WHERE run_id=? ORDER BY sequence').all(id).map(entry => JSON.parse(entry.record)) };
+        const instances = this.database.db.prepare('SELECT record FROM task_instances WHERE run_id=? ORDER BY sequence').all(id);
+        return restoreSecurityFirewallRun({ ...JSON.parse(row.record), instances: instances.map(entry => JSON.parse(entry.record)) });
     }
     saveSync(flow) {
         const { instances, result, ...record } = flow;
@@ -45,12 +47,13 @@ export class TaskFlowStore {
             ...input, revision: 0, elapsedMs: 0, activeSince: now, status: 'running', currentInstanceId: null,
             createdAt: now, updatedAt: now, finishedAt: null, error: null, instances: [] };
     }
-    async createFromWorkflow(registry, workflowId, input, onCreated = () => {}) {
+    async createFromWorkflow(registry, workflowId, input, onCreated = () => {}, prepareRun = (graph, input) => ({ graph, input })) {
         await this.initialize();
         return this.database.transaction(() => {
             const graph = registry.getSync(workflowId);
             if (!graph) throw Object.assign(invalid('workflow not found'), { statusCode: 404 });
-            const flow = this.saveSync(this.createRecord(graph, { ...input, objective: resolveWorkflowObjective(graph, input.objective) }));
+            const prepared = prepareRun(graph, { ...input, objective: resolveWorkflowObjective(graph, input.objective) });
+            const flow = this.saveSync(this.createRecord(prepared.graph, prepared.input));
             onCreated(flow);
             return flow;
         });

@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { installSoulGatewayPlugin } from './soul-gateway-service.mjs';
@@ -102,10 +101,29 @@ export async function upgradeDatabase(binary, home, env = process.env, expected 
         await exit;
         clearTimeout(timer);
     }
-    // Manual launches in Desktop/Terminal must not attach to a service from another sandbox.
-    await promisify(execFile)(binary, ['service', 'set', 'disabled', 'true'], {
-        cwd: home, env: { ...env, HOME: home }, timeout: 30000, maxBuffer: 1024 * 1024,
+    // The CLI also stops a PID from its saved runtime state. That PID
+    // can refer to an unrelated process inside this migration namespace.
+    // Persist the same service setting without invoking that side effect.
+    const configDirectory = '.config/opencode';
+    if (!await checkedPath(home, configDirectory)) {
+        await fs.mkdir(path.join(home, configDirectory), { recursive: true, mode: 0o700 });
+    }
+    const file = path.join(home, configDirectory, 'service.json');
+    let settings = {};
+    const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
     });
+    if (handle) {
+        try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.nlink !== 1) throw new Error('Unsafe OpenCode service configuration');
+            settings = JSON.parse(await handle.readFile('utf8'));
+            if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Invalid OpenCode service configuration');
+        } finally {
+            await handle.close();
+        }
+    }
+    await atomic(file, { ...settings, disabled: true });
 }
 
 // Bytes below a path, counted without following a link; `skip` names paths that are not counted.

@@ -1,3 +1,4 @@
+import { showSecurityFirewallDeferred, showSecurityFirewallReview } from './securityFirewall-review.js';
 import { drawBoard } from './workflow-board.js';
 import { finishPageLoading } from './page-loading.js';
 import { renderLog } from './log-render.js';
@@ -134,11 +135,13 @@ function renderHeader(flow) {
     const error = document.querySelector('#flowError');
     error.hidden = !flow.error;
     if (error.textContent !== (flow.error || '')) error.textContent = flow.error || '';
+    showSecurityFirewallReview(flow, error, element, postJson, refresh, setMessage);
+    showSecurityFirewallDeferred(flow, error, element);
     const control = document.querySelector('#pauseFlowButton');
     const paused = flow.status === 'paused';
     control.textContent = paused ? 'Resume workflow' : 'Pause workflow';
     control.disabled = flowControlPending || ['completed', 'failed', 'terminated'].includes(flow.status)
-        || (paused && flow.humanInput?.status === 'pending');
+        || (paused && (flow.humanInput?.status === 'pending' || flow.securityFirewallReview?.status === 'pending'));
     control.title = paused && flow.humanInput?.status === 'pending' ? 'Answer the pending question in Observability before resuming' : '';
     control.hidden = ['completed', 'failed', 'terminated'].includes(flow.status);
     document.querySelector('#terminateFlowButton').hidden = ['completed', 'terminated'].includes(flow.status);
@@ -808,9 +811,22 @@ function observationError(error) {
     setMessage(error.message, true);
     if ([401, 403, 404].includes(error.statusCode)) liveUpdates?.dispose();
 }
+function applyObservedFlow(flow) {
+    const canReviewSecurityFirewall = currentFlow?.id === flow.id && currentFlow.canReviewSecurityFirewall;
+    if (canReviewSecurityFirewall && flow.securityFirewallReview?.status === 'pending') {
+        // Live snapshots omit review excerpts. Fetch the authorized details when a review changes.
+        if (flow.revision > currentFlow.revision) {
+            void refresh().then(() => {
+                if (selected === flow.id && currentFlow?.revision < flow.revision) return refresh();
+            }).catch(observationError);
+        }
+        return;
+    }
+    applyFlow({ ...flow, canReviewSecurityFirewall });
+}
 liveUpdates = observeWorkflow({
     url: () => api(`api/roboflow/flows/${encodeURIComponent(selected)}/events${stageView === 'log' && selectedInstanceId ? `?instanceId=${encodeURIComponent(selectedInstanceId)}` : ''}`),
-    onFlow: applyFlow,
+    onFlow: applyObservedFlow,
     onLog: appendLiveLog, onResync: pollLog, onError: observationError,
     fallback: async () => { await refresh(); await pollLog(); },
 });

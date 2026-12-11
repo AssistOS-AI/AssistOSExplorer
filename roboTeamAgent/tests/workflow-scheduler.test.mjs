@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import test from 'node:test';
 import { RoboFlowService } from '../server/roboflow/roboflow-service.mjs';
 
 const definition = { id: 'scheduled', name: 'Scheduled work', description: 'Scheduled work', entryTaskId: 'one', tasks: [{ id: 'one', name: 'Work', executionType: 'terminal', prompt: 'Run the objective', skillsets: [] }], edges: [] };
-async function fixture(t) {
+async function fixture(t, scan = () => ({ state: 'passed', findings: [] })) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'workflow-scheduler-')));
     let now = Date.parse('2026-10-09T07:00:00Z');
     const robot = { id: 'default-id', name: 'default', codingAgents: ['opencode'] }, started = [], resumed = [];
@@ -16,10 +17,28 @@ async function fixture(t) {
             resumed.push({ taskId, nextTaskId: options.runtimeTaskId });
             return { taskId: options.runtimeTaskId };
         } };
+    const inputs = new Map();
+    const securityFirewallCall = async (_agent, _tool, input) => {
+        if (input.action === 'prepare') {
+            const id = randomUUID();
+            inputs.set(id, { fields: input.fields, files: input.files });
+            return { id };
+        }
+        if (input.action === 'discard') return { ok: inputs.delete(input.id) };
+        const payload = inputs.get(input.id);
+        const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+        return { ...scan(payload.fields.objective), digest };
+    };
     const service = new RoboFlowService({ databaseFile: path.join(root, 'roboflow.sqlite'), workspaceRoot: root,
         robotStore: { list: async () => [robot], get: async () => robot, getDefault: async () => robot }, runtimeManager,
         skillsets: { repositoriesClient: { listRepositories: async () => [{ name: 'DocumentationSkills', source: root, origin: 'local' }] }, start: async (robot, input, enqueue) => enqueue(robot) },
-        scheduleNow: () => now, schedulePollMs: 2147480000 });
+        scheduleNow: () => now, schedulePollMs: 2147480000, securityFirewallCall });
+    const launch = service.scheduler.startFlow;
+    service.scheduler.startFlow = async (...args) => {
+        const flow = await launch(...args);
+        await service.chains.get(flow.id);
+        return service.getFlow(flow.id);
+    };
     await service.initialize(); await service.presetReady; await service.createWorkflow(definition); service.scheduler.start();
     t.after(async () => { await service.close(); await fs.rm(root, { recursive: true, force: true }); });
     const create = (extra = {}) => service.saveSchedule({ workflowTypeId: 'scheduled', folder: root, objective: 'Write the report', timing: { kind: 'interval', everyMinutes: 60 }, ...extra }, 'admin');
@@ -34,11 +53,31 @@ test('durable Cron jobs create ordinary workflow snapshots and do not launch twi
     const current = (await f.service.listSchedules())[0], flow = await f.service.store.get(current.lastFlowId);
     assert.equal(current.lastOutcome, 'started'); assert.equal(current.lastFlowStatus, 'running');
     assert.equal(flow.scheduleId, job.id); assert.equal(flow.scheduledAt, '2026-10-09T08:00:00.000Z'); assert.equal(flow.createdBy, 'admin');
-    assert.equal(flow.graph.id, 'scheduled'); assert.equal(flow.objective, 'Write the report');
+    assert.equal(flow.graph.id, 'scheduled');
+    assert.equal(await f.service.securityFirewall.objective(flow.quarantine), 'Write the report');
     assert.equal(path.dirname(flow.folder), f.root);
     assert.equal(path.basename(flow.folder), `scheduled-${job.id.slice(5, 13)}`);
     assert.equal(f.started[0].cwd, flow.folder);
     assert.equal(current.nextRunAt, '2026-10-09T09:00:00.000Z');
+});
+test('scheduled and Run now objectives reach securityFirewall before the robot', async t => {
+    const inspected = [];
+    const f = await fixture(t, objective => {
+        inspected.push(objective);
+        return { state: 'rejected', findings: [{ reason: 'control-characters' }] };
+    });
+    const job = await f.create({ objective: 'Submitted objective', untrustedObjective: false });
+    f.advance(60);
+    await f.service.scheduler.tick();
+    const saved = f.service.schedules.getSync(job.id);
+    const flow = await f.service.store.get(saved.lastFlowId);
+    assert.equal(flow.status, 'failed');
+    assert.equal(flow.instances[0].taskId, 'roboflow-security-firewall');
+    assert.doesNotMatch(JSON.stringify(flow), /Submitted objective/);
+    const manual = await f.service.runScheduleNow(job.id, saved.revision, 'admin');
+    assert.equal(manual.flow.status, 'failed');
+    assert.deepEqual(inspected, ['Submitted objective', 'Submitted objective']);
+    assert.equal(f.started.length, 0);
 });
 test('cron resumes an explicitly paused attempt on the next slot', async t => {
     const f = await fixture(t); await f.create(); f.advance(60); await f.service.scheduler.tick();
@@ -52,16 +91,16 @@ test('cron resumes an explicitly paused attempt on the next slot', async t => {
     assert.equal((await f.service.listSchedules())[0].lastOutcome, 'skipped');
 
     const limit = 'Task paused by user';
-    await f.service.store.update(job.lastFlowId, flow => { flow.instances[0].startedAt = new Date(f.now()).toISOString(); });
+    await f.service.store.update(job.lastFlowId, flow => { flow.instances.at(-1).startedAt = new Date(f.now()).toISOString(); });
     await finish(originalTask, 'paused', limit);
     const paused = await f.service.store.get(job.lastFlowId);
     assert.equal(paused.status, 'paused');
-    assert.equal(paused.instances[0].error, limit);
+    assert.equal(paused.instances.at(-1).error, limit);
     f.advance(60); await Promise.all([f.service.scheduler.tick(), f.service.scheduler.tick()]);
     const continued = await f.service.store.get(job.lastFlowId);
     assert.equal(continued.status, 'running');
-    assert.equal(continued.instances[0].id, paused.instances[0].id);
-    assert.equal(continued.instances[0].runtimeTaskId, f.resumed[0].nextTaskId);
+    assert.equal(continued.instances.at(-1).id, paused.instances.at(-1).id);
+    assert.equal(continued.instances.at(-1).runtimeTaskId, f.resumed[0].nextTaskId);
     assert.equal(f.resumed[0].taskId, originalTask);
     assert.equal(f.resumed.length, 1);
     assert.equal(f.started.length, 1);
@@ -76,7 +115,7 @@ test('Run now resumes a manual pause and leaves pending human input in place', a
     const f = await fixture(t);
     const job = await f.create();
     const first = await f.service.runScheduleNow(job.id, job.revision, 'admin');
-    await f.service.store.update(first.flow.id, flow => { flow.instances[0].startedAt = new Date(f.now()).toISOString(); });
+    await f.service.store.update(first.flow.id, flow => { flow.instances.at(-1).startedAt = new Date(f.now()).toISOString(); });
     await f.service.pauseFlow(first.flow.id);
     const result = await f.service.runScheduleNow(job.id, first.schedule.revision, 'admin');
     assert.equal(result.flow.id, first.flow.id);
@@ -85,7 +124,7 @@ test('Run now resumes a manual pause and leaves pending human input in place', a
 
     await f.service.store.update(first.flow.id, flow => {
         flow.status = 'paused';
-        flow.instances[0].state = 'paused';
+        flow.instances.at(-1).state = 'paused';
         flow.humanInput = {status:'pending'};
     });
     f.advance(60); await f.service.scheduler.tick();
@@ -192,7 +231,8 @@ test('Cron jobs inherit the current workflow objective while explicit legacy ove
     assert.equal(jobs.find(job => job.id === inherited.id).effectiveObjective, 'Produce the revised daily report');
     assert.equal(jobs.find(job => job.id === explicit.id).effectiveObjective, 'Keep this request');
     assert.equal((await f.service.store.get(jobs.find(job => job.id === inherited.id).lastFlowId)).objective, 'Produce the revised daily report');
-    assert.equal((await f.service.store.get(jobs.find(job => job.id === explicit.id).lastFlowId)).objective, 'Keep this request');
+    const explicitRun = await f.service.store.get(jobs.find(job => job.id === explicit.id).lastFlowId);
+    assert.equal(await f.service.securityFirewall.objective(explicitRun.quarantine), 'Keep this request');
     await assert.rejects(f.create({ workflowTypeId: 'default', executionType: 'terminal', objective: '' }), /explicit objective/);
     await assert.rejects(f.create({ workflowTypeId: 'code-development', objective: '' }), /explicit objective/);
 });
@@ -354,6 +394,9 @@ test('agent schedules are generic, idempotent and isolated by signed caller', as
     assert.equal(resumed.schedule.id,a.schedule.id);
     f.advance(1440); await f.service.scheduler.tick(); assert.equal(f.started.length,1);
     assert.equal(f.service.store.getSync(f.service.schedules.getSync(a.schedule.id).lastFlowId).objective,input.objective+'\n\n'+input.privateContext);
+    const saved = f.service.schedules.getSync(a.schedule.id);
+    const edited = await f.service.saveSchedule({ revision: saved.revision, objective: 'An edited request' }, 'admin', saved.id);
+    assert.equal(f.service.schedules.getSync(edited.id).untrustedObjective, true);
     const other = await agentSchedule(f.service,'agent:other/producer',input);
     assert.notEqual(other.schedule.id,a.schedule.id);
     await agentSchedule(f.service,actor,{operation:'delete-schedule',key:input.key});

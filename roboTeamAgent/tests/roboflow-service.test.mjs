@@ -141,6 +141,28 @@ test('response correction allowance survives stored phase reload and manual cont
     assert.equal(f.resumed.length, 4, 'the new visit to a has its own single correction');
 });
 
+test('continuing a phase without a saved session dispatches it again with normal robot selection', async t => {
+    const f = await fixture(t);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
+    const instance = flow.instances[0];
+    await f.service.store.update(flow.id, current => {
+        current.status = 'failed';
+        Object.assign(current.instances[0], {
+            state: 'failed',
+            startedAt: new Date().toISOString(),
+            error: "ALA exited with 1: ENOENT: no such file or directory, open '/workspace/.roboteam/sessions/eab62ea8-60be-4978-a28d-d31c22976d55/config.json'",
+            availabilityAttempts: [{ robotId: f.started[0].robot.id }],
+        });
+    });
+    const resumed = await f.service.resumeInstance(flow.id, instance.id, 'Use the saved source');
+    assert.equal(resumed.instances[0].id, instance.id);
+    assert.equal(f.resumed.length, 0);
+    assert.equal(f.started.length, 2);
+    assert.notEqual(f.started[0].taskId, f.started[1].taskId);
+    assert.match(f.started[1].request.task, /Use the saved source/);
+});
+
 test('runtime failures and errors outside response validation do not request response correction', async t => {
     for (const infrastructure of [false, true]) {
         const f = await fixture(t);
@@ -255,7 +277,7 @@ test('cycles create distinct tasks, preserve only final response history and bra
     assert.equal(completed.status, 'completed'); assert.equal(completed.result, 'Accepted');
     assert.deepEqual(completed.instances.map(instance => instance.taskId), ['a', 'b', 'a', 'c']);
     const tables = f.service.database.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name).sort();
-    assert.deepEqual(tables, ['task_instances', 'workflow_runs', 'workflow_schedules']);
+    assert.deepEqual(tables, ['task_instances', 'workflow_runs', 'workflow_schedules', 'workflow_security_firewall_disabled']);
     const stored = f.service.database.db.prepare('SELECT record FROM task_instances').all().map(row => row.record).join();
     assert.ok(!stored.includes('Revised')); assert.ok(!stored.includes('SECRET INTERMEDIATE'));
 });
@@ -439,6 +461,35 @@ test('Markdown child plans run in order, pass prior results and follow the saved
     assert.equal((await f.service.getFlow(first)).result, implementation);
     await f.finish(3, 'Done');
     assert.equal((await f.service.getFlow(parent.id)).status, 'completed');
+});
+
+test('a delegated workflow runs its declared input provider before dispatching its robot', async t => {
+    let response = { state: 'unavailable' };
+    const calls = [];
+    const f = await fixture(t, { securityFirewallCall: async (...args) => {
+        calls.push(args);
+        return response;
+    } });
+    await f.service.createWorkflow({ id: 'child', name: 'Child', description: 'Child workflow', entryTaskId: 'one',
+        tasks: [task('one')], edges: [], securityFirewallInput: { agent: 'inputAgent', queue: 'child' } });
+    await f.service.createWorkflow({ id: 'parent', name: 'Parent', description: 'Parent workflow', entryTaskId: 'creator',
+        tasks: [task('creator', { creator: true }), task('end')],
+        edges: [{ id: 'delegate', sourceTaskId: 'creator', targetTaskId: 'run-workflows' }, { id: 'after', sourceTaskId: 'run-workflows', targetTaskId: 'end' }] });
+    const parent = await f.service.startFlow({ workflowTypeId: 'parent', objective: 'Work' });
+    await f.finish(0, '# nextEdgeId\ndelegate\n# afterWorkflowsEdgeId\nafter\n# workflow\nchild\n# prompt\nProcess the verified input.');
+    const [childId] = (await f.service.getFlow(parent.id)).instances[0].childFlowIds;
+    const waiting = await f.service.getFlow(childId);
+    assert.equal(waiting.status, 'paused');
+    assert.equal(waiting.instances[0].taskId, waiting.graph.entryTaskId);
+    assert.equal(waiting.graph.tasks[0].kind, 'securityFirewall');
+    const expectedCall = ['inputAgent', 'workflow_intake_admit', { workflowId: 'child', queue: 'child', inspect: true }];
+    assert.deepEqual(calls, [expectedCall]);
+    assert.equal(f.started.length, 1);
+    response = { state: 'passed' };
+    await f.service.resumeFlow(childId);
+    assert.deepEqual(calls, [expectedCall, expectedCall]);
+    assert.equal((await f.service.getFlow(childId)).instances[0].state, 'completed');
+    assert.equal(JSON.parse(f.started[1].request.task).currentTaskId, 'one');
 });
 
 test('invalid Markdown delegation never creates or starts a partial child group', async t => {
@@ -1442,4 +1493,216 @@ test('robot execution history includes successful workflow phases and manual con
     assert.equal(result.total, 2);
     assert.equal(result.entries[0].taskId, f.resumed[0].nextTaskId);
     assert.equal(result.entries[1].state, 'completed');
+});
+
+test('securityFirewall polls the same objective scan and a user pause prevents dispatch', async t => {
+    const { createHash } = await import('node:crypto');
+    const objective = 'Review the introductory chapter';
+    const digest = createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex');
+    const calls = [];
+    const firstPoll = Promise.withResolvers();
+    let passed = false;
+    const f = await fixture(t, { securityFirewallPollMs: 5, securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'discard') return { ok: true };
+        assert.equal(input.action, 'prepare');
+        calls.push(input.id);
+        if (calls.length > 1) firstPoll.resolve();
+        return { id: input.id, digest, state: passed ? 'passed' : 'pending' };
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    const keepAlive = setInterval(() => {}, 100);
+    try { await firstPoll.promise; }
+    finally { clearInterval(keepAlive); }
+    await f.service.pauseFlow(flow.id);
+    passed = true;
+    assert.equal(f.started.length, 0);
+    assert.equal((await f.service.getFlow(flow.id)).status, 'paused');
+    await f.service.resumeFlow(flow.id);
+    assert.equal(new Set(calls).size, 1);
+    assert.equal(f.started.length, 1);
+    assert.equal(JSON.parse(f.started[0].request.task).objective, objective);
+});
+
+test('securityFirewall inspects the exact quarantined objective before any robot receives it', async t => {
+    const { createHash } = await import('node:crypto');
+    const objective = 'Private submitted workflow text';
+    let resolveScan;
+    const pending = new Promise(resolve => { resolveScan = resolve; });
+    let inspected;
+    const inspectedPromise = new Promise(resolve => { inspected = resolve; });
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'prepare') {
+            assert.equal(input.fields.objective, objective);
+            assert.equal(_agent, 'securityFirewallAgent');
+            assert.equal(_tool, 'securityFirewall_inspect_input');
+            return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
+        }
+        if (input.action === 'inspect') {
+            inspected();
+            await pending;
+            return { state: 'passed', findings: [], digest: createHash('sha256')
+                .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        }
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    await inspectedPromise;
+    try {
+        assert.equal(flow.graph.tasks[0].name, 'securityFirewall');
+        assert.equal(f.started.length, 0);
+        const snapshot = await f.service.store.get(flow.id);
+        assert.equal(JSON.stringify(snapshot).includes(objective), false);
+        assert.equal(await fs.readFile(path.join(f.root, 'quarantine', snapshot.quarantine.id), 'utf8'), objective);
+    } finally { resolveScan(); }
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    assert.match(f.started[0].request.task, /Private submitted workflow text/);
+    const progressed = await f.service.getFlow(flow.id);
+    assert.deepEqual(progressed.instances.map(item => item.state), ['completed', 'queued']);
+});
+
+test('securityFirewall policy defaults to enabled and requires an explicit confirmation to disable it', async t => {
+    const f = await fixture(t, { securityFirewallCall: async () => { throw Error('Disabled securityFirewall was called'); } });
+    await f.service.createWorkflow(graph());
+    assert.equal(f.service.securityFirewall.enabled('example'), true);
+    assert.throws(() => f.service.securityFirewall.configure('example', { enabled: false }, 'admin'), /Confirm/);
+    f.service.securityFirewall.configure('example', { enabled: false, confirmed: true }, 'admin');
+    const objective = 'Private disabled-securityFirewall request';
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    assert.equal(f.started.length, 1);
+    assert.equal(JSON.stringify(await f.service.store.get(flow.id)).includes(objective), false);
+    assert.equal((await f.service.getFlow(flow.id)).securityFirewallEnabled, false);
+});
+
+test('securityFirewall records deferred queue items across cursors and still dispatches the workflow', async t => {
+    const calls = [];
+    const cursors = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', undefined];
+    const f = await fixture(t, { securityFirewallCall: async (agent, tool, input) => {
+        assert.equal(agent, 'scriptahubAgent');
+        assert.equal(tool, 'workflow_intake_admit');
+        const index = calls.push(input.after) - 1;
+        return { state: 'passed', cursor: cursors[index], deferred: [1, 2, 0][index] };
+    } });
+    const securityFirewallInput = { agent: 'scriptahubAgent', queue: 'add-books' };
+    const created = await f.service.createWorkflow({ ...graph(), securityFirewallInput });
+    assert.deepEqual(created.securityFirewallInput, securityFirewallInput);
+    const edited = await f.service.updateWorkflow(created.id, { ...graph(), revision: created.revision });
+    assert.deepEqual(edited.securityFirewallInput, securityFirewallInput);
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Process admitted books' });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    assert.deepEqual(calls, [undefined, ...cursors.slice(0, 2)]);
+    const { instances } = await f.service.getFlow(flow.id);
+    assert.equal(instances[0].state, 'completed');
+    assert.equal(instances[0].securityFirewallDeferred, 3);
+    assert.equal(f.started.length, 1);
+});
+
+test('securityFirewall review excerpts are private, digest-bound and cleared when terminating', async t => {
+    const objective = 'Private text including <em>flagged wording</em>';
+    const { createHash } = await import('node:crypto');
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, { action }) => {
+        if (action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'graphic_violence',
+            range: { start: 27, end: 42 } }], digest: createHash('sha256')
+            .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    const stored = await f.service.store.get(flow.id);
+    assert.equal(stored.status, 'paused');
+    assert.ok(!JSON.stringify(stored).includes(objective));
+    const review = async () => (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    assert.deepEqual((await review()).excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
+    for (const view of [await f.service.getFlow(flow.id), ...(await f.service.listFlows())]) {
+        assert.equal(view.securityFirewallReview.excerpts, undefined);
+        assert.equal(view.securityFirewallReviewRanges, undefined);
+        assert.equal(view.quarantine, undefined);
+    }
+    const filename = path.join(f.root, 'quarantine', stored.quarantine.id);
+    await fs.writeFile(filename, 'Changed content');
+    assert.equal((await review()).excerpts, undefined);
+    const firewall = f.service.securityFirewall;
+    const discard = firewall.discard.bind(firewall);
+    firewall.discard = async () => { throw Object.assign(Error('Try again'), { code: 'EBUSY' }); };
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual((await f.service.store.get(flow.id)).quarantine, stored.quarantine);
+    assert.equal((await review()).status, 'cancelled');
+    assert.equal((await review()).excerpts, undefined);
+    assert.equal((await f.service.store.get(flow.id)).securityFirewallReviewRanges, undefined);
+    firewall.discard = discard;
+    await f.service.terminateFlow(flow.id);
+    await assert.rejects(fs.stat(filename), { code: 'ENOENT' });
+    assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
+    assert.equal(f.started.length, 0);
+});
+
+test('securityFirewall shows the quarantined objective only to admins when a classifier gives no range', async t => {
+    const objective = 'Private text including <em>user markup</em>';
+    const { createHash } = await import('node:crypto');
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, { action }) => {
+        if (action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'classification-uncertain' }],
+            digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    const adminView = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
+    assert.equal(adminView.securityFirewallReview.objective, objective);
+    assert.deepEqual(adminView.securityFirewallReview.excerpts, []);
+    assert.equal((await f.service.getFlow(flow.id)).securityFirewallReview.objective, undefined);
+    assert.equal((await f.service.store.get(flow.id)).securityFirewallReview.objective, undefined);
+    await fs.writeFile(path.join(f.root, 'quarantine', (await f.service.store.get(flow.id)).quarantine.id), 'Changed content');
+    assert.equal((await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview.objective, undefined);
+    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin'));
+});
+
+test('securityFirewall preserves administrator overrides stored before the rename', async t => {
+    const f = await fixture(t);
+    f.service.database.db.exec(`CREATE TABLE workflow_watchdog_disabled (
+        workflow_id TEXT PRIMARY KEY, actor TEXT NOT NULL, changed_at TEXT NOT NULL);
+        INSERT INTO workflow_watchdog_disabled VALUES ('example', 'admin', '2026-12-11T00:00:00Z');`);
+    f.service.database.close();
+    assert.equal(f.service.securityFirewall.enabled('example'), false);
+    assert.equal(f.service.database.db.prepare("SELECT actor FROM workflow_security_firewall_disabled WHERE workflow_id='example'").get().actor, 'admin');
+    assert.equal(f.service.database.db.prepare("SELECT name FROM sqlite_schema WHERE name='workflow_watchdog_disabled'").get(), undefined);
+});
+
+test('a pending review can continue from a workflow snapshot saved before the rename', async t => {
+    const { createHash } = await import('node:crypto');
+    const objective = 'Private text containing an editorial signal';
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
+        if (input.action === 'inspect') return { state: 'review', findings: [{ reason: 'graphic_violence' }],
+            digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    const stored = await f.service.store.get(flow.id);
+    stored.watchdogReview = stored.securityFirewallReview;
+    stored.watchdogEnabled = stored.securityFirewallEnabled;
+    delete stored.securityFirewallReview;
+    delete stored.securityFirewallEnabled;
+    stored.graph.entryTaskId = 'roboflow-watchdog';
+    Object.assign(stored.graph.tasks[0], { id: 'roboflow-watchdog', kind: 'watchdog', name: 'Watchdog' });
+    Object.assign(stored.graph.edges[0], { id: 'roboflow-watchdog-pass', sourceTaskId: 'roboflow-watchdog' });
+    stored.instances[0].taskId = 'roboflow-watchdog';
+    f.service.database.transaction(() => f.service.store.saveSync(stored));
+    const pending = await f.service.getFlow(flow.id);
+    assert.equal(pending.status, 'paused');
+    assert.equal(pending.securityFirewallReview.status, 'pending');
+    assert.equal(pending.graph.entryTaskId, 'roboflow-security-firewall');
+    assert.equal(pending.instances[0].id, stored.instances[0].id);
+    assert.equal(f.started.length, 0);
+    await assert.rejects(() => f.service.resumeFlow(flow.id), /securityFirewall review/);
+    await f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin');
+    assert.equal(f.started.length, 1);
+    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin'), /no pending securityFirewall review/);
 });

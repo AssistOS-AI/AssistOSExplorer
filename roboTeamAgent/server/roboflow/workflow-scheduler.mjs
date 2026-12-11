@@ -94,7 +94,7 @@ export class WorkflowScheduler {
                 return flow;
             }
             return await this.startFlow({ workflowTypeId: job.workflowTypeId, objective: [job.objective, job.privateContext].filter(Boolean).join('\n\n'), folder: job.folder, executionType: job.executionType,
-                createdBy, ownerPrincipal }, {
+                createdBy, ownerPrincipal, untrustedObjective: job.untrustedObjective !== false }, {
                 scheduleId: job.id, scheduledAt: job.pendingLaunch.scheduledAt,
                 onCreated: flow => {
                     const current = this.schedules.getSync(job.id);

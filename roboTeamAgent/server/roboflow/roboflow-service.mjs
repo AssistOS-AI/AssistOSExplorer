@@ -1,3 +1,6 @@
+import { WorkflowSecurityFirewall } from './securityFirewall.mjs';
+import { objectiveReviewExcerpts, objectiveReviewRanges } from './securityFirewall-context.mjs';
+import { securityFirewallNodeId } from './securityFirewall-state.mjs';
 import { Subflows, CONTINUE_PROMPT } from './subflows.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -52,6 +55,9 @@ export class RoboFlowService {
         this.presets = options.presets || readPresets();
         this.registry = new WorkflowRegistry({ directory: options.workflowsDirectory || path.join(path.dirname(this.database.file), FLOWS_FOLDER),
             presetIds: this.presets.map(preset => preset.id), workspaceRoot: this.workspaceRoot, folders: this.scheduleFolders });
+        this.securityFirewall = new WorkflowSecurityFirewall(this.database, options.securityFirewallCall);
+        this.securityFirewallPolls = new Map();
+        this.securityFirewallPollMs = options.securityFirewallPollMs ?? 1000;
         this.store = new TaskFlowStore({ database: this.database });
         this.runFolders = new RunFolders({ folders: this.scheduleFolders,
             resolveCwd: folder => this.runtimeManager.resolveCwd(folder), now: options.scheduleNow });
@@ -245,18 +251,22 @@ export class RoboFlowService {
     }
     async listWorkflows() {
         const robots = await this.robotStore.list();
-        return (await this.registry.list()).map(graph => ({ ...graph, coverage: coverage(graph, robots), diagnostics: graphDiagnostics(graph) }));
+        return (await this.registry.list()).map(graph => ({ ...graph, securityFirewallEnabled: this.securityFirewall.enabled(graph.id), coverage: coverage(graph, robots), diagnostics: graphDiagnostics(graph) }));
     }
     async refreshCoverage() { return this.listWorkflows(); }
     // Workflow files that were found but are not workflows: invalid, or with an id already in use.
     workflowFileErrors() { return this.registry.fileErrors; }
-    async createWorkflow({ location, ...input }) { const graph = await this.registry.create(input, { location: location || undefined }); return { ...graph, coverage: coverage(graph, await this.robotStore.list()) }; }
+    async createWorkflow({ location, ...input }) { const graph = await this.registry.create(input, { location: location || undefined }); return { ...graph, securityFirewallEnabled: this.securityFirewall.enabled(graph.id), coverage: coverage(graph, await this.robotStore.list()) }; }
     async updateWorkflow(id, input) {
         const graph = await this.registry.update(id, input);
         if (!graph) throw Object.assign(invalid('workflow not found'), { statusCode: 404 });
-        return { ...graph, coverage: coverage(graph, await this.robotStore.list()) };
+        return { ...graph, securityFirewallEnabled: this.securityFirewall.enabled(graph.id), coverage: coverage(graph, await this.robotStore.list()) };
     }
-    async deleteWorkflow(id) { return this.registry.remove(id, { beforeRemove: id => this.schedules.assertWorkflowRemovable(id) }); }
+    async deleteWorkflow(id) {
+        const removed = await this.registry.remove(id, { beforeRemove: id => this.schedules.assertWorkflowRemovable(id) });
+        if (removed) this.securityFirewall.configure(id, { enabled: true });
+        return removed;
+    }
     async listSchedules() {
         const root = await this.scheduleFolders.root();
         return this.schedules.listSync().map(job => {
@@ -264,6 +274,7 @@ export class RoboFlowService {
             delete record.name;
             delete record.ownerPrincipal;
             delete record.privateContext;
+            delete record.untrustedObjective;
             if (this.runFolders.isLegacyDefault(record.folder, root)) record.folder = path.join(root, 'workflow-runs');
             const workflow = this.registry.getSync(job.workflowTypeId);
             const flow = job.lastFlowId && this.store.getSync(job.lastFlowId);
@@ -303,20 +314,23 @@ export class RoboFlowService {
         const allocated = Boolean(scheduleId) || !input.folder;
         const folder = scheduleId ? await this.runFolders.forJob(input.folder, graph.id, scheduleId)
             : allocated ? await this.runFolders.create(input.folder) : await this.runtimeManager.resolveCwd(input.folder);
-        let flow;
+        let flow, quarantine;
+        const withUserInput = input.untrustedObjective === true && Boolean(objective);
         try {
-            flow = await this.store.createFromWorkflow(this.registry, graph.id, { folder, objective, createdBy: input.createdBy || '',
+            if (withUserInput) quarantine = await this.securityFirewall.quarantine(objective);
+            flow = await this.store.createFromWorkflow(this.registry, graph.id, { folder, objective: quarantine ? 'Process the submitted workflow request.' : objective, createdBy: input.createdBy || '',
                 ownerPrincipal: ownerPrincipalOf(input.ownerPrincipal), ...(restrictToRobot ? { restrictToRobot } : {}),
                 ...(scheduleId ? { scheduleId, scheduledAt } : {}),
-                ...(graph.kind === 'default' ? { executionType: input.executionType } : {}) }, onCreated);
+                ...(graph.kind === 'default' ? { executionType: input.executionType } : {}) }, onCreated, (freshGraph, run) => this.securityFirewall.prepareRun(freshGraph, run, quarantine));
         } catch (error) {
+            await this.securityFirewall.discard(quarantine);
             if (allocated) await this.runFolders.discard(folder);
             throw error;
         }
-        await this._serialize(flow.id, async () => {
-            await this._prepareVisit(flow.id, flow.graph.entryTaskId);
-            await this._dispatch(flow.id);
-        });
+        await this._serialize(flow.id, async () => { await this._prepareVisit(flow.id, flow.graph.entryTaskId); });
+        const dispatch = this._serialize(flow.id, () => this._dispatch(flow.id));
+        if (flow.graph.entryTaskId === securityFirewallNodeId) void dispatch.catch(() => {});
+        else await dispatch;
         return this.getFlow(flow.id, { logMode: 'none' });
     }
     _instance(taskId, sequence) {
@@ -337,6 +351,11 @@ export class RoboFlowService {
         const node = flow.graph.tasks.find(task => task.id === instance.taskId);
         try {
             if (flow.instances.length > this.maxVisits) throw new Error('maximum task visits reached');
+            if (node?.kind === 'securityFirewall') return await this._inspectInput(flow, instance);
+            if ((flow.quarantine || flow.graph.securityFirewallInput || flow.securityFirewallInput)
+                && !flow.instances.some(phase => phase.taskId === securityFirewallNodeId && phase.state === 'completed')) {
+                throw Error('securityFirewall verification is required before starting the robot.');
+            }
             if (isCoordinator(node)) return await this.subflows.dispatch(flow, instance);
             const mode = flow.graph.kind === 'default' ? flow.executionType : node.executionType;
             const robots = phaseRobots(await this.robotStore.list(), flow, node, instance);
@@ -347,7 +366,7 @@ export class RoboFlowService {
             const pool = idle.length ? idle : eligible;
             const robot = pool[Math.min(pool.length - 1, Math.floor(this.random() * pool.length))];
             const previous = [];
-            for (const visit of flow.instances) if (visit.state === 'completed') previous.push({ taskId: visit.taskId, instanceId: visit.id,
+            for (const visit of flow.instances) if (visit.state === 'completed' && visit.taskId !== securityFirewallNodeId) previous.push({ taskId: visit.taskId, instanceId: visit.id,
                 ...(visit.creatorInstanceId && visit.childFlowIds
                     ? { response: JSON.stringify(await this.subflows.results(visit.childFlowIds)) }
                     : workflowResponseContext(await this.store.readOutput(id, visit.id, 'result'), flow.graph, visit.taskId)) });
@@ -364,7 +383,7 @@ export class RoboFlowService {
                         await this.store.readOutput(preceding.id, last.id, 'result'), preceding.graph, last.taskId).response;
                 }
             }
-            const task = buildWorkflowTaskPrompt({ objective: flow.objective, currentTaskId: node.id, graph: flow.graph,
+            const task = buildWorkflowTaskPrompt({ objective: flow.quarantine ? await this.securityFirewall.objective(flow.quarantine) : flow.objective, currentTaskId: node.id, graph: flow.graph,
                 previousFinalResponses: previous, continuationPrompt, previousSubflowFinalResponse });
             if (Buffer.byteLength(task, 'utf8') > 1024 * 1024) throw new Error('Workflow final-response context exceeds the 1 MiB input limit');
             const outgoing = flow.graph.edges.filter(edge => edge.sourceTaskId === node.id);
@@ -392,6 +411,88 @@ export class RoboFlowService {
             });
             return { ...started, robotId: robot.id, robotName: robot.name };
         } catch (error) { await this._fail(id, error.message); }
+    }
+    async _inspectInput(flow, instance) {
+        if (instance.state === 'queued') await this.store.update(flow.id, current => {
+            const visit = current.instances.find(item => item.id === instance.id);
+            visit.startedAt ||= new Date().toISOString();
+            visit.state = 'running';
+        });
+        let result;
+        try {
+            result = await this.securityFirewall.inspect(flow, {
+                objectiveApproved: flow.securityFirewallReview?.status === 'approved' && flow.securityFirewallReview.instanceId === instance.id,
+            });
+        }
+        catch { result = { state: 'unavailable' }; }
+        if (result.state === 'pending') {
+            this._pollSecurityFirewall(flow.id, instance.id);
+            return;
+        }
+        if (result.state === 'passed') {
+            const edge = flow.graph.edges.find(edge => edge.sourceTaskId === securityFirewallNodeId);
+            return this._advance(flow.id, instance.id, edge, null, { deferred: result.deferred });
+        }
+        if (result.state === 'review') {
+            await this.store.update(flow.id, current => {
+                current.securityFirewallReview = { status: 'pending', instanceId: instance.id,
+                    reasons: [...new Set((result.findings || []).map(finding => finding?.reason)
+                        .filter(reason => typeof reason === 'string' && /^[a-z_-]+$/.test(reason)))] };
+                current.securityFirewallReviewRanges = objectiveReviewRanges(result.findings || []);
+            });
+        }
+        const message = result.state === 'rejected' ? 'securityFirewall rejected the workflow input.'
+            : result.state === 'review' ? 'securityFirewall requires a review of the workflow input.' : 'securityFirewall verification is unavailable. Resume to retry.';
+        await this._fail(flow.id, message, result.state === 'rejected' ? 'failed' : 'paused');
+        if (result.state === 'rejected') await this.securityFirewall.discard(flow.quarantine);
+    }
+    _pollSecurityFirewall(id, instanceId) {
+        if (this.closed) return;
+        clearTimeout(this.securityFirewallPolls.get(id));
+        const timer = setTimeout(() => {
+            this.securityFirewallPolls.delete(id);
+            if (this.closed) return;
+            void this._serialize(id, async () => {
+                if (this.closed) return;
+                const flow = await this.store.get(id);
+                const instance = flow?.instances.find(item => item.id === instanceId);
+                if (flow?.status === 'running' && !flow.pauseRequested && flow.currentInstanceId === instanceId && instance?.state === 'running') {
+                    try { await this._inspectInput(flow, instance); }
+                    catch (error) { await this._fail(id, error.message); }
+                }
+            }).catch(error => console.error('[roboflow] securityFirewall status check failed:', error.message));
+        }, this.securityFirewallPollMs);
+        timer.unref();
+        this.securityFirewallPolls.set(id, timer);
+    }
+    async reviewSecurityFirewall(id, decision, actorId) {
+        if (!['approve', 'reject'].includes(decision)) throw invalid('Choose whether to approve or reject the workflow input.');
+        return this._serialize(id, async () => {
+            const flow = await this.store.get(id);
+            if (!flow) throw missing();
+            const review = flow.securityFirewallReview;
+            if (flow.status !== 'paused' || review?.status !== 'pending') throw invalid('There is no pending securityFirewall review.');
+            if (decision === 'approve') await this.securityFirewall.objective(flow.quarantine);
+            await this.store.update(id, current => {
+                current.securityFirewallReview = { ...review, status: decision === 'approve' ? 'approved' : 'rejected', actorId,
+                    decidedAt: new Date().toISOString() };
+                delete current.securityFirewallReviewRanges;
+                const phase = current.instances.find(item => item.id === review.instanceId);
+                phase.error = decision === 'reject' ? 'securityFirewall review rejected the workflow input.' : null;
+                if (decision === 'reject') phase.state = 'failed';
+                current.error = phase.error;
+                this._derive(current);
+            });
+            if (decision === 'reject') await this.securityFirewall.discard(flow.quarantine);
+            else {
+                await this.store.update(id, current => {
+                    current.instances.find(item => item.id === review.instanceId).state = 'queued';
+                    this._derive(current);
+                });
+                await this._dispatch(id, review.instanceId);
+            }
+            return this.getFlow(id);
+        });
     }
     async _startTask(robot, { skillSets = [], skills = [], taskType = 'simple', workflowCreator = false, allowsHumanInput = false, ...request }) {
         const start = (current, selection) => this.runtimeManager.startTask(current, taskType, { ...request, allowsHumanInput, skillPolicyRef: selection?.policyId,
@@ -454,11 +555,22 @@ export class RoboFlowService {
                 current.terminatedAt ||= new Date().toISOString();
                 current.finishedAt = current.terminatedAt; current.error = null;
                 if (current.humanInput?.status === 'pending') current.humanInput.status = 'cancelled';
+                if (current.securityFirewallReview?.status === 'pending') current.securityFirewallReview.status = 'cancelled';
+                delete current.securityFirewallReviewRanges;
                 for (const visit of current.instances) if (visit.state !== 'completed') {
                     visit.state = 'terminated'; visit.endedAt ||= current.finishedAt;
                 }
             });
             const children = [...new Set(flow.instances.flatMap(item => item.childFlowIds || []))];
+            if (flow.quarantine) {
+                try {
+                    if (this.securityFirewallPolls.has(id)) await this.securityFirewall.discardObjectiveScan(flow.quarantine.id);
+                    await this.securityFirewall.discard(flow.quarantine);
+                    await this.store.update(id, current => { delete current.quarantine; });
+                } catch (error) {
+                    console.error('[roboflow] terminated objective cleanup failed:', error.code || 'unavailable');
+                }
+            }
             const results = await Promise.allSettled(children.map(child => this.terminateFlow(child)));
             for (const visit of flow.instances) if (visit.runtimeTaskId && !['completed', 'failed'].includes(visit.state)) {
                 this.bindings.delete(visit.runtimeTaskId);
@@ -484,6 +596,7 @@ export class RoboFlowService {
         return this._serialize(id, async () => {
             const flow = await this.store.get(id);
             if (!flow) throw missing();
+            if (flow.securityFirewallReview?.status === 'pending') throw invalid('An administrator must decide the pending securityFirewall review.');
             if (flow.humanInput?.status === 'pending') throw invalid('Answer the pending human-input question before resuming');
             await this.subflows.assertCanContinue(flow);
             if (!flow.instances.some(item => item.state === 'paused')) return this.getFlow(id);
@@ -529,12 +642,22 @@ export class RoboFlowService {
         if (!instance) throw Object.assign(invalid('task instance not found'), { statusCode: 404 });
         if (!['paused', 'completed', 'failed'].includes(instance.state)) throw invalid('only a paused, completed or failed phase can continue');
         const message = textField(prompt, 'prompt', 32768, false);
-        if (['paused', 'failed'].includes(instance.state) && !instance.startedAt
+        if (flow.securityFirewallReview?.status === 'pending') throw invalid('An administrator must decide the pending securityFirewall review.');
+        if (instance.taskId === securityFirewallNodeId && instance.state === 'failed') throw invalid('This input was rejected. Start a new request.');
+        // A failed launch can have a runtime task ID without an ALA session.
+        // A new conversation can still execute this same phase using the saved graph and folder.
+        const missingSession = instance.state === 'failed'
+            && /\bENOENT: no such file or directory, open '[^'\n]+\/\.roboteam\/sessions\/[0-9a-f-]{36}\/config\.json'/u.test(instance.error || '');
+        if (['paused', 'failed'].includes(instance.state) && (!instance.startedAt || instance.taskId === securityFirewallNodeId || missingSession)
             && !isCoordinator(flow.graph.tasks.find(task => task.id === instance.taskId))) {
             this.bindings.delete(instance.runtimeTaskId);
             await this.store.update(id, current => {
                 const phase = current.instances.find(item => item.id === instanceId);
                 phase.state = 'queued'; phase.runtimeTaskId = null; phase.error = null; phase.endedAt = null;
+                if (missingSession) {
+                    Object.assign(phase, { robotId: null, robotName: null, startedAt: null, sessionUrl: null });
+                    delete phase.availabilityAttempts;
+                }
                 delete phase.systemRecovery;
                 current.currentInstanceId = instanceId; current.pauseRequested = false; this._derive(current);
             });
@@ -612,10 +735,11 @@ export class RoboFlowService {
         }
         await this._advance(flow.id, instance.id, edge, plan);
     }
-    async _advance(id, instanceId, edge, plan = null) {
+    async _advance(id, instanceId, edge, plan = null, { deferred = 0 } = {}) {
         await this.store.update(id, current => {
             const visit = current.instances.find(item => item.id === instanceId);
             visit.state = 'completed'; visit.endedAt = new Date().toISOString(); visit.nextEdgeId = edge?.id || null;
+            if (deferred > 0) visit.securityFirewallDeferred = deferred;
             delete visit.systemRecovery;
             if (edge) {
                 const next = this._instance(edge.targetTaskId, current.instances.length);
@@ -678,7 +802,10 @@ export class RoboFlowService {
             else if (event.kind === 'terminal') await this._completed(binding, event);
         }).catch(error => this._serialize(binding.flowId, () => this._fail(binding.flowId, error.message)).catch(() => {}));
     }
-    async listFlows({ folder } = {}) { return (await this.store.list()).filter(flow => !folder || flow.folder === folder); }
+    async listFlows({ folder } = {}) {
+        return (await this.store.list()).filter(flow => !folder || flow.folder === folder)
+            .map(({ quarantine, securityFirewallReviewRanges, ...flow }) => flow);
+    }
     async requestHumanInput(runtimeTaskId, input) {
         const binding = this.bindings.get(runtimeTaskId);
         if (!binding) throw invalid('This workflow execution is no longer active');
@@ -722,7 +849,7 @@ export class RoboFlowService {
             return this._resumeInstance(id, request.instanceId, `My answer to your question is: ${answer}`, request.id, actorId);
         });
     }
-    async getFlow(id, { logMode = 'none' } = {}) {
+    async getFlow(id, { logMode = 'none', includeSecurityFirewallContext = false } = {}) {
         const flow = await this.store.get(id);
         if (!flow) throw missing();
         for (const instance of flow.instances) {
@@ -732,7 +859,7 @@ export class RoboFlowService {
                     elapsedMs: child.elapsedMs, activeSince: child.activeSince, createdAt: child.createdAt, finishedAt: child.finishedAt }
                     : { id: childId, status: 'unavailable' };
             }));
-            if (instance.state === 'completed') {
+            if (instance.state === 'completed' && instance.taskId !== securityFirewallNodeId) {
                 try { instance.finalResponse = await this.store.readOutput(id, instance.id, 'result'); }
                 catch { instance.outputUnavailable = true; }
             }
@@ -742,6 +869,19 @@ export class RoboFlowService {
             }
         }
         if (flow.status === 'completed') flow.result = flow.instances.at(-1)?.finalResponse || '';
+        const review = flow.securityFirewallReview;
+        if (includeSecurityFirewallContext && flow.status === 'paused' && review?.status === 'pending') {
+            const objective = await this.securityFirewall.objective(flow.quarantine).catch(() => null);
+            if (objective !== null && this.store.getSync(id)?.revision === flow.revision) {
+                const excerpts = objectiveReviewExcerpts(objective, flow.securityFirewallReviewRanges ?? []);
+                review.excerpts = excerpts;
+                if (!excerpts.length || review.reasons.some(reason => !excerpts.some(excerpt => excerpt.reason === reason))) {
+                    review.objective = objective;
+                }
+            }
+        }
+        delete flow.quarantine;
+        delete flow.securityFirewallReviewRanges;
         return flow;
     }
     subscribeFlow(id, listener) {
@@ -850,6 +990,8 @@ export class RoboFlowService {
     }
     async close() {
         this.closed = true;
+        for (const timer of this.securityFirewallPolls.values()) clearTimeout(timer);
+        this.securityFirewallPolls.clear();
         clearInterval(this.recoveryTimer); this.recoveryTimer = null;
         await this.recoveryPending?.catch(() => {});
         this.store.closeObservers(); await this.scheduler.close();

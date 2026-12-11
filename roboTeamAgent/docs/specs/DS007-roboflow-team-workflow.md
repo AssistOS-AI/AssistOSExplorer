@@ -9,6 +9,16 @@ RoboFlow runs directed graphs of tasks inside RoboTeam. Administrators describe 
 
 ## Core Content
 
+### securityFirewall for workflow input
+
+When an authenticated user supplies an objective, RoboFlow keeps it in its private intake directory. A flow with an intake provider may declare `securityFirewallInput.agent` and `securityFirewallInput.queue`. RoboFlow captures that provider with the run and uses the managed securityFirewall phase before launching a robot. In an ordinary run, authored workflow defaults still supply the instructions.
+
+The phase calls the provider's `workflow_intake_admit` operation for its configured queue or inspects the objective through `securityFirewallAgent`. Deferred queue submissions stay eligible for the next run, with a count shown in the current flow. Already admitted submissions can continue. Unavailability pauses a flow with a quarantined objective and leaves that input eligible for another verification. For a pending review, the administrator's flow details show the field and the flagged excerpt as plain text, taken from the verified quarantined objective. Review decisions remove the stored excerpt positions. Terminating a flow cancels its pending review and deletes the quarantined objective.
+
+The workflow editor exposes a per-workflow securityFirewall setting. The service defaults to enabled and stores administrator-confirmed exceptions in its private control database. The workspace workflow JSON cannot disable the setting. The captured setting applies for the life of a run. Disabling checks still keeps admission data outside the control database and run folder until dispatch.
+
+The securityFirewall agent runs its classification models locally without network access. When the classifier cannot point to a specific excerpt, the administrator can read the quarantined objective as plain text in the review. The intake provider owns quarantine decisions for its submissions. It can keep uncertain submissions in its review queue and admit them after an administrator decision.
+
 ### Robot execution history
 
 Every assigned workflow phase attempt must appear in that robot's [execution history](wiki.html#definition-execution-history), including queued, running, completed, failed, paused and terminated attempts. Each item must retain its runtime task ID, workflow run ID and name, phase name, start time, available coding-agent name, outcome and bounded error diagnostic. Continuing a phase or moving it to another robot creates a distinct item. Links must open the captured execution through `flows?flowId=<runId>`, not the workflow definition.

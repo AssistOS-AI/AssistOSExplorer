@@ -13,9 +13,17 @@ export class RoboFlowDatabase {
         fs.chmodSync(this.file, 0o600);
         this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS workflow_runs (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS workflow_security_firewall_disabled (workflow_id TEXT PRIMARY KEY, actor TEXT NOT NULL, changed_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS workflow_schedules (id TEXT PRIMARY KEY, record TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS task_instances (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(id), sequence INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(run_id, sequence));
             CREATE INDEX IF NOT EXISTS task_instances_run ON task_instances(run_id);`);
+        this.transaction(() => {
+            if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workflow_watchdog_disabled'").get()) return;
+            this.db.exec(`
+                INSERT OR IGNORE INTO workflow_security_firewall_disabled
+                    SELECT workflow_id, actor, changed_at FROM workflow_watchdog_disabled;
+                DROP TABLE workflow_watchdog_disabled;`);
+        });
     }
     transaction(operation) {
         this.initialize();
