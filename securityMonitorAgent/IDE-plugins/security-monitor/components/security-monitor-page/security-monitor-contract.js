@@ -319,7 +319,8 @@ export function retentionLabel(key) {
 // sent only when an agent's choice changed. Where that value is really accepted is a contract request.
 export function settingsPatch(settings, privateHomeChanges = {}) {
     return {
-        ai: { model: settings.aiModel || null },
+        // An empty string means the AI is off: Ploinky's AgentServer builds only single explicit types, so the tool's schema has no null.
+        ai: { model: settings.aiModel || '' },
         learningWindowHours: settings.learningWindowHours,
         retention: settings.retention,
         knownBad: settings.knownBad,

@@ -15,7 +15,8 @@ import { pathToFileURL } from 'node:url';
 import { MARKER_STRING } from '../lib/yara.mjs';
 
 export { MARKER_STRING };
-export const PLOINKY_ROOT = process.env.PLOINKY_ROOT || '/Users/danielsava/work/file-parser/.worktrees/ploinky-security-monitor';
+// PLOINKY_ROOT, else the Ploinky checkout beside this repository (the convention of tests/helpers/sibling-roots.mjs).
+export const PLOINKY_ROOT = process.env.PLOINKY_ROOT || path.resolve(import.meta.dirname, '..', '..', '..', 'ploinky');
 const PRIVATE_PATH = '/api/edge/workspace-processes';
 const MAX_FILES_PER_CALLER = 4;
 

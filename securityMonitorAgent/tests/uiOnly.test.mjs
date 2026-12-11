@@ -592,3 +592,15 @@ test('the entry shows again when the user becomes an administrator in the same p
     assert.equal(env.timers.size, 0, 'no timer for a user who is not an administrator');
     button.afterUnload();
 });
+
+test('settings: an empty string and null both turn the AI off, and a model still has to be provider-qualified', async (t) => {
+    const { core, call } = await open(t);
+    t.after(() => core.stop());
+    assert.equal((await call('security_monitor_settings_update', { ai: { model: 'soul_gateway/some-model' } })).settings.ai.model, 'soul_gateway/some-model');
+    assert.equal((await call('security_monitor_settings_update', { ai: { model: '' } })).settings.ai.model, null, 'the page\'s "off"');
+    await call('security_monitor_settings_update', { ai: { model: 'soul_gateway/some-model' } });
+    assert.equal((await call('security_monitor_settings_update', { ai: { model: null } })).settings.ai.model, null, 'an older caller\'s "off"');
+    for (const model of ['plain-name', 'a b', 5]) {
+        await assert.rejects(call('security_monitor_settings_update', { ai: { model } }), { code: 'invalid_settings' }, String(model));
+    }
+});

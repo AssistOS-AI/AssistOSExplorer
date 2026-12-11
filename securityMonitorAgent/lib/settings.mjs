@@ -138,7 +138,8 @@ export function normalizeSettings(patch, current = DEFAULT_SETTINGS) {
         const ai = plainObject(input.ai, 'ai');
         onlyKeys(ai, ['model', 'dailyBudget'], 'ai');
         if ('model' in ai) {
-            // The library resolves a model by its provider-qualified name (`soul_gateway/<model>`) only.
+            // The library resolves a model by its provider-qualified name (`soul_gateway/<model>`) only. An empty string is how the
+            // tool's schema says "off" (it has no null); null is still accepted from a caller that sends it.
             if (ai.model !== null && ai.model !== '' && !isQualifiedModelName(ai.model)) throw fail('invalid_settings', 'ai.model must be a provider-qualified model name such as provider/model, or null.');
             next.ai.model = ai.model || null;
         }

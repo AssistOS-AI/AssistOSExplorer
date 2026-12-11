@@ -195,7 +195,7 @@ test('Settings tab: saving sends the edited values; the AI stays off unless a mo
     env.view.privateHomeInputs.get('AchillesIDE/gitAgent').checked = true;
     await env.view.submit();
     assert.deepEqual(env.updates[0], {
-        ai: { model: null }, learningWindowHours: 48,
+        ai: { model: '' }, learningWindowHours: 48,
         retention: { recordsDays: 30, evidenceDays: 90 }, knownBad: ['c'.repeat(64)],
         privateHomeScan: { 'AchillesIDE/gitAgent': true },
     });

@@ -403,7 +403,7 @@
     {
       "name": "security_monitor_settings_update",
       "title": "Security Monitor Settings Update",
-      "description": "Update learning window, retention, known-bad fingerprints, the AI model and per-agent private-home scanning (only the agents named change).",
+      "description": "Update learning window, retention, known-bad fingerprints, the AI model (an empty string turns the AI off) and per-agent private-home scanning (only the agents named change).",
       "command": "sh",
       "args": [
         "tools/security_monitor_tool.sh"
@@ -438,10 +438,7 @@
             "type": "object",
             "properties": {
               "model": {
-                "type": [
-                  "string",
-                  "null"
-                ],
+                "type": "string",
                 "maxLength": 264
               },
               "dailyBudget": {
