@@ -53,6 +53,18 @@ test('menu updates preserve a pressed unchanged action and apply current item st
         assert.equal(await page.locator('[data-item-id="copilot"]').isDisabled(), true);
         assert.equal(await page.locator('[data-item-id="coding"]').count(), 0);
         assert.deepEqual(await page.evaluate(() => window.selected), ['copilot']);
+        await page.evaluate(() => window.update([
+            { kind: 'separator' },
+            { id: 'duplicate', label: 'First' },
+            { id: 'duplicate', label: 'Second' },
+        ]));
+        await page.evaluate(() => window.update([
+            { id: 'duplicate', label: 'First' },
+            { kind: 'separator' },
+            { id: 'duplicate', label: 'Second' },
+        ]));
+        assert.deepEqual(await page.locator('#appMenuList > *').evaluateAll((nodes) => nodes.map((node) =>
+            node.getAttribute('role') === 'separator' ? 'separator' : node.textContent.trim())), ['First', 'separator', 'Second']);
     } finally {
         await browser.close();
     }
