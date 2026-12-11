@@ -11,6 +11,11 @@ SECMON_PROTECTED_BOXES="ploinky-box-file-parser-ccefd59995ab ploinky-box-dp-e2e-
 SECMON_PROTECTED_BOX_PREFIXES="ploinky-box-file-parser- ploinky-box-dp-e2e-"
 SECMON_PROTECTED_WORKSPACES="/Users/danielsava/work/file-parser /Users/danielsava/work/deep-proof /Users/danielsava/work/testExplorerFresh"
 SECMON_PROTECTED_PORTS="8080 8081 7000 7882"
+# The release gate's own fixture (ploinky/AGENTS.md): the only workspace, with the only Box name, for which the Router's default
+# ports 8080 and 7882 are accepted. The workspace is compared as an exact string; run.sh also requires that it is its own real path.
+SECMON_GATE_WORKSPACE="/Users/danielsava/work/testExplorerFresh"
+SECMON_GATE_BOX_PATTERN='^ploinky-box-testexplorerfresh-[0-9a-f]{12}$'
+SECMON_GATE_PORTS="8080 7882"
 
 secmon_guard_refuse() {
     printf 'REFUSED: %s\n' "$1" >&2
@@ -23,7 +28,7 @@ secmon_guard_lower() {
 
 secmon_guard_check() {
     local authorized="${1-}" box="${2-}" workspace="${3-}" base_url="${4-}"
-    local lower_box protected prefix port base trimmed
+    local lower_box protected prefix port base trimmed gate=0
 
     if [ "$authorized" != "1" ]; then
         secmon_guard_refuse "SECMON_ACCEPTANCE_AUTHORIZED=1 is required; running this material is reserved for the owner"
@@ -84,7 +89,20 @@ secmon_guard_check() {
         secmon_guard_refuse "SECMON_WORKSPACE must not be the root"
         return 1
     fi
+    if [ "$trimmed" = "$SECMON_GATE_WORKSPACE" ]; then
+        # Only an exact string match, and only with the gate's own Box name.
+        if [[ ! "$box" =~ $SECMON_GATE_BOX_PATTERN ]]; then
+            secmon_guard_refuse "the gate workspace $SECMON_GATE_WORKSPACE needs a Box named ploinky-box-testexplorerfresh-<12 hex characters>"
+            return 1
+        fi
+        gate=1
+    elif [[ "$box" =~ $SECMON_GATE_BOX_PATTERN ]]; then
+        secmon_guard_refuse "the Box name of the gate workspace is only accepted with $SECMON_GATE_WORKSPACE"
+        return 1
+    fi
     for protected in $SECMON_PROTECTED_WORKSPACES; do
+        # The gate workspace is the one entry of the list that is lifted, and only when it matched exactly above.
+        if [ "$gate" = 1 ] && [ "$protected" = "$SECMON_GATE_WORKSPACE" ]; then continue; fi
         case "$trimmed/" in
             "$protected"/*) secmon_guard_refuse "SECMON_WORKSPACE is, or lies inside, the protected workspace $protected"; return 1 ;;
         esac
@@ -93,14 +111,16 @@ secmon_guard_check() {
         esac
     done
     base="${trimmed##*/}"
-    case "$base" in
-        secmon-acceptance-?*) ;;
-        *) secmon_guard_refuse "the workspace folder must be named secmon-acceptance-<label> (got $base)"; return 1 ;;
-    esac
-    case "$box" in
-        *"$base"*) ;;
-        *) secmon_guard_refuse "the Box name must contain the workspace folder name $base"; return 1 ;;
-    esac
+    if [ "$gate" = 0 ]; then
+        case "$base" in
+            secmon-acceptance-?*) ;;
+            *) secmon_guard_refuse "the workspace folder must be named secmon-acceptance-<label> (got $base)"; return 1 ;;
+        esac
+        case "$box" in
+            *"$base"*) ;;
+            *) secmon_guard_refuse "the Box name must contain the workspace folder name $base"; return 1 ;;
+        esac
+    fi
 
     # ---- the Router origin ----
     case "$base_url" in
@@ -116,6 +136,9 @@ secmon_guard_check() {
         return 1
     fi
     for protected in $SECMON_PROTECTED_PORTS; do
+        if [ "$gate" = 1 ]; then
+            case " $SECMON_GATE_PORTS " in *" $port "*) continue ;; esac
+        fi
         if [ "$port" = "$protected" ]; then
             secmon_guard_refuse "port $port is a default or protected port; use a dedicated port"
             return 1

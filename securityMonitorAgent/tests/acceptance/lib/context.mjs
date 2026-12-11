@@ -23,6 +23,10 @@ const EVIDENCE_NAME = /^[A-Za-z0-9._-]{1,80}\.(?:json|txt)$/;
 
 export function loadConfig(env = process.env) {
     const verdict = assertGuard(env);
+    // The guard compares strings. The workspace must also be its own real path: a link that points elsewhere is refused.
+    let real = '';
+    try { real = fs.realpathSync(verdict.workspace); } catch { real = ''; }
+    if (real !== verdict.workspace) throw new Error(`REFUSED: ${verdict.workspace} does not exist or is not its own real path (${real || 'no real path'})`);
     const evidenceRoot = String(env.SECMON_EVIDENCE_ROOT || '');
     if (!path.isAbsolute(evidenceRoot) || evidenceRoot.includes('..')) throw new Error('REFUSED: SECMON_EVIDENCE_ROOT must be an absolute path');
     if (`${evidenceRoot}/`.startsWith(`${EXPLORER_ROOT}/`) || `${evidenceRoot}/`.startsWith(`${verdict.workspace}/`)) {

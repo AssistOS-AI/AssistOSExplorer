@@ -27,6 +27,11 @@ die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
 guard() {
     secmon_guard_check "${SECMON_ACCEPTANCE_AUTHORIZED-}" "${SECMON_BOX_NAME-}" "${SECMON_WORKSPACE-}" "${SECMON_BASE_URL-}" || exit 2
+    # The guard compares strings; the workspace must also be its own real path (a link that points elsewhere is refused).
+    if [ "$(cd "$SECMON_WORKSPACE" 2>/dev/null && pwd -P)" != "$SECMON_WORKSPACE" ]; then
+        printf 'REFUSED: %s does not exist or is not its own real path\n' "$SECMON_WORKSPACE" >&2
+        exit 2
+    fi
     [ -n "${SECMON_EVIDENCE_ROOT-}" ] || { printf 'REFUSED: SECMON_EVIDENCE_ROOT is required (an absolute folder outside the Explorer checkout and the test workspace)\n' >&2; exit 2; }
     case "$SECMON_EVIDENCE_ROOT" in
         /*) ;;
