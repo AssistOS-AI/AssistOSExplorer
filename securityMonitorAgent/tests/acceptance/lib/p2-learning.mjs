@@ -1,5 +1,6 @@
 // P2 uses only running Marketplace entries backed by a complete Router snapshot and a real monitor row.
 import { until } from './util.mjs';
+import { temporaryRelearn } from './temporary-relearn.mjs';
 
 export function p2Minutes(value) {
     const minutes = value === undefined ? 5 : Number(value);
@@ -32,9 +33,9 @@ export async function renewP2(session, rows, minutes, { save, wait = until, now 
     const before = (await session.tool('security_monitor_settings_get', {})).settings.relearnMinutes;
     const evidence = { minutes, mode: minutes === 5 ? 'standard' : 'extended', before: rows.map((row) => ({ agent: row.agent, learning: row.learning, knownPrograms: row.knownPrograms, mode: row.mode })), renewed: [], after: [] };
     save(evidence);
-    let changed = false;
+    const temporary = temporaryRelearn(session, before, (journal) => { evidence.restoration = journal; save(evidence); });
     try {
-        if (before !== minutes) { await session.tool('security_monitor_settings_update', { relearnMinutes: minutes }); changed = true; }
+        await temporary.set(minutes);
         for (const row of rows) {
             const started = now();
             const answer = (await session.tool('security_monitor_agent_learn_again', { agent: row.agent })).agent;
@@ -48,19 +49,17 @@ export async function renewP2(session, rows, minutes, { save, wait = until, now 
             evidence.after = refs.map((ref) => {
                 const matches = listed.filter((row) => row.agent === ref);
                 if (matches.length !== 1 || matches[0].monitoring?.enabled !== true || !['normal', 'learning'].includes(matches[0].learning?.state) || !Number.isSafeInteger(matches[0].knownPrograms) || matches[0].knownPrograms < evidence.renewed.find((row) => row.agent === ref).knownPrograms) throw new Error(`selected row lost, disabled or known set shrank: ${ref}`);
-                return { agent: ref, learning: matches[0].learning, knownPrograms: matches[0].knownPrograms };
+                const learning = matches[0].learning;
+                const deadline = evidence.renewed.find((row) => row.agent === ref).learning.until;
+                if (learning.until !== deadline || (learning.state === 'learning' && learning.reason !== 'admin-learn-again') || (learning.state === 'normal' && now() < deadline)) throw new Error(`selected learning window changed or ended prematurely: ${ref}`);
+                return { agent: ref, learning, knownPrograms: matches[0].knownPrograms };
             });
             save(evidence);
             return evidence.after.every((row) => row.learning.state === 'normal');
         }, { timeoutMs: (minutes + 4) * 60_000, everyMs: 10_000 });
         return evidence;
     } finally {
-        if (changed) {
-            const current = (await session.tool('security_monitor_settings_get', {})).settings.relearnMinutes;
-            if (current !== minutes) { evidence.restoration = { state: 'refused-concurrent-change', before, current }; save(evidence); throw new Error(`relearnMinutes changed concurrently to ${current}; restoration refused`); }
-            await session.tool('security_monitor_settings_update', { relearnMinutes: before });
-            evidence.restoration = { state: 'restored', before };
-            save(evidence);
-        }
+        await temporary.restore();
+
     }
 }

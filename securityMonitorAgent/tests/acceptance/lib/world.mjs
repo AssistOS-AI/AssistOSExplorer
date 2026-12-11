@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { ACCEPTANCE_DIR, MARKER } from './context.mjs';
 import { parseJson, sleep, until } from './util.mjs';
+import { temporaryRelearn } from './temporary-relearn.mjs';
 
 const PROBE_SOURCE = fs.readFileSync(path.join(ACCEPTANCE_DIR, 'probes', 'private-call.mjs'), 'utf8');
 const PROC_SAMPLE_SOURCE = fs.readFileSync(path.join(ACCEPTANCE_DIR, 'probes', 'proc-sample.mjs'), 'utf8');
@@ -203,8 +204,9 @@ export function createWorld({ config, box, ploinky }) {
         // administrator's relearnMinutes is put back afterwards. Returns the agents it waited for.
         async ensureLearned(session, agents, { minutes = 5 } = {}) {
             const before = (await session.tool('security_monitor_settings_get', {})).settings;
-            if (before.relearnMinutes !== minutes) await session.tool('security_monitor_settings_update', { relearnMinutes: minutes });
+            const temporary = temporaryRelearn(session, before.relearnMinutes, (journal) => { if (stepCtx) stepCtx.writeJson('settle-relearn-restoration', journal); });
             try {
+                await temporary.set(minutes);
                 const listed = (await session.tool('security_monitor_agents_list', {})).agents;
                 const wanted = listed.filter((row) => row.monitoring?.enabled !== false && (agents === 'all' || agents.includes(row.agent)));
                 if (!wanted.length || (agents !== 'all' && (wanted.length !== new Set(agents).size || agents.some((ref) => wanted.filter((row) => row.agent === ref).length !== 1)))) throw new Error('learning selection is empty, missing or duplicated');
@@ -218,7 +220,7 @@ export function createWorld({ config, box, ploinky }) {
                 }, { timeoutMs: (minutes + 4) * 60_000, everyMs: 10_000 });
                 return wanted.map((row) => row.agent);
             } finally {
-                if (before.relearnMinutes !== minutes) await session.tool('security_monitor_settings_update', { relearnMinutes: before.relearnMinutes });
+                await temporary.restore();
             }
         },
         agentRow: async (session, agent) => (await session.tool('security_monitor_agents_list', {})).agents.find((row) => row.agent === agent) || null,
