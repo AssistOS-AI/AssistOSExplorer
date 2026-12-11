@@ -82,3 +82,10 @@ test('a model test with zero accepted submissions fails even when an initial rou
     await assert.rejects(fixture.finish(), /at least one accepted Copilot input/u);
     assert.equal(fixture.detached(), true);
 });
+
+test('a failed launch can retain route evidence without a secondary missing-input failure', async () => {
+    const fixture = await routeFixture();
+    await fixture.finish({ requireProof: false });
+    assert.equal(fixture.attachments.length, 1);
+    assert.equal(fixture.detached(), true);
+});
