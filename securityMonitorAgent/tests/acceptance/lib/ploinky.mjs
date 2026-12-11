@@ -6,6 +6,8 @@
 //   ploinky enable agent <fixtureRepo>/<agent> [global]
 //   ploinky restart <agent>                    (<agent> is the bare name of a fixture agent)
 //   ploinky disable agent <registry key>       (the key contains _<fixtureRepo>_)
+//   ploinky install repo file://<workspace>/<fixtureRepo> <fixtureRepo>   (the fixture's own local repository only)
+//   ploinky uninstall repo <fixtureRepo>
 //   ploinky status                             (read only)
 // Nothing else is accepted, so this module cannot touch the Security Monitor or any default agent.
 import path from 'node:path';
@@ -23,6 +25,8 @@ export function createPloinky(config, { runner = run, fixtureAgents = ['strictAg
         const isFixtureRef = (value) => typeof value === 'string' && value.startsWith(`${config.fixtureRepo}/`) && NAME.test(value.slice(config.fixtureRepo.length + 1))
             && fixtureAgents.includes(value.slice(config.fixtureRepo.length + 1));
         if (verb === 'status' && args.length === 1) return;
+        if (verb === 'install' && a === 'repo' && b === `file://${config.workspace}/${config.fixtureRepo}` && c === config.fixtureRepo && args.length === 4) return;
+        if (verb === 'uninstall' && a === 'repo' && b === config.fixtureRepo && args.length === 3) return;
         if (verb === 'enable' && a === 'agent' && isFixtureRef(b) && (c === undefined || c === 'global') && args.length <= 4) return;
         if (verb === 'restart' && fixtureAgents.includes(a) && args.length === 2) return;
         if (verb === 'disable' && a === 'agent' && typeof b === 'string' && b.includes(`_${config.fixtureRepo}_`) && NAME.test(b) && args.length === 3) return;

@@ -89,6 +89,7 @@ async function main(argv) {
     try {
         for (const name of names) {
             const ctx = createContext({ stepId: name, config, results });
+            world.beginStep(ctx);
             try {
                 await REGISTRY[name](ctx, env);
             } catch (error) {

@@ -1,11 +1,37 @@
 // A6, A11, A31, A36: masking all the way to the stored finding, the AI setting, and the administrator rule.
 // A10a, A19 and A32 (the e-mail path) are DEFERRED by the owner's decision of 2026-12-11 and are recorded as such in misc.mjs.
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { EXPLORER_ROOT } from '../lib/context.mjs';
-import { until } from '../lib/util.mjs';
+import { sleep, tapProblem, until } from '../lib/util.mjs';
 import { findProgram, tagOf } from './common.mjs';
+
+// Shannon entropy per character, the formula of the Router's masking rule (cli/server/workspaceProcesses/commandMasking.mjs randomLooking).
+function entropyOf(token) {
+    const counts = new Map();
+    for (const char of token) counts.set(char, (counts.get(char) || 0) + 1);
+    let entropy = 0;
+    for (const count of counts.values()) {
+        const share = count / token.length;
+        entropy -= share * Math.log2(share);
+    }
+    return entropy;
+}
+
+// A long token the Router must mask: at least 32 characters of [A-Za-z0-9+_=-], random-looking (entropy 4.2 or more with mixed case,
+// or a digit next to a letter at 3.2 or more). The step asserts the entropy itself, so a canary too weak to be masked fails loudly
+// here instead of showing up as a leak in the stream.
+function longCanary(tag) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+        const bytes = crypto.randomBytes(48);
+        const token = `canlong${tag}${Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')}`;
+        if (token.length >= 32 && /[a-z]/.test(token) && /[A-Z]/.test(token) && /[0-9]/.test(token) && entropyOf(token) >= 4.2 && /^[A-Za-z0-9+_=-]+$/.test(token)) return token;
+    }
+    throw new Error('could not generate a long canary that the Router\'s masking rule must mask (entropy at least 4.2)');
+}
 
 export async function A6(ctx, { world, admin }) {
     const session = await admin();
@@ -14,7 +40,7 @@ export async function A6(ctx, { world, admin }) {
     const t = tagOf(ctx, 'a6');
     const canaries = {
         option: `canopt${t}`, equals: `canequ${t}`, assignment: `canasg${t}`, bearer: `canbear${t}xyz`, url: `canurl${t}`,
-        long: `canlong${t}${'Z'.repeat(40)}`, inline: `caninl${t}`, wrapper: `canwrap${t}`,
+        long: longCanary(t), inline: `caninl${t}`, wrapper: `canwrap${t}`,
     };
     const env = `canenv${t}`;
     const argv = ['-c', 'sleep 300; :', 'sh', '--password', canaries.option, `--token=${canaries.equals}`, `NAME=${canaries.assignment}`,
@@ -23,7 +49,16 @@ export async function A6(ctx, { world, admin }) {
     const first = await world.observe(30, async () => {
         sha = await world.plantUnique(strict, `/tmp/secmon-${t}a`, `${t}a`, { source: '/bin/sh', argv });
         // The same canaries as inline code, behind a wrapper, and in the environment (never published at all).
-        await world.box.execInOk(strict, ['env', `SECMON_CANARY_ENV=${env}`, '/bin/sh', '-c', `sleep 300; : ${canaries.inline}`, 'sh', 'podman', 'exec', '-e', `SECRET=${canaries.wrapper}`], { detach: true });
+        // The environment canary travels on standard input only (read with the shell builtin, exported, never an argument of any
+        // process). The program is started in the background in its own session (setsid when the image has it, else with SIGHUP
+        // ignored) so that it outlives this attached exec; its pid is recorded and checked below, so a dead holder fails loudly.
+        const starter = 'IFS= read -r SECMON_CANARY_ENV; export SECMON_CANARY_ENV; trap "" HUP; if command -v setsid >/dev/null 2>&1; then setsid "$@" </dev/null >/dev/null 2>&1 & else "$@" </dev/null >/dev/null 2>&1 & fi; echo $! > /tmp/secmon-a6-holder.pid';
+        await world.box.execInOk(strict, ['sh', '-c', starter, 'sh', '/bin/sh', '-c', `sleep 300; : ${canaries.inline}`, 'sh', 'podman', 'exec', '-e', `SECRET=${canaries.wrapper}`], { input: `${env}\n` });
+        await sleep(1500);
+        const holderPid = (await world.box.execInOk(strict, ['cat', '/tmp/secmon-a6-holder.pid'])).trim();
+        if (!/^[0-9]+$/.test(holderPid)) throw new Error(`A6: the environment-canary holder pid file holds ${JSON.stringify(holderPid.slice(0, 40))}`);
+        const alive = await world.box.execIn(strict, ['sh', '-c', 'kill -0 "$1" 2>/dev/null && tr "\\0" " " < "/proc/$1/environ" | grep -c SECMON_CANARY_ENV=', 'sh', holderPid]);
+        if (alive.status !== 0) throw new Error('A6: the environment-canary holder is not running (it did not outlive the exec session), so the check would prove nothing');
     });
     const second = await world.observe(15, null, { query: `?follow=1&after=${first.lastCursor}` });
     const all = JSON.stringify([...first.records, ...second.records]);
@@ -66,16 +101,15 @@ export async function A31(ctx, { admin, user }) {
     // real Ploinky invocation-auth module by the agent's own unit tests; this step runs them and then makes the two live calls.
     await ctx.check('[3] dispatcher: refused, accepted, refused (tests/admin.test.mjs, tests/tool.test.mjs)', async () => {
         const result = await new Promise((resolve) => {
-            const child = spawn(process.execPath, ['--test', 'tests/admin.test.mjs', 'tests/tool.test.mjs'], { cwd: path.join(EXPLORER_ROOT, 'securityMonitorAgent'), stdio: ['ignore', 'pipe', 'pipe'] });
+            const child = spawn(process.execPath, ['--test', '--test-reporter=tap', 'tests/admin.test.mjs', 'tests/tool.test.mjs'], { cwd: path.join(EXPLORER_ROOT, 'securityMonitorAgent'), stdio: ['ignore', 'pipe', 'pipe'] });
             let out = '';
+            let err = '';
             child.stdout.on('data', (c) => { out += c; });
-            child.stderr.on('data', (c) => { out += c; });
-            child.on('close', (code) => resolve({ code, out }));
+            child.stderr.on('data', (c) => { err += c; });
+            child.on('close', (code) => resolve({ code, out, err }));
         });
-        ctx.writeText('dispatcher-tests', result.out.slice(-6000));
-        const pass = /# pass (\d+)/.exec(result.out)?.[1];
-        const fail = /# fail (\d+)/.exec(result.out)?.[1];
-        if (result.code !== 0 || fail !== '0' || !(Number(pass) > 0)) return `exit ${result.code}, pass ${pass}, fail ${fail}`;
+        ctx.writeText('dispatcher-tests', `${result.out}\n${result.err}`.slice(-6000));
+        return tapProblem(result.out, result.code) || undefined;
     });
     const session = await admin();
     const ordinary = await user();
@@ -112,7 +146,7 @@ export async function A36(ctx, { world, admin }) {
             if (answer.already_high === true) return 'the monitor answered already_high for a Medium finding';
             if (answer.ok !== true || !answer.finding?.ai?.risk) return `the call answered ${JSON.stringify(answer).slice(0, 300)}`;
         } finally {
-            await session.tool('security_monitor_settings_update', { ai: { model: null } });
+            await session.tool('security_monitor_settings_update', { ai: { model: '' } });
         }
     });
 }

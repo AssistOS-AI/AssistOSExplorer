@@ -14,8 +14,34 @@ export const PROC_SAMPLE = PROC_SAMPLE_SOURCE;
 export function createWorld({ config, box, ploinky }) {
     const repo = config.fixtureRepo;
     const ref = (agent) => `${repo}/${agent}`;
+    let stepCtx = null;
+    let streamSeq = 0;
     const world = {
         config, box, ploinky, ref, MARKER,
+
+        // The runner names the step that is about to run; every observed stream window is then saved to that step's folder.
+        beginStep(ctx) { stepCtx = ctx; streamSeq = 0; },
+        // A bounded copy of what one observation saw, for diagnosis: every record except snapshots, at most 3,000 of them (the first
+        // 1,500 and the last 1,500 when there are more), and for each snapshot the programs of the fixture agents only. A value that
+        // looks like a credential stops the write; a note says so, and the observation itself is not affected.
+        saveStream(answer) {
+            if (!stepCtx) return;
+            streamSeq += 1;
+            const name = `stream-${streamSeq}`;
+            try {
+                const rows = [];
+                for (const record of answer.records) {
+                    if (record.t === 'snapshot') {
+                        const mine = (record.programs || []).filter((p) => String(p.owner?.agent || '').startsWith(`${repo}/`));
+                        rows.push({ t: 'snapshot', e: record.e, s: record.s, at: record.at, part: record.part, parts: record.parts, programsTotal: (record.programs || []).length, programs: mine });
+                    } else rows.push(record);
+                }
+                const kept = rows.length > 3000 ? [...rows.slice(0, 1500), { t: 'omitted', count: rows.length - 3000 }, ...rows.slice(-1500)] : rows;
+                stepCtx.writeJson(name, { hello: answer.hello, lastCursor: answer.lastCursor, total: answer.records.length, records: kept });
+            } catch (error) {
+                stepCtx.writeText(`${name}-not-written`, `the stream window was not saved: ${String(error?.message || error).slice(0, 300)}`);
+            }
+        },
 
         // Container names are looked up every time: a lifecycle action or an operator gate replaces a container and its name.
         async container(agent) { return box.findContainer(repo, agent); },
@@ -92,6 +118,7 @@ export function createWorld({ config, box, ploinky }) {
             }
             const answer = await running;
             if (!answer.ok || answer.first?.status !== 200) throw new Error(`the stream did not open: ${JSON.stringify(answer).slice(0, 300)}`);
+            world.saveStream({ records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor });
             return { records: answer.first.records, hello: answer.first.hello, lastCursor: answer.first.lastCursor, duringResult };
         },
         async routerPid() { return box.boxReadRouterPid(); },
@@ -152,12 +179,30 @@ export function createWorld({ config, box, ploinky }) {
     return world;
 }
 
-// The programs a list of stream records mentions (snapshot parts, started, changed), newest sighting last.
+// The programs a list of stream records mentions (snapshot parts, started, changed), newest sighting last. Fingerprints arrive as
+// separate `fingerprint` records after the program was first seen, so each program is returned with the fingerprint (or the
+// unavailable marker) of its executable and script joined in from those records, matched on pid, start, generation and `which`.
 export function programsOf(records) {
+    const prints = new Map();
+    for (const record of records) {
+        if (record.t !== 'fingerprint' || !record.id || (record.which !== 'exe' && record.which !== 'script')) continue;
+        prints.set(`${record.id.pid}.${record.id.start}.${record.id.gen}.${record.which}`, record);
+    }
+    const join = (program) => {
+        if (!prints.size || !program) return program;
+        let out = program;
+        for (const [which, part] of [['exe', 'exe'], ['script', 'script']]) {
+            const print = prints.get(`${program.pid}.${program.start}.${program.gen}.${which}`);
+            if (!print || out[part]?.fingerprint) continue;
+            const joined = print.sha256 ? { fingerprint: { sha256: print.sha256, bytes: print.bytes } } : { fingerprintUnavailable: print.unavailable || true };
+            out = { ...out, [part]: { ...(out[part] || {}), ...joined } };
+        }
+        return out;
+    };
     const out = [];
     for (const record of records) {
-        if (record.t === 'snapshot' && Array.isArray(record.programs)) out.push(...record.programs);
-        else if ((record.t === 'started' || record.t === 'changed') && record.program) out.push(record.program);
+        if (record.t === 'snapshot' && Array.isArray(record.programs)) out.push(...record.programs.map(join));
+        else if ((record.t === 'started' || record.t === 'changed') && record.program) out.push(join(record.program));
     }
     return out;
 }

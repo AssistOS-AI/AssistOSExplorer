@@ -48,3 +48,28 @@ export const fill = (template, values) => String(template).replace(/\{([A-Za-z-]
     if (!(key in values)) throw new Error(`no value for {${key}} in ${template}`);
     return values[key];
 });
+
+// The Router masks a run of 32 or more characters of [A-Za-z0-9+_=-] in a command line when it looks random (entropy 3.2 or more and
+// a digit next to a letter, or mixed case at 4.2 or more: cli/server/workspaceProcesses/commandMasking.mjs). A path that the driver
+// looks up by name must survive that. Returns the paths (or path pieces) that would be masked; an empty list is the pass.
+export function wouldBeMasked(paths) {
+    const bad = [];
+    for (const file of paths) {
+        for (const token of String(file).match(/[A-Za-z0-9+_=-]{32,}/g) || []) {
+            const counts = new Map();
+            for (const char of token) counts.set(char, (counts.get(char) || 0) + 1);
+            let entropy = 0;
+            for (const count of counts.values()) { const share = count / token.length; entropy -= share * Math.log2(share); }
+            const random = entropy >= 3.2 && (/^[0-9a-f]+$/i.test(token) || (/[0-9]/.test(token) && /[A-Za-z]/.test(token)) || (/[a-z]/.test(token) && /[A-Z]/.test(token) && entropy >= 4.2));
+            if (random) bad.push(`${file} (${token.length} characters, entropy ${entropy.toFixed(2)})`);
+        }
+    }
+    return bad;
+}
+
+// A finding this step caused, though it may have been raised earlier: findings are keyed, so a program that matches an earlier finding
+// updates it (a later `lastAt`, a higher `count`) instead of making a new row. `prior` is a Map of finding id to count taken before the step
+// started the programs, `since` the time (ms) it started them. Matching by "a new finding exists" alone is not enough on a Box that
+// has run the step before.
+export const touchedSince = (since, prior) => (finding) => finding.firstAt >= since || (finding.lastAt >= since && finding.count > (prior.get(finding.id) ?? 0));
+export const countsOf = (findings) => new Map(findings.map((finding) => [finding.id, finding.count]));

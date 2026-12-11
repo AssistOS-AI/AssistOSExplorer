@@ -42,14 +42,15 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 | `SECMON_FIXTURE_REPO` | The name of the fixture repository, default `secmonFixture`. Letters and digits only. |
 | `SECMON_SCANNER_IMAGE` | `published` when the monitor's manifest names the published image digest, `local` for a locally built image. A `local` run is labelled and is not a release result. |
 | `SECMON_ALLOW_HEAVY=1` | Allows A12 at 1,000 processes, A24, A30 and A38. |
-| `SECMON_NO_GATES=1`, `SECMON_GATE_WAIT_MS` | Operator gates are not waited for (NOT_RUN at once), or are waited for this many milliseconds (default 30 minutes). |
+| `SECMON_NO_GATES=1`, `SECMON_GATE_WAIT_MS` | Operator gates are not waited for (NOT_RUN at once), or are waited for this many milliseconds (default 30 minutes). A12 without its idle baseline (gate not completed) records NOT_RUN with that reason and takes no loaded measurement. |
+| `SECMON_P2_MINUTES` | Length of the learning window P2 gives every agent (default 15, at least 11). |
 | `SECMON_A3_MINUTES`, `SECMON_A12_SECONDS`, `SECMON_A14_SECONDS` | Shorten the long measurements for a dry run. A shortened run says so in the name of its check; it is not the acceptance run. |
 | `SECMON_AI_MODEL` | A provider-qualified model for A36. No model is chosen for you. |
 | `SMOKE_SECURITY_MONITOR=1`, `SMOKE_SECURITY_MONITOR_SETUP` | For the browser spec only (section 6). |
 
 ## 3. The test agents and the scanner image
 
-`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown`.
+`fixtures/secmonFixture` is a small Ploinky repository of four test agents. They are test equipment, installed only into the test workspace by `run.sh fixtures-prepare` and `fixtures-install`, and removed by `fixtures-teardown` (it disables the fixture containers found with `ps -a` by exact name, runs `ploinky uninstall repo <fixture repo>`, and removes `<workspace>/secmonFixture` only when `fixtures-prepare` recorded creating it in `fixture-created.txt` of the run folder).
 
 | Agent | Purpose |
 | --- | --- |
@@ -72,20 +73,20 @@ bash run.sh preflight           # read-only checks of the Box, the tools and the
 bash run.sh full                # or the steps below, one at a time
 ```
 
-`full` is: `preflight`; `fixtures-prepare` (copies the fixture into `<workspace>/secmonFixture` and commits it in a throwaway git repository there, with a neutral identity); `fixtures-install` (`ploinky install repo secmonFixture file://<workspace>/secmonFixture`); step `P0`; `fixtures-enable` (`ploinky enable agent` for `strictAgent`, `plainAgent`); steps `P1` and `P2`; then every other step in the order of `lib/matrix.mjs` (`ORDER`). Single steps: `bash run.sh run A1 A2 ...`; the step ids are `bash run.sh list`.
+`full` is: `preflight`; `fixtures-prepare` (copies the fixture into `<workspace>/secmonFixture` and commits it in a throwaway git repository there, with a neutral identity); `fixtures-install` (`ploinky install repo file://<workspace>/secmonFixture secmonFixture`: the address first, then the name); step `P0`; `fixtures-enable` (`ploinky enable agent` for `strictAgent`, `plainAgent`); steps `P1` and `P2`; then every other step in the order of `lib/matrix.mjs` (`ORDER`). Single steps: `bash run.sh run A1 A2 ...`; the step ids are `bash run.sh list`.
 
 Why the order matters:
 
 | Step | Reason |
 | --- | --- |
 | `P0` before the agents are enabled | New agents get a learning window of five minutes (setting `learningWindowHours = 5/60`). The real agents of the graph were first seen when the monitor started and still have the 24-hour default. |
-| `P1` right after the enable | It plants what must be on the normal list before learning ends (the first version of the A22 script, a quick tool). |
-| `P2` | "Learn again" sets a window to exactly `relearnMinutes` and never keeps a longer one (`lib/ops/agents.mjs` `agentLearnAgain`), so setting `relearnMinutes` to 5 and pressing "learn again" for every agent shortens all windows; the step waits until none is learning and then restores the setting. |
+| `P1` right after the enable | It plants what must be on the normal list before learning ends (the first version of the A22 script, a quick tool, the A14 sleep loops). It only works when the fixture agents are first seen in this run: use a fresh Box (or one where `secmonFixture` was never enabled). On a Box that already knows them their learning window is over, and P1 is NOT_RUN. |
+| `P2` | "Learn again" sets a window to exactly `relearnMinutes` and never keeps a longer one (`lib/ops/agents.mjs` `agentLearnAgain`), so setting `relearnMinutes` to 15 (`SECMON_P2_MINUTES`, at least 11) and pressing "learn again" for every agent shortens all windows; the step waits until none is learning and then restores the setting. |
 | `A3` first among the checks | Thirty minutes with nothing started. |
-| A5 late | A5 enables a second grant holder and raises High findings (a foreign holder and a foreign switch list). |
+| A5 late | A5 enables a second grant holder and raises High findings (a foreign holder and a foreign switch list). Its [1] part edits the fixture manifest to name the grant and calls the Marketplace `restart_agent` as an administrator (the path an agent can trigger: it always runs targeted), and asserts `409 edge_targeted_publication_refused` naming process inventory access, the same container id and a still-403 stream; the manifest is always restored. The CLI `ploinky restart` is not used for this: it is the operator's whole-workspace path and republishes manifest grants by design. |
 | Heavy steps last | A24, A30, A38 and A12 at 1,000 processes. |
 
-Time budget, with no operator gate waiting: P2 about 6 minutes, A3 30, A12 about 25 (two measurements of 10 minutes plus the baseline), A5 about 10, A18 about 20, A27 about 4, A29 about 6, A24 about 4, A30 about 10, the rest a few minutes each. Plan for four to five hours, plus the gates.
+Time budget, with no operator gate waiting: P2 about 16 minutes (a 15-minute window: the LiveKit health probe and other periodic programs of the Box run every 5 to 10 minutes and must be seen while the agents learn, or A3 reports them as new programs), A3 30, A12 about 25 (two measurements of 10 minutes plus the baseline), A5 about 10, A18 about 20, A27 about 4, A29 about 6, A24 about 4, A30 about 10, the rest a few minutes each. Plan for four to five hours, plus the gates.
 
 ### Operator gates
 
@@ -119,11 +120,23 @@ npx playwright test --project=chromium --workers=1 --retries=0 specs/99-security
 cd ../../securityMonitorAgent/tests/acceptance && bash run.sh run B1   # the agent the stop test disabled is gone; it is enabled again
 ```
 
-Through `npm run test:security-monitor` the harness needs the registration of `SMOKE-REGISTRATION.md` (the runner refuses a spec that has no ledger identity). The spec fails, and does not skip, when the setup file or a fixture finding is missing. The Disable button is only ever pressed on a fixture agent: the spec refuses any other agent reference before it clicks, and the non-administrator probes use bogus expected ids, so nothing could be disabled if authorization were broken.
+Through `npm run test:security-monitor` (`tests/smoke/package.json`, which sets `SMOKE_SECURITY_MONITOR=1` itself) the harness refuses to start unless these variables are set, checked in this order by `selectAcceptanceCases` and `validateAcceptanceProfile` in `tests/smoke/lib/acceptance-profile.mjs` (each of the four ledger identities of spec 99 lists them under `privateInputNamesOrCategories`): `SMOKE_BASE_URL`, `SMOKE_WORKSPACE_ROOT` (absolute), `SMOKE_SECURITY_MONITOR_SETUP` (the `browser-setup.json` of step B0), `SMOKE_LOGIN_EMAIL`, `SMOKE_SIGN_IN_METHOD`, `SMOKE_SECONDARY_LOGIN_EMAIL`, `SMOKE_SECONDARY_SIGN_IN_METHOD`. The preflight only checks that they are non-empty; the sign-in library then needs the secret of each chosen method (password, TOTP secret or `SMOKE_EMAIL_CODE_COMMAND`, for both accounts). The spec is classed as a separate profile, so none of the full Box acceptance variables (`SMOKE_PLOINKY_BOX_CONTAINER`, `SMOKE_EXPECT_BOX_IMAGE_*`, release manifest) are asked for unless `SMOKE_ACCEPTANCE` or `SMOKE_DEPLOYMENT_MODE=box` is also set. The ledger registration exists: `tests/smoke/acceptance-ledger.json` holds the four identities (cohort `dedicated-security-monitor-99`, `securityMonitorIdentities: 4`, `currentIdentityCount: 58`), committed in `39ec0046`, and `package.json` has the `test:security-monitor` script; `SMOKE-REGISTRATION.md` keeps the text for reference. `browser-setup.json` may carry `notRun.ploinky` (B0 found no finding for a program Ploinky itself owns): then only the "Ploinky's own row has no Disable button" part of the stop test (loop 3 in the spec's A9 test) is not exercised, and the spec records it as an annotation; every other assertion still runs and fails, never skips.
+
+**Use a new, empty `SMOKE_ARTIFACT_DIR` for every invocation.** The harness's reporter (`tests/smoke/lib/acceptance-reporter.mjs`) writes `ledger-outcomes_codex.json` (and `ledger-discovery_codex.json` for a listing) into that folder with the exclusive flag `wx`; when the file exists from an earlier run, or the variable is unset, it prints "Smoke ledger artifact write failed; acceptance is refused." and the run is refused. Reusing the run folder's `smoke-artifacts` for a second invocation therefore fails: give each invocation its own, for example `<run folder>/smoke-artifacts-2`. (This was read from the reporter's code; the failing rehearsal command itself was not re-run to confirm the cause.)
+
+Example, from `tests/smoke`:
+
+```sh
+SMOKE_BASE_URL=http://localhost:<port> SMOKE_WORKSPACE_ROOT=<SMOKE workspace, absolute> SMOKE_SECURITY_MONITOR_SETUP=<run folder>/browser-setup.json \
+SMOKE_LOGIN_EMAIL=... SMOKE_SIGN_IN_METHOD=... SMOKE_SECONDARY_LOGIN_EMAIL=... SMOKE_SECONDARY_SIGN_IN_METHOD=... (plus the secrets of those methods) \
+SMOKE_ARTIFACT_DIR=<run folder>/smoke-artifacts SECMON_FIXTURE_REPO=secmonFixture npm run test:security-monitor
+```
+
+The spec fails, and does not skip, when the setup file or a fixture finding is missing. The Disable button is only ever pressed on a fixture agent: the spec refuses any other agent reference before it clicks, and the non-administrator probes use bogus expected ids, so nothing could be disabled if authorization were broken.
 
 ## 7. What this material never does
 
-It never stops, restarts, disables or removes anything it did not create. The Ploinky command allow-list (`lib/ploinky.mjs`) accepts only `enable agent`, `restart` and `disable agent` for the fixture repository's own agents, and `status`; `lib/box.mjs` knows no podman verb that stops, removes or creates a container, and enters only the fixture containers, the monitor and RoboWork (and Explorer and UserPersisto for the browser data), all by `exec`. It never touches either protected Box or any QA or production target, never starts a workflow and never sends live traffic. No programs are planted except the benign ones above; planted programs expire on their own. Evidence and canary files outside the agents are removed by exact name. It starts a throwaway git repository only inside the test workspace and uses no global git configuration.
+It never stops, restarts, disables or removes anything it did not create. The Ploinky command allow-list (`lib/ploinky.mjs`) accepts only `enable agent`, `restart` and `disable agent` for the fixture repository's own agents, `install repo file://<workspace>/<fixture repo> <fixture repo>` and `uninstall repo <fixture repo>` for the fixture repository itself, and `status`; `lib/box.mjs` knows no podman verb that stops, removes or creates a container, and enters only the fixture containers, the monitor and RoboWork (and Explorer and UserPersisto for the browser data), all by `exec`. It never touches either protected Box or any QA or production target, never starts a workflow and never sends live traffic. No programs are planted except the benign ones above; planted programs expire on their own. Evidence and canary files outside the agents are removed by exact name. It starts a throwaway git repository only inside the test workspace and uses no global git configuration.
 
 ## 8. Reserved: the /dev/fuse stall fixture
 
@@ -133,7 +146,7 @@ The plan's last limit says the handling of a read that really stalls has no test
 
 | Assumption | Where it matters |
 | --- | --- |
-| `ploinky install repo <name> file://<path inside the workspace>` accepts a local git repository and the fixture folder in the workspace root is preferred to the clone. The code reads `file://` as a repository address (`cli/utils/repos.js`); it was not run. | `fixtures-install`, A5, A18 edit the manifest and code of the fixture in `<workspace>/secmonFixture`. |
+| `ploinky install repo file://<path inside the workspace> <name>` accepts a local git repository and the fixture folder in the workspace root is preferred to the clone. The code reads `file://` as a repository address (`cli/utils/repos.js`); it was not run. | `fixtures-install`, A5, A18 edit the manifest and code of the fixture in `<workspace>/secmonFixture`. |
 | Container names are `ploinky_<repo>_<agent>` plus a suffix; the registry key equals the container name. | Every step that finds a container; `disable agent <name>`. |
 | The Router's pid is in `<workspace>/.ploinky/running/router.pid`, readable in the Box. `preflight` reads it. | A12, A38. |
 | `getconf CLK_TCK` is 100 on the Box (the sampler assumes it and says so in its result). | A12. |

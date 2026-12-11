@@ -6,11 +6,12 @@
 #   run.sh list                  the step ids; touches nothing
 #   run.sh preflight             read-only checks of the named Box
 #   run.sh fixtures-prepare      copy the test agents into the test workspace and commit them in a throwaway git repository there
-#   run.sh fixtures-install      ploinky install repo <fixture repo>   (from the test workspace)
+#   run.sh fixtures-install      ploinky install repo file://<workspace>/<fixture repo> <fixture repo>   (from the test workspace)
 #   run.sh fixtures-enable       ploinky enable agent for strictAgent and plainAgent (the grant holder is enabled by A5)
 #   run.sh run <step>...         named steps (see "run.sh list")
 #   run.sh full                  preflight, prepare, install, P0, enable, P1, P2, then every other step in order
-#   run.sh fixtures-teardown     disable this run's own fixture agents and the fixture repository, by exact name
+#   run.sh fixtures-teardown     disable this run's own fixture containers (running or exited), uninstall the fixture repository, and remove
+#                                the fixture folder only when fixtures-prepare created it (recorded in the run folder)
 #
 # What it never does: stop or restart anything it did not create, touch either protected Box, run podman outside the named Box,
 # send traffic to anything but the named Box's Router, or print a secret. The guard is checked before every command.
@@ -22,6 +23,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 FIXTURE_REPO="${SECMON_FIXTURE_REPO:-secmonFixture}"
 FIXTURE_AGENTS_ENABLE="strictAgent plainAgent"
+FIXTURE_AGENTS_ALL="strictAgent plainAgent grantAgent"
 
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
@@ -71,11 +73,14 @@ cmd_fixtures_prepare() {
         git -c user.name="secmon acceptance" -c user.email="secmon-acceptance@example.invalid" -c commit.gpgsign=false commit -q -m "Security Monitor acceptance fixture agents"
         git rev-parse HEAD > "$RUN_DIR/fixture-commit.txt"
     )
+    # The teardown removes the folder only when this record names it: it proves that this run created it.
+    printf '%s\n' "$target" > "$RUN_DIR/fixture-created.txt"
     printf 'prepared %s at commit %s\n' "$target" "$(cat "$RUN_DIR/fixture-commit.txt")"
 }
 
 cmd_fixtures_install() {
-    ploinky_cli install repo "$FIXTURE_REPO" "file://$SECMON_WORKSPACE/$FIXTURE_REPO"
+    # Ploinky's syntax is `install repo <url> [name]` (parseInstallRepoArgs in cli/commands/cli.js).
+    ploinky_cli install repo "file://$SECMON_WORKSPACE/$FIXTURE_REPO" "$FIXTURE_REPO"
 }
 
 cmd_fixtures_enable() {
@@ -85,10 +90,12 @@ cmd_fixtures_enable() {
     done
 }
 
-# Names of this run's own fixture containers, from the Box's nested engine. Nothing else is ever listed for removal.
+# Names of this run's own fixture containers, running or exited (`ps -a`), from the Box's nested engine. Only the exact names
+# ploinky_<fixture repo>_<fixture agent> with Ploinky's one suffix are kept; nothing else is ever listed for removal.
 fixture_containers() {
-    podman container exec --user podman "$SECMON_BOX_NAME" podman --cgroup-manager=cgroupfs ps --format '{{.Names}}' </dev/null \
-        | grep "^ploinky_${FIXTURE_REPO}_" || true
+    local agents_re="${FIXTURE_AGENTS_ALL// /|}"
+    podman container exec --user podman "$SECMON_BOX_NAME" podman --cgroup-manager=cgroupfs ps -a --format '{{.Names}}' </dev/null \
+        | grep -E "^ploinky_${FIXTURE_REPO}_(${agents_re})(_[A-Za-z0-9]+)?\$" || true
 }
 
 cmd_fixtures_teardown() {
@@ -100,7 +107,22 @@ cmd_fixtures_teardown() {
             *) die "refusing to disable $name" ;;
         esac
     done < <(fixture_containers)
-    ploinky_cli disable repo "$FIXTURE_REPO"
+    # `uninstall repo <name>` disables any remaining agent of the repository and unregisters it (Ploinky keeps a source folder
+    # that lives in the workspace; `disable repo` only turns an enabled repository off and leaves it installed).
+    ploinky_cli uninstall repo "$FIXTURE_REPO"
+    local leftover
+    leftover="$(fixture_containers)"
+    [ -z "$leftover" ] || printf 'WARNING: fixture containers are still listed: %s\n' "$(printf '%s' "$leftover" | tr '\n' ' ')" >&2
+    # The fixture folder is removed only when this run created it (fixtures-prepare recorded its exact path) and it still is the
+    # throwaway repository that run committed.
+    local target="$SECMON_WORKSPACE/$FIXTURE_REPO" record="$RUN_DIR/fixture-created.txt"
+    if [ -f "$record" ] && [ "$(cat "$record")" = "$target" ] && [ -n "$FIXTURE_REPO" ] && [ -d "$target/.git" ] && [ ! -L "$target" ] \
+        && [ "$(git -C "$target" rev-parse HEAD 2>/dev/null)" = "$(cat "$RUN_DIR/fixture-commit.txt" 2>/dev/null)" ]; then
+        rm -rf -- "$target"
+        printf 'removed %s\n' "$target"
+    else
+        printf 'kept %s (this run did not record creating it, or it no longer matches the committed fixture)\n' "$target"
+    fi
 }
 
 main() {

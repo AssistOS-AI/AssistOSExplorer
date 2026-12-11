@@ -58,3 +58,23 @@ const SECRET_LINE = /(password|passwd|secret|csrf|assertion|bearer|authorization
 export function assertNoSecrets(text, label) {
     if (SECRET_LINE.test(text)) throw new Error(`${label} looks like it holds a credential; it was not written`);
 }
+
+// Strict reading of the summary that `node --test --test-reporter=tap` prints at the end ("# pass N", "# fail N", ...). Returns a
+// problem text (the check fails with it) or null when the run is clean. A count that cannot be found is a problem, never a pass:
+// the default spec reporter prints "ℹ pass N", which this does not read, so the callers must ask for the tap reporter.
+export function tapProblem(stdout, exitStatus) {
+    const count = (name) => {
+        const all = [...String(stdout).matchAll(new RegExp(`^# ${name} (\\d+)\\s*$`, 'gm'))];
+        return all.length ? Number(all[all.length - 1][1]) : NaN;
+    };
+    const counts = Object.fromEntries(['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].map((name) => [name, count(name)]));
+    const missing = Object.entries(counts).filter(([, value]) => !Number.isInteger(value)).map(([name]) => name);
+    if (missing.length) return `the tap summary has no count for ${missing.join(', ')} (exit ${exitStatus}); a count that is not found is not a pass`;
+    if (exitStatus !== 0) return `exit ${exitStatus}, pass ${counts.pass}, fail ${counts.fail}`;
+    if (!(counts.pass > 0)) return `pass count is ${counts.pass}`;
+    if (counts.fail !== 0) return `${counts.fail} tests failed`;
+    if (counts.skipped !== 0) return `${counts.skipped} tests were skipped; a skip is not a pass`;
+    if (counts.cancelled !== 0 || counts.todo !== 0) return `${counts.cancelled} cancelled and ${counts.todo} todo tests`;
+    if (counts.pass !== counts.tests) return `${counts.pass} passed of ${counts.tests} tests`;
+    return null;
+}

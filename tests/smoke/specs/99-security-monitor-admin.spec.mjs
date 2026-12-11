@@ -43,7 +43,10 @@ function readSetup() {
   for (const key of ['agentRef', 'staleFindingId', 'currentFindingId', 'htmlFindingId']) {
     if (!setup[key]) throw new Error(`browser-setup.json has no ${key}: the fixture findings are missing, run step B0 again.`);
   }
+  // Only Ploinky's own row may be absent, and only when step B0 says so (`notRun.ploinky` holds its reason): a program started by an
+  // exec session into the Box was not always in the Router's inventory. Every other protected row is required.
   for (const key of ['explorer', 'userPersisto', 'monitor', 'ploinky']) {
+    if (key === 'ploinky' && !setup.protectedFindingIds?.[key] && setup.notRun?.ploinky) continue;
     if (!setup.protectedFindingIds?.[key]) throw new Error(`browser-setup.json has no protected finding for ${key}.`);
   }
   const fixtureRepo = String(process.env.SECMON_FIXTURE_REPO || 'secmonFixture');
@@ -55,7 +58,8 @@ function readSetup() {
 async function openMonitorPage(context) {
   const monitor = await context.newPage();
   await monitor.goto(explorerUrl(PAGE_HASH), { waitUntil: 'load' });
-  await expect(monitor.locator('.security-monitor-page')).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
+  // `div`: the component's stylesheet element carries the same class, and a locator must match exactly one element.
+  await expect(monitor.locator('div.security-monitor-page')).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
   return monitor;
 }
 
@@ -248,6 +252,9 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       expect(requests[0].actor?.name, 'the request names the administrator').toBeTruthy();
 
       // 3. No button for Explorer, UserPersisto, the monitor and Ploinky itself.
+      if (!setup.protectedFindingIds.ploinky) {
+        test.info().annotations.push({ type: 'ploinky', description: `not exercised: ${setup.notRun?.ploinky}` });
+      }
       for (const [name, id] of Object.entries(setup.protectedFindingIds)) {
         await monitor.getByRole('button', { name: 'Reload' }).first().click();
         await openFinding(monitor, id);

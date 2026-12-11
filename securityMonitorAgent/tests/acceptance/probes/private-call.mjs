@@ -26,8 +26,13 @@ function projectProgram(program) {
     if (!program || typeof program !== 'object') return undefined;
     return {
         pid: program.pid, start: program.start, gen: program.gen, ppid: program.ppid, name: program.name, origin: program.origin, nested: program.nested,
-        owner: program.owner ? { kind: program.owner.kind, agent: program.owner.agent, container: program.owner.container, canary: program.owner.canary } : undefined,
-        cmd: program.cmd ? { text: program.cmd.text, truncated: program.cmd.truncated } : undefined,
+        owner: program.owner ? {
+            kind: program.owner.kind, agent: program.owner.agent, container: program.owner.container, canary: program.owner.canary,
+            instance: program.owner.instance, enableGeneration: program.owner.enableGeneration, imageRef: program.owner.imageRef,
+            imageId: program.owner.imageId, codeWritableByAgents: program.owner.codeWritableByAgents,
+        } : undefined,
+        signals: program.signals,
+        cmd: program.cmd ? { text: program.cmd.text, truncated: program.cmd.truncated, rawLength: program.cmd.rawLength } : undefined,
         exe: program.exe ? { path: program.exe.path, deleted: program.exe.deleted, dirWorldWritable: program.exe.dirWorldWritable, fingerprint: program.exe.fingerprint, memory: program.exe.memory } : undefined,
         script: program.script ? { status: program.script.status, path: program.script.path, location: program.script.location, fingerprint: program.script.fingerprint } : undefined,
     };
@@ -38,7 +43,7 @@ function project(record) {
     for (const key of ['reason', 'scope', 'from', 'to', 'asOf', 'part', 'parts', 'id', 'which', 'what', 'supported', 'holders', 'policy']) if (key in record) out[key] = record[key];
     if (record.program) out.program = projectProgram(record.program);
     if (Array.isArray(record.programs)) out.programs = record.programs.map(projectProgram);
-    if (record.sha256) out.sha256 = record.sha256;
+    if (record.sha256) { out.sha256 = record.sha256; out.bytes = record.bytes; }
     if (record.unavailable) { out.unavailable = record.unavailable; out.reason = record.reason; }
     return out;
 }

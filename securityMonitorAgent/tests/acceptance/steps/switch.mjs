@@ -1,5 +1,6 @@
 // A4, A5, A9 (HTTP), A16, A29, A39: the per-agent switch, the grant, the stale-target refusal, attribution and reconnection,
 // against the real Router. Every stream and file call is made from inside a container (see probes/private-call.mjs).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,19 +19,29 @@ export async function A4(ctx, { world, admin }) {
     const before = await world.observe(8);
     const known = findProgram(before.records, hasAgent(ref));
     if (!known) { ctx.notRun('A4', `no program of ${ref} was seen before the switch; is the agent enabled?`); return; }
-    await session.tool('security_monitor_agent_monitoring_set', { agent: ref, enabled: false });
-    await until('the switch list to reach the Router', async () => (await world.status(session)).policy?.off?.includes(ref), { timeoutMs: 30_000 });
+    // The stream is opened BEFORE the switch: the Router emits the `monitoring-off` gap record at the switch itself (from equal to) and
+    // again when the agent is switched on again (sampler.mjs), so a stream opened after the switch never sees the first one.
     const fileA = `/tmp/secmon-${t}-off`;
-    const shaOff = await world.plantUnique(plain, fileA, `${t}off`);
-    const off = await world.observe(20);
+    let shaOff = null;
+    const off = await world.observe(40, async () => {
+        await session.tool('security_monitor_agent_monitoring_set', { agent: ref, enabled: false });
+        await until('the switch list to reach the Router', async () => (await world.status(session)).policy?.off?.includes(ref), { timeoutMs: 30_000 });
+        shaOff = await world.plantUnique(plain, fileA, `${t}off`);
+    });
+    // A second, short stream that starts entirely inside the off interval: its hello names the switch list and it holds nothing of the agent.
+    const inside = await world.observe(10);
     ctx.writeJson('off-interval-records', off.records.filter((r) => r.t !== 'usage').slice(0, 300));
     await ctx.check('[1] while the agent is off the stream has no program, fingerprint or snapshot entry for it, only the gap record', () => {
-        const leaked = programsOf(off.records).filter(hasAgent(ref));
-        if (leaked.length) return `${leaked.length} program records of ${ref}, first: ${JSON.stringify(leaked[0]).slice(0, 200)}`;
-        if (off.records.some((r) => r.t === 'fingerprint' && r.sha256 === shaOff)) return 'a fingerprint record for the planted program';
-        const gap = off.records.find((r) => r.t === 'gap' && r.reason === 'monitoring-off' && r.scope === ref);
-        if (!gap) return 'no gap record with reason monitoring-off and the agent as scope';
-        if (!off.hello?.policy?.off?.includes(ref)) return `the hello policy does not list the agent: ${JSON.stringify(off.hello?.policy)}`;
+        const gapAt = off.records.findIndex((r) => r.t === 'gap' && r.reason === 'monitoring-off' && r.scope === ref);
+        if (gapAt < 0) return 'no gap record with reason monitoring-off and the agent as scope in the stream that was open at the switch';
+        // The first snapshot of the open stream still holds the agent's programs from before the switch; only what follows the gap counts.
+        const after = off.records.slice(gapAt + 1);
+        const leaked = programsOf(after).filter(hasAgent(ref));
+        if (leaked.length) return `${leaked.length} program records of ${ref} after the gap, first: ${JSON.stringify(leaked[0]).slice(0, 200)}`;
+        const leakedInside = programsOf(inside.records).filter(hasAgent(ref));
+        if (leakedInside.length) return `${leakedInside.length} program records of ${ref} in a stream opened after the switch`;
+        if ([...after, ...inside.records].some((r) => r.t === 'fingerprint' && r.sha256 === shaOff)) return 'a fingerprint record for the planted program';
+        if (!inside.hello?.policy?.off?.includes(ref)) return `the hello policy does not list the agent: ${JSON.stringify(inside.hello?.policy)}`;
     });
     await ctx.check('[1] a file request for one of its programs is refused', async () => {
         const sha = known.exe?.fingerprint?.sha256 || fingerprintOf(before.records, idOf(known), 'exe')?.sha256;
@@ -59,7 +70,8 @@ export async function A4(ctx, { world, admin }) {
     await ctx.check('[1] after switching on a gap record covers the interval and a reconnecting subscriber receives nothing from it', () => {
         const gaps = afterOn.records.filter((r) => r.t === 'gap' && r.reason === 'monitoring-off' && r.scope === ref);
         if (!gaps.length) return 'no gap record for the off interval';
-        const replayedStart = afterOn.records.find((r) => r.t === 'started' && r.program?.exe?.fingerprint?.sha256 === shaOff);
+        // Started records only (a later snapshot may legitimately list the planted program, which is still running); the fingerprint is joined in from its own record.
+        const replayedStart = programsOf(afterOn.records.filter((r) => r.t === 'started' || r.t === 'fingerprint')).find((p) => p.exe?.fingerprint?.sha256 === shaOff);
         if (replayedStart) return 'a started record from the off interval was replayed';
     });
     await ctx.check('[3] after switching on, A1 alerts again for this agent', async () => {
@@ -86,10 +98,13 @@ export async function A5(ctx, { world, admin, box, ploinky }) {
         if (answer.first?.status !== 200) return `the grant holder got ${answer.first?.status} ${answer.first?.code || ''}`;
         if (answer.second?.status !== 401) return `the replayed assertion got ${answer.second?.status}, not 401`;
     });
-    // A targeted restart of an agent whose own manifest now carries the grant.
+    // The grant is not obtained through the path an agent can trigger. The Marketplace `restart_agent` always runs targeted
+    // (cli/server/marketplaceEnableWorkerThread.js, `targetedOnly: true`), and a manifest that changes the routing of other agents is
+    // refused: 409 edge_targeted_publication_refused, "(process inventory access)", the container unchanged. The CLI `ploinky restart`
+    // is the operator's whole-workspace path and republishes manifest grants by design, so it is not used here.
     const manifest = path.join(ctx.config.workspace, ctx.config.fixtureRepo, 'strictAgent', 'manifest.json');
-    if (!ctx.config.ploinkyBin || !fs.existsSync(manifest)) {
-        ctx.notRun('[1] the grant is not obtained through a targeted restart of the agent that wrote it', `needs SECMON_PLOINKY_BIN and the fixture as a workspace folder at ${manifest}`);
+    if (!fs.existsSync(manifest)) {
+        ctx.notRun('[1] the grant is not obtained through a targeted restart of the agent that wrote it', `needs the fixture as a workspace folder at ${manifest}`);
     } else {
         const original = fs.readFileSync(manifest, 'utf8');
         await ctx.check('[1] the grant is not obtained through a targeted restart of the agent that wrote it', async () => {
@@ -98,17 +113,18 @@ export async function A5(ctx, { world, admin, box, ploinky }) {
             const idBefore = (await box.inspectContainer(strict)).Id;
             try {
                 fs.writeFileSync(manifest, `${JSON.stringify(edited, null, 2)}\n`);
-                await ploinky.run(['restart', 'strictAgent']);
-                world.forget('strictAgent');
-                const again = await until('the restarted container', async () => { try { return await world.container('strictAgent'); } catch { return null; } }, { timeoutMs: 180_000, everyMs: 3000 });
-                const idAfter = (await box.inspectContainer(again)).Id;
-                if (idBefore === idAfter) return 'the container was not replaced by the restart';
-                const probe = await world.probe(again, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 10, stopAfter: 1 });
-                if (probe.first?.status !== 403) return `after the restart the agent got ${probe.first?.status}, not 403`;
+                const answer = await session.marketplace({ action: 'restart_agent', agentRef: world.ref('strictAgent') });
+                const text = JSON.stringify(answer.body?.message ?? answer.body?.error ?? '');
+                ctx.writeJson('targeted-restart-answer', { status: answer.status, error: answer.body?.error, message: String(answer.body?.message || '').slice(0, 300) });
+                if (answer.status !== 409) return `the Marketplace restart answered ${answer.status}, not 409: ${JSON.stringify(answer.body).slice(0, 200)}`;
+                if (answer.body?.error !== 'edge_targeted_publication_refused') return `error code ${answer.body?.error}, not edge_targeted_publication_refused`;
+                if (!/process inventory access/i.test(text)) return `the refusal does not name process inventory access: ${text.slice(0, 200)}`;
+                const idAfter = (await box.inspectContainer(strict)).Id;
+                if (idBefore !== idAfter) return 'the container was replaced although the restart was refused';
+                const probe = await world.probe(strict, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 10, stopAfter: 1 });
+                if (probe.first?.status !== 403) return `after the refused restart the agent got ${probe.first?.status}, not 403`;
             } finally {
                 fs.writeFileSync(manifest, original);
-                await ploinky.run(['restart', 'strictAgent']);
-                world.forget('strictAgent');
             }
         });
     }
@@ -123,7 +139,15 @@ export async function A5(ctx, { world, admin, box, ploinky }) {
     });
     await ctx.check('[3] a switch list that is not the monitor\'s raises a High finding', async () => {
         const grantContainer = await world.container('grantAgent');
-        const answer = await world.probe(grantContainer, { method: 'POST', body: { action: 'policy', revision: 9_000_000, off: [] }, mode: 'once' });
+        // The finding is keyed by the revision, so the revision is read from the monitor's own hello and raised by a run-unique step;
+        // `off` and `scanPrivateHome` are copied from it, so nothing but the holder differs from the monitor's own list.
+        const hello = (await world.probe(monitor, { method: 'GET', query: '?follow=1', mode: 'stream', maxSeconds: 10, stopAfter: 'hello' })).first?.hello;
+        const current = hello?.policy;
+        if (!Number.isSafeInteger(current?.revision)) return `the hello carries no policy revision: ${JSON.stringify(hello?.policy)}`;
+        const unique = 1 + (parseInt(crypto.createHash('sha256').update(String(ctx.config.runId)).digest('hex').slice(0, 6), 16) % 100_000);
+        const revision = current.revision + unique;
+        ctx.info('foreign policy revision', `${revision} (current ${current.revision})`);
+        const answer = await world.probe(grantContainer, { method: 'POST', body: { action: 'policy', revision, off: current.off || [], scanPrivateHome: current.scanPrivateHome || [] }, mode: 'once' });
         ctx.writeJson('foreign-policy-answer', { status: answer.first?.status, code: answer.first?.code });
         if (answer.first?.status !== 200) return `the foreign holder's list was answered ${answer.first?.status} ${answer.first?.code || ''}`;
         const finding = await world.waitFinding(session, (f) => f.rule === 'foreign-policy', { timeoutMs: 180_000, label: 'the foreign-policy finding' });
@@ -157,10 +181,27 @@ export async function A9http(ctx, { world, admin, user, ploinky, box }) {
     });
     await ctx.check('[1b] with values of an earlier instance Ploinky answers 409 stale_target and the running instance keeps running', async () => {
         const early = { container: owner.container, instance: String(owner.instance), generation: owner.enableGeneration };
-        await ploinky.run(['restart', 'plainAgent']);
+        // `ploinky restart` keeps the instance and the enable generation, so it does not make the earlier values stale. Disabling and
+        // enabling the agent again does: a new container, a new instance and a new enable generation.
+        const oldId = (await box.inspectContainer(await world.container('plainAgent'))).Id;
+        await ploinky.run(['disable', 'agent', await world.container('plainAgent')]);
         world.forget('plainAgent');
-        const container = await until('the restarted container', async () => { try { return await world.container('plainAgent'); } catch { return null; } }, { timeoutMs: 180_000, everyMs: 3000 });
+        await ploinky.run(['enable', 'agent', ref]);
+        world.forget('plainAgent');
+        const container = await until('a running container with a new id', async () => {
+            try {
+                const name = await world.container('plainAgent');
+                const inspected = await box.inspectContainer(name);
+                return inspected.State?.Running === true && inspected.Id !== oldId ? name : null;
+            } catch { return null; }
+        }, { timeoutMs: 180_000, everyMs: 3000 });
         const idBefore = (await box.inspectContainer(container)).Id;
+        // The new values must really differ, or the "stale" call below would be a call with the current values.
+        const renewed = await until('the new instance in the stream', async () => {
+            const seen = findProgram((await world.observe(8)).records, hasAgent(ref));
+            return seen && (String(seen.owner.instance) !== early.instance || seen.owner.enableGeneration !== early.generation) ? seen.owner : null;
+        }, { timeoutMs: 120_000, everyMs: 2000 });
+        ctx.writeJson('owner-values', { early: { instance: early.instance, generation: early.generation }, current: { instance: String(renewed.instance), generation: renewed.enableGeneration } });
         const answer = await session.marketplace(body(early.container, early.instance, early.generation));
         ctx.writeJson('stale-target', { status: answer.status, error: answer.body?.error });
         const alive = (await box.inspectContainer(container)).State?.Running === true && (await box.inspectContainer(container)).Id === idBefore;
@@ -281,7 +322,10 @@ export async function A29(ctx, { world, admin, ploinky }) {
         ctx.info('gaps in the last 24 hours', String(gapsShown));
         if (done && gapsShown < 1) return 'the status shows no coverage gap although case 2 caused one';
         const findings = await world.allFindings(session);
-        const keys = findings.map((f) => `${f.agent}|${f.rule}|${f.program?.exe?.sha256 || f.program?.exe?.fingerprint?.sha256 || ''}|${f.program?.exe?.path || ''}|${f.program?.script?.path || ''}`);
+        // The store's own key, as the list returns it: UNIQUE (agent, rule, dedupe_key). A key built from the published program fields is
+        // not the same thing (the list withholds some paths), so rows that differ only there looked like duplicates.
+        if (findings.some((f) => typeof f.dedupeKey !== 'string')) return 'the findings list does not return dedupeKey, so duplicates cannot be judged';
+        const keys = findings.map((f) => `${f.agent}|${f.rule}|${f.dedupeKey}`);
         const duplicated = keys.filter((key, index) => keys.indexOf(key) !== index);
         if (duplicated.length) return `${duplicated.length} duplicated finding keys, first ${duplicated[0]}`;
     });

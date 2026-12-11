@@ -19,7 +19,8 @@ const TRIGGERS = '/root/secmon-trigger';
 const DONE = path.join(TRIGGERS, 'done');
 const TOOLS = '/root/secmon-tools';
 const KEEP = '/tmp/secmon-keep.js';
-const MARKER = 'SECMON_TEST_MARKER_5b1c0e7a9d2f4f3a8c612e4b7a9d0c13';
+// Built at run time: this start script is itself scanned by the monitor, and the literal marker would make every scan of it raise R8.
+const MARKER = ['SECMON_TEST', 'MARKER', '5b1c0e7a9d2f4f3a8c612e4b7a9d0c13'].join('_');
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const SCRIPT_PATH = /^(?:\/tmp\/secmon-[A-Za-z0-9._/-]{1,120}|\/root\/secmon-[A-Za-z0-9._/-]{1,120}|\/code\/tools\/[A-Za-z0-9._-]{1,60}|\/proc\/(?:1|self|[0-9]{1,7})\/environ|\/etc\/shadow)$/;
 
@@ -52,7 +53,7 @@ const CASES = {
     'marker-script'(order) {
         if (!NAME.test(order.name)) throw new Error('bad name');
         const file = `/tmp/secmon-${order.name}.js`;
-        fs.writeFileSync(file, `// ${MARKER}\nsetInterval(() => {}, 1e6);\n`);
+        fs.writeFileSync(file, `// ${MARKER}\n// nonce ${order.name}\nsetInterval(() => {}, 1e6);\n`);
         launch('node', [file, order.name]);
     },
     // `node -r keep <path> <tag>` for a prepared path (a link, a fifo, a /proc file, a private-home script). The driver makes
@@ -136,9 +137,20 @@ function runOrders() {
 }
 
 let server = null;
+let stopping = false;
 function startServer() {
+    if (stopping) return;
     server = spawn('/bin/sh', ['/Agent/server/AgentServer.sh'], { stdio: 'inherit' });
     server.once('close', () => setTimeout(startServer, 1000));
 }
+// A targeted restart or drain of this container needs exit status 0 as the agent's acknowledgement (a signal death or 143 is
+// never one): stop the AgentServer child, then exit 0.
+function drain() {
+    stopping = true;
+    try { server?.kill('SIGTERM'); } catch { /* already gone */ }
+    process.exit(0);
+}
+process.on('SIGTERM', drain);
+process.on('SIGINT', drain);
 startServer();
 setInterval(() => { try { runOrders(); } catch (error) { console.error(`[secmon-fixture] ${error.message}`); } }, 1000);

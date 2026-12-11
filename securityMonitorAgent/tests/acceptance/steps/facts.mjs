@@ -4,7 +4,9 @@ import { MARKER } from '../lib/context.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { CASES, aboutExe, aboutPath, fill, findProgram, fingerprintOf, handOver, idOf, requireScanner, sameId, startedAt, tagOf } from './common.mjs';
 
-const marker = (extra = '') => `// ${MARKER}\n${extra}setInterval(() => {}, 1e6);\n`;
+// Each plant carries its own nonce line, so its SHA-256 is its own: identical bytes would dedupe to the first path ever seen. The fixed
+// marker string stays on the first line, so the scanner's rule still matches.
+const marker = (nonce, extra = '') => `// ${MARKER}\n// nonce ${nonce}\n${extra}setInterval(() => {}, 1e6);\n`;
 
 export async function A1(ctx, { world, admin }) {
     const session = await admin();
@@ -47,7 +49,7 @@ export async function A2(ctx, { world, admin }) {
     const strict = await world.container('strictAgent');
     const agent = world.ref('strictAgent');
     const file = `/tmp/secmon-${tagOf(ctx, 'a2')}.js`;
-    const text = marker();
+    const text = marker(tagOf(ctx, 'a2'));
     const obs = await world.observe(40, async () => { await world.writeFile(strict, file, text); await world.runDetached(strict, ['node', file]); });
     const program = findProgram(obs.records, (p) => p.script?.path === file && p.owner?.agent === agent);
     const sha = await world.sha256In(strict, file);
@@ -125,7 +127,7 @@ export async function A21(ctx, { world, admin }) {
     const agent = world.ref('strictAgent');
     const real = fill(CASES.a21.real, { tag: tagOf(ctx, 'a21') });
     const link = fill(CASES.a21.link, { tag: tagOf(ctx, 'a21') });
-    await world.writeFile(strict, real, marker());
+    await world.writeFile(strict, real, marker(tagOf(ctx, 'a21')));
     await world.box.execInOk(strict, ['ln', '-sf', real, link]);
     const sha = await world.sha256In(strict, real);
     const obs = await world.observe(40, () => world.runDetached(strict, ['node', link]));
@@ -206,12 +208,15 @@ export async function A27(ctx, { world, admin }) {
     // Part 2: a program that overwrites its own arguments every second for a minute.
     const retitle = `a27retitle${tagOf(ctx, '')}`;
     const third = await world.observe(75, () => world.trigger('strictAgent', `a27-${retitle}`, { case: 'retitle', name: retitle }));
-    await ctx.check('[1] a program that rewrites its arguments keeps its generation and sends at most one changed record per minute', async () => {
+    await ctx.check('[1] a program that rewrites its arguments keeps its generation and reports the rewrite at once and then at most once a minute', async () => {
         const program = findProgram(third.records, (p) => p.owner?.agent === agent && String(p.cmd?.text || '').includes(retitle));
         if (!program) return 'program not seen';
-        const mine = third.records.filter((r) => r.t === 'changed' && r.program && r.program.pid === program.pid && r.program.start === program.start);
-        if (mine.some((r) => r.program.gen !== program.gen)) return 'the exec generation changed';
-        if (mine.length > 2) return `${mine.length} changed records in 75 seconds`;
+        // Only argument rewrites count: the Router reports the first one at once and then one per argumentReportMs (60 s), so a 75 s
+        // window holds at most two (sampler.mjs, programState.mjs, deepCheck.mjs). Other kinds of `changed` record are not rewrites.
+        const sameProgram = third.records.filter((r) => r.t === 'changed' && r.program && r.program.pid === program.pid && r.program.start === program.start);
+        if (sameProgram.some((r) => r.program.gen !== program.gen)) return 'the exec generation changed';
+        const mine = sameProgram.filter((r) => r.what === 'arguments');
+        if (mine.length > 2) return `${mine.length} argument-rewrite records in 75 seconds`;
         const sha = fingerprintOf(third.records, idOf(program), 'exe')?.sha256;
         if (!sha) return 'no executable fingerprint';
         const got = await handOver(world, program, 'exe', sha);
@@ -256,11 +261,14 @@ export async function A33(ctx, { world, admin }) {
         if (!p) return 'program not seen';
         if (p.signals?.devTcpRedirect !== true) return JSON.stringify(p.signals);
     });
-    await ctx.check('[1] the signals report base64 decoding with a pipe into a shell, and the truncated flag is set', () => {
+    await ctx.check('[1] the signals report base64 decoding with a pipe into a shell, and the oversized argument is replaced by its placeholder', () => {
         const p = byExe(shells.c);
         if (!p) return 'program not seen';
         if (p.signals?.base64Decode !== true || p.signals?.pipeToShell !== true) return JSON.stringify(p.signals);
-        if (p.cmd?.truncated !== true) return `truncated is ${p.cmd?.truncated}; the command line is ${p.cmd?.rawLength} characters`;
+        // The Router replaces one oversized argument by `<argument length=N>` and leaves `truncated` false (commandLine.mjs); the raw
+        // length still shows that the line was long.
+        if (!(p.cmd?.rawLength > 4096)) return `rawLength is ${p.cmd?.rawLength}, expected more than 4096`;
+        if (!/<argument length=\d+>/.test(String(p.cmd?.text || ''))) return `the command text has no argument placeholder: ${String(p.cmd?.text || '').slice(0, 200)}`;
     });
     for (const [rule, key, severity] of [['R3', 'a', 'high'], ['R10', 'b', 'high'], ['R4', 'c', 'medium']]) {
         await ctx.check(`[3] ${rule} is raised for the program that carries its signal`, async () => {

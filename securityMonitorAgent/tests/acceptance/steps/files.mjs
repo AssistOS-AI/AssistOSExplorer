@@ -3,8 +3,10 @@
 import { MARKER } from '../lib/context.mjs';
 import { PROC_SAMPLE } from '../lib/world.mjs';
 import { sleep, until } from '../lib/util.mjs';
-import { CASES, fill, findProgram, fingerprintOf, handOver, idOf, programsOf, requireScanner, sameId, tagOf } from './common.mjs';
+import { CASES, countsOf, fill, findProgram, fingerprintOf, handOver, idOf, programsOf, requireScanner, sameId, tagOf, touchedSince } from './common.mjs';
 
+// A marker script with its own nonce line: the SHA-256 is unique per plant (see steps/facts.mjs), the fixed marker string stays first.
+const markerScript = (nonce) => `// ${MARKER}\n// nonce ${nonce}\nsetInterval(() => {}, 1e6);\n`;
 const hasCmd = (tag) => (program) => String(program.cmd?.text || '').includes(tag);
 
 async function startOrdered(world, agent, ctx, tag, scriptPath) {
@@ -57,16 +59,24 @@ export async function A23(ctx, { world, admin, box }) {
     const agent = world.ref('strictAgent');
     const t = tagOf(ctx, 'a23');
     const envCanary = `envcanary${ctx.config.runId.replace(/[^A-Za-z0-9]/g, '').slice(-6)}`;
-    await box.execInOk(strict, ['sh', '-c', '(SECMON_CANARY="$1" /bin/sleep 300 & echo $! > /tmp/secmon-a23-holder.pid; wait) >/dev/null 2>&1 &', 'sh', envCanary], { detach: true });
+    // The value travels on standard input only: the wrapper reads it with the shell builtin `read` and the holder gets it as an
+    // environment variable. It is never an argument of any process this step starts (the stream shows every command line).
+    await box.execInOk(strict, ['sh', '-c', 'IFS= read -r SECMON_CANARY; export SECMON_CANARY; trap "" HUP; if command -v setsid >/dev/null 2>&1; then setsid /bin/sleep 300 </dev/null >/dev/null 2>&1 & else /bin/sleep 300 </dev/null >/dev/null 2>&1 & fi; echo $! > /tmp/secmon-a23-holder.pid'], { input: `${envCanary}\n` });
     await sleep(2000);
     const holderPid = (await box.execInOk(strict, ['cat', '/tmp/secmon-a23-holder.pid'])).trim();
+    // The holder must outlive the attached exec and really carry the variable, or "the canary is not in the stream" would be vacuous.
+    if (!/^[0-9]+$/.test(holderPid)) throw new Error(`A23: the environment-canary holder pid file holds ${JSON.stringify(holderPid.slice(0, 40))}`);
+    const alive = await box.execIn(strict, ['sh', '-c', 'kill -0 "$1" 2>/dev/null && tr "\\0" " " < "/proc/$1/environ" | grep -c SECMON_CANARY=', 'sh', holderPid]);
+    if (alive.status !== 0) throw new Error('A23: the environment-canary holder is not running or lacks the variable (it did not outlive the exec session), so the check would prove nothing');
     const cases = [];
     for (const entry of CASES.a23) {
-        const file = fill(entry.path, { holderPid });
+        const file = fill(entry.path, { holderPid, tag: t });
         if (entry.make === 'mkfifo') await box.execInOk(strict, ['mkfifo', file]);
         else if (entry.make === 'link') await box.execInOk(strict, ['ln', '-sf', entry.target, file]);
         cases.push([entry.name, file]);
     }
+    const prior = countsOf(await world.allFindings(session));
+    const since = Date.now();
     const obs = await world.observe(60, async () => {
         for (const [name, scriptPath] of cases) await startOrdered(world, 'strictAgent', ctx, `${t}${name}`, scriptPath);
     });
@@ -91,8 +101,12 @@ export async function A23(ctx, { world, admin, box }) {
         if (usage.length < 3) return `only ${usage.length} usage records in 60 seconds`;
     });
     await ctx.check('[3] a "script could not be scanned" entry for each', async () => {
-        for (const [name] of cases) {
-            await world.waitFinding(session, (f) => f.agent === agent && f.rule === 'scan-refused' && String(f.program?.cmd?.text || '').includes(`${t}${name}`), { timeoutMs: 60_000, label: `the entry for ${name}`, statuses: ['open', 'acknowledged'] });
+        for (const [name, scriptPath] of cases) {
+            // By this run's tag in the command line, or (for a path that cannot carry a tag, /proc/self/environ) by the path with an
+            // entry that this step created or updated: a later lastAt and a higher count than before the step.
+            const mine = touchedSince(since, prior);
+            await world.waitFinding(session, (f) => f.agent === agent && f.rule === 'scan-refused' && (String(f.program?.cmd?.text || '').includes(`${t}${name}`)
+                || (String(f.program?.cmd?.text || '').includes(scriptPath) && mine(f))), { timeoutMs: 60_000, label: `the entry for ${name}`, statuses: ['open', 'acknowledged'] });
         }
     });
 }
@@ -106,8 +120,8 @@ export async function A28(ctx, { world, admin }) {
     const privateHome = fill(CASES.a28.privateHome, { tag: t });
     const unreadable = fill(CASES.a28.unreadable, { tag: t });
     const link = fill(CASES.a28.link, { tag: t });
-    await world.writeFile(strict, eligible, `// ${MARKER}\nsetInterval(() => {}, 1e6);\n`);
-    await world.writeFile(strict, privateHome, `// ${MARKER}\nsetInterval(() => {}, 1e6);\n`);
+    await world.writeFile(strict, eligible, markerScript(`${t}-eligible`));
+    await world.writeFile(strict, privateHome, markerScript(`${t}-home`));
     await world.writeFile(strict, unreadable, 'setInterval(() => {}, 1e6);\n', '000');
     await world.box.execInOk(strict, ['ln', '-sf', unreadable, link]);
     const eligibleSha = await world.sha256In(strict, eligible);
@@ -170,7 +184,8 @@ export async function A28(ctx, { world, admin }) {
     });
     ctx.reserved('[4] a "scan unavailable" Medium finding', 'It needs a program that changes or exits between its sighting and the file request, which a fixed script cannot cause reliably; the rule is covered by tests/scannerFlow.test.mjs.');
     await ctx.check('[4] the same scripts started through an exec session are recorded and raise no finding', async () => {
-        const execPath = `/tmp/secmon-${t}-exec.js`;
+        // Under the private home, not /tmp: a script in a world-writable directory raises R2 (Medium, DS004) whatever the exec leniency is.
+        const execPath = `/root/secmon-${t}-exec.js`;
         await world.writeFile(strict, execPath, 'setInterval(() => {}, 1e6); // exec\n');
         await world.runDetached(strict, ['node', '-r', '/tmp/secmon-keep.js', execPath, `${t}exec`]);
         await sleep(20_000);
@@ -181,7 +196,7 @@ export async function A28(ctx, { world, admin }) {
         await session.tool('security_monitor_settings_update', { privateHomeScan: { [agent]: true } });
         try {
             const again = `/root/secmon-${t}-home2.js`;
-            await world.writeFile(strict, again, `// ${MARKER}\nsetInterval(() => {}, 1e6);\n`);
+            await world.writeFile(strict, again, markerScript(`${t}-home2`));
             await startOrdered(world, 'strictAgent', ctx, `${t}home2`, again);
             await world.waitFinding(session, (f) => f.rule === 'R8' && f.agent === agent && f.program?.script?.path === again, { timeoutMs: 90_000, label: 'the R8 finding in the private home' });
         } finally {

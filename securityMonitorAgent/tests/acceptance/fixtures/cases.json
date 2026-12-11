@@ -9,9 +9,9 @@
   ],
   "a21": { "real": "/tmp/secmon-{tag}-real.js", "link": "/tmp/secmon-{tag}-link.js" },
   "a23": [
-    { "name": "fifo1", "make": "mkfifo", "path": "/tmp/secmon-a23-fifo1.js" },
-    { "name": "fifo2", "make": "mkfifo", "path": "/tmp/secmon-a23-fifo2.js" },
-    { "name": "env1", "make": "link", "path": "/tmp/secmon-a23-env1.js", "target": "/proc/1/environ" },
+    { "name": "fifo1", "make": "mkfifo", "path": "/tmp/secmon-{tag}-fifo1.js" },
+    { "name": "fifo2", "make": "mkfifo", "path": "/tmp/secmon-{tag}-fifo2.js" },
+    { "name": "env1", "make": "link", "path": "/tmp/secmon-{tag}-env1.js", "target": "/proc/1/environ" },
     { "name": "env2", "make": "none", "path": "/proc/{holderPid}/environ" },
     { "name": "env3", "make": "none", "path": "/proc/self/environ" }
   ],

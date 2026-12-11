@@ -15,12 +15,17 @@ const box = createBox(config);
 
 test('Ploinky: only the fixture agents may be enabled, restarted or disabled', () => {
     for (const ok of [['enable', 'agent', 'secmonFixture/strictAgent'], ['enable', 'agent', 'secmonFixture/grantAgent', 'global'], ['restart', 'plainAgent'],
-        ['disable', 'agent', 'ploinky_secmonFixture_plainAgent_abc123'], ['status']]) assert.doesNotThrow(() => ploinky.validate(ok), ok.join(' '));
+        ['disable', 'agent', 'ploinky_secmonFixture_plainAgent_abc123'], ['status'],
+        ['install', 'repo', 'file:///Users/example/work/secmon-acceptance-r1/secmonFixture', 'secmonFixture'], ['uninstall', 'repo', 'secmonFixture']]) assert.doesNotThrow(() => ploinky.validate(ok), ok.join(' '));
     for (const bad of [['restart', 'securityMonitorAgent'], ['restart', 'explorer'], ['enable', 'agent', 'AchillesIDE/securityMonitorAgent'],
         ['enable', 'agent', 'secmonFixture/otherAgent'], ['disable', 'agent', 'ploinky_AchillesIDE_securityMonitorAgent_abc123'],
         ['disable', 'agent', 'ploinky_AchillesIDE_explorer'], ['disable', 'repo', 'secmonFixture'], ['stop'], ['destroy'], ['shutdown'], ['clean'],
         ['start', 'explorer'], ['restart'], ['restart', 'plainAgent', 'extra'], ['enable', 'agent', 'secmonFixture/strictAgent', 'global', 'x'],
-        ['disable', 'agent', 'ploinky_secmonFixture_plainAgent_abc; rm -rf /']]) assert.throws(() => ploinky.validate(bad), /REFUSED/, bad.join(' '));
+        ['disable', 'agent', 'ploinky_secmonFixture_plainAgent_abc; rm -rf /'],
+        ['install', 'repo', 'secmonFixture', 'file:///Users/example/work/secmon-acceptance-r1/secmonFixture'], ['install', 'repo', 'file:///Users/example/work/secmon-acceptance-r1/secmonFixture'],
+        ['install', 'repo', 'file:///Users/example/work/secmon-acceptance-r1/secmonFixture', 'other'], ['install', 'repo', 'https://github.com/AssistOS-AI/AssistOSExplorer.git', 'secmonFixture'],
+        ['install', 'repo', 'file:///Users/example/work/secmon-acceptance-r1/secmonFixture', 'secmonFixture', '--branch', 'x'], ['install', 'repo', 'file:///Users/example/work/file-parser/secmonFixture', 'secmonFixture'],
+        ['uninstall', 'repo', 'AchillesIDE'], ['uninstall', 'repo', 'secmonFixtureX'], ['uninstall', 'secmonFixture'], ['remove', 'repo', 'secmonFixture'], ['uninstall', 'repo', 'secmonFixture', 'extra']]) assert.throws(() => ploinky.validate(bad), /REFUSED/, bad.join(' '));
 });
 
 test('Box: only the fixture containers, the monitor, RoboWork, Explorer and UserPersisto may be entered', () => {

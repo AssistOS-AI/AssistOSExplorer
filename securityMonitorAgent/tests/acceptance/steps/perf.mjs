@@ -3,7 +3,7 @@
 import path from 'node:path';
 
 import { EXPLORER_ROOT } from '../lib/context.mjs';
-import { run, sleep } from '../lib/util.mjs';
+import { run, sleep, tapProblem } from '../lib/util.mjs';
 import { programsOf } from './common.mjs';
 
 const MIB = 1024 * 1024;
@@ -58,10 +58,15 @@ export async function A12(ctx, { world, admin, box }) {
         ctx.writeJson(`a12-${label}`, loaded);
         return loaded;
     };
+    if (!baseline) {
+        const reason = 'there is no idle baseline (the operator gate was not completed or SECMON_NO_GATES=1), so a loaded figure alone proves nothing; the loaded measurements were not taken';
+        ctx.notRun('[1] normal fleet: net CPU below 2% of one core', reason);
+        ctx.notRun('[1] about 1,000 processes: net CPU below 2% of one core', reason);
+        return;
+    }
     try { await subscribed('normal fleet'); } catch (error) { ctx.record('FAIL', '[1] the monitor subscribes before the loaded measurement', error.message); return; }
     const normal = await measure('normal-fleet', loadedSeconds);
     await ctx.check(`[1] normal fleet${reduced}: Router plus every child, minus the idle baseline, stays below 2% of one core (${normal.cpuPercentOfOneCore?.toFixed(2)}% loaded, ${baseline?.cpuPercentOfOneCore?.toFixed(2) ?? 'no'}% baseline)`, () => {
-        if (!baseline) return 'there is no idle baseline (the operator gate was not completed); the loaded figure alone proves nothing';
         if (normal.gone) return 'the Router process ended during the measurement';
         const net = normal.cpuPercentOfOneCore - baseline.cpuPercentOfOneCore;
         ctx.info('net CPU', `${net.toFixed(2)}% of one core with ${normal.descendantsMax} descendants`);
@@ -80,7 +85,6 @@ export async function A12(ctx, { world, admin, box }) {
     ctx.info('programs in the snapshot', `${bigSnapshot.length}, ${sleepersSeen} more than before`);
     const big = await measure('about-1000-processes', loadedSeconds);
     await ctx.check(`[1] about 1,000 processes${reduced}: net CPU below 2% of one core (the Phase 1 measurement was 3.31%; the owner has not set another target) - measured ${big.cpuPercentOfOneCore?.toFixed(2)}% loaded`, () => {
-        if (!baseline) return 'there is no idle baseline';
         const net = big.cpuPercentOfOneCore - baseline.cpuPercentOfOneCore;
         if (!(net < 2)) return `net ${net.toFixed(2)}%`;
     });
@@ -113,13 +117,9 @@ export async function A20(ctx) {
     // A20 is a unit-level check of every fixed rule, R1 to R10: one record that must raise it and one near-miss that must not.
     // This step runs the agent's own tests, offline, from the Explorer checkout under test.
     const files = ['tests/rules.test.mjs', 'tests/baseline.test.mjs', 'tests/integration.test.mjs'];
-    const result = await run(process.execPath, ['--test', ...files], { cwd: path.join(EXPLORER_ROOT, 'securityMonitorAgent'), timeoutMs: 15 * 60_000 });
+    const result = await run(process.execPath, ['--test', '--test-reporter=tap', ...files], { cwd: path.join(EXPLORER_ROOT, 'securityMonitorAgent'), timeoutMs: 15 * 60_000 });
     ctx.writeText('unit-tests', `${result.stdout}\n${result.stderr}`.slice(-8000));
     await ctx.check('[3] rules, baseline and integration tests pass with no skip', () => {
-        const pass = Number(/# pass (\d+)/.exec(result.stdout)?.[1] ?? NaN);
-        const fail = Number(/# fail (\d+)/.exec(result.stdout)?.[1] ?? NaN);
-        const skipped = Number(/# skipped (\d+)/.exec(result.stdout)?.[1] ?? NaN);
-        if (result.status !== 0 || fail !== 0 || !(pass > 0)) return `exit ${result.status}, pass ${pass}, fail ${fail}`;
-        if (skipped !== 0) return `${skipped} tests were skipped; a skip is not a pass`;
+        return tapProblem(result.stdout, result.status) || undefined;
     });
 }

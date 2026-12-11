@@ -1,6 +1,7 @@
 // The only door to podman. Everything goes through the named Box, as the user "podman" the existing Box scripts and the
 // hardware-limits evidence use, and nothing here can stop, restart, remove or create a container: the only podman verbs are
 // `container inspect`, `ps`, `exec` and `container exec` into the Box itself. Lifecycle of the test agents is in ploinky.mjs.
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { checkGuard, verifyBoxMountsWorkspace } from './guard.mjs';
@@ -20,6 +21,9 @@ export function createBox(config, { runner = run } = {}) {
         'ploinky_AchillesIDE_userPersistoAgent',
     ];
     const execAllowed = (name) => execPrefixes.some((prefix) => name === prefix.replace(/_$/, '') || name.startsWith(prefix.endsWith('_') ? prefix : `${prefix}_`));
+    // A short run id for file names in the Box's /tmp: a long run id would put a 32-character token into a path, and the Router masks such
+    // a token in a command line (commandMasking.mjs), so the path could no longer be found.
+    const runKey = crypto.createHash('sha256').update(String(config.runId)).digest('hex').slice(0, 8);
     const ownedByRun = (name) => name.startsWith(`ploinky_${config.fixtureRepo}_`);
 
     // Box level: `podman container exec [-i] --user podman <box> <argv...>`.
@@ -95,21 +99,21 @@ export function createBox(config, { runner = run } = {}) {
         },
 
         // A canary file in the Box's /tmp, outside every agent's root, named for this run. Removed by exact name.
-        outsideCanaryPath: (label) => `/tmp/secmon-outside-${config.runId}-${label}.txt`,
+        outsideCanaryPath: (label) => `/tmp/secmon-outside-${runKey}-${label}.txt`,
         async boxWriteCanary(label, text) {
-            const file = `/tmp/secmon-outside-${config.runId}-${label.replace(/[^A-Za-z0-9_-]/g, '')}.txt`;
+            const file = `/tmp/secmon-outside-${runKey}-${label.replace(/[^A-Za-z0-9_-]/g, '')}.txt`;
             mustSucceed(await boxExec(['sh', '-c', 'umask 077; printf %s "$1" > "$2"', 'sh', text, file], { timeoutMs: 15_000 }), 'write canary');
             return file;
         },
         async boxRemoveCanary(file) {
-            if (!file.startsWith(`/tmp/secmon-outside-${config.runId}-`) || file.includes('..')) throw new Error(`refused to remove ${file}`);
+            if (!file.startsWith(`/tmp/secmon-outside-${runKey}-`) || file.includes('..')) throw new Error(`refused to remove ${file}`);
             return mustSucceed(await boxExec(['rm', '-f', '--', file], { timeoutMs: 15_000 }), 'remove canary');
         },
 
         // A benign program in the Box's own namespace (owner "ploinky"): a copy of sleep under this run's own /tmp name. Removed by
         // exact name with boxRemoveCanary once it has exited.
         async boxPlantSleep(label, seconds = 600) {
-            const file = `/tmp/secmon-outside-${config.runId}-${label.replace(/[^A-Za-z0-9_-]/g, '')}`;
+            const file = `/tmp/secmon-outside-${runKey}-${label.replace(/[^A-Za-z0-9_-]/g, '')}`;
             mustSucceed(await boxExec(['sh', '-c', 'cp /bin/sleep "$1" && chmod 755 "$1"', 'sh', file], { timeoutMs: 15_000 }), 'copy sleep in the Box');
             mustSucceed(await boxExec([file, String(seconds)], { detach: true, timeoutMs: 15_000 }), 'start the planted sleep in the Box');
             return file;

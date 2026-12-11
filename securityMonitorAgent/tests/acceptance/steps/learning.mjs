@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { sleep, until } from '../lib/util.mjs';
-import { findProgram, requireScanner, tagOf } from './common.mjs';
+import { countsOf, findProgram, requireScanner, tagOf, touchedSince } from './common.mjs';
 
 const learningState = async (session, ref) => (await session.tool('security_monitor_agents_list', {})).agents.find((row) => row.agent === ref)?.learning;
 
@@ -25,7 +25,7 @@ export async function P0(ctx, { world, admin }) {
     await ctx.check('the learning window for agents first seen from now on is five minutes, and AI is off', async () => {
         await session.tool('security_monitor_settings_update', {
             learningWindowHours: 5 / 60,
-            ai: { model: null },
+            ai: { model: '' }, // an empty string turns the AI off (the tool schema takes a string only)
         });
         const settings = (await session.tool('security_monitor_settings_get', {})).settings;
         ctx.writeJson('settings-after-p0', settings);
@@ -46,6 +46,10 @@ export async function P1(ctx, { world, admin }) {
     await world.writeFile(strict, file, 'setInterval(() => {}, 1e6); // AAAA\n');
     await world.runDetached(strict, ['node', file]);
     await world.trigger('strictAgent', `p1-quick`, { case: 'quick-script', name: 'p1quick' });
+    // The `sh` and `/bin/sleep 0.1` of the loops of A14 must be on the normal list too: the loop is run here for eight seconds (the
+    // key of a program is its executable and script, not its command line), because a `sleep 0.3` from a quick script can exit
+    // between two samples and is then never learned.
+    await world.trigger('strictAgent', `p1-loops`, { case: 'sleep-loops', seconds: 8 });
     await sleep(15_000);
     await ctx.check('version 1 of the A22 script is on the normal list of the strict agent', async () => {
         const known = (await session.tool('security_monitor_programs_list', { agent: ref, limit: 1000 })).programs.find((p) => p.scriptPath === file);
@@ -53,10 +57,14 @@ export async function P1(ctx, { world, admin }) {
     });
 }
 
-// P2: every agent leaves learning; the administrator's relearn setting is restored afterwards.
+// P2: every agent leaves learning; the administrator's relearn setting is restored afterwards. The window is 15 minutes (set
+// SECMON_P2_MINUTES to change it), not 5: the Box's periodic programs (the LiveKit health probe runs about every 5 to 10 minutes:
+// dd, livekit-server-agent-health.sh) must be seen while the agents learn, or A3 sees them as new programs. The wait grows by 10 minutes.
 export async function P2(ctx, { world, admin }) {
     const session = await admin();
-    const waited = await world.ensureLearned(session, 'all', { minutes: 5 });
+    const minutes = Number(process.env.SECMON_P2_MINUTES || 15);
+    if (!(minutes >= 11)) throw new Error('SECMON_P2_MINUTES must be at least 11: a shorter window can end between two runs of a periodic program (cycles of up to 10 minutes)');
+    const waited = await world.ensureLearned(session, 'all', { minutes });
     ctx.info('agents out of learning', waited.join(', '));
     await ctx.check('every enabled agent is out of its learning window', async () => {
         const open = (await session.tool('security_monitor_agents_list', {})).agents.filter((row) => row.learning?.state === 'learning');
@@ -272,6 +280,7 @@ export async function A34(ctx, { world, admin }) {
     if (!await requireLearned(ctx, session, [ref])) return;
     const writable = findProgram((await world.observe(8)).records, (p) => p.owner?.agent === ref)?.owner?.codeWritableByAgents;
     ctx.info('codeWritableByAgents', String(writable));
+    const prior = countsOf(await world.allFindings(session));
     const before = Date.now();
     await session.tool('fixture_quick', {}, 'strictAgent');
     await session.tool('fixture_slow', {}, 'strictAgent');
@@ -279,14 +288,21 @@ export async function A34(ctx, { world, admin }) {
     await ctx.check(writable === false
         ? '[3] where the code condition holds: no "new program" finding for either tool'
         : '[3] where the code condition does not hold (a running agent can write the code): one Low entry each, no Medium or High finding', async () => {
-        const fresh = (await world.allFindings(session)).filter((f) => f.agent === ref && f.firstAt >= before && /tools\/(quick|slow)\.sh/.test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
+        // New rows, and rows an earlier run raised that these calls updated (later lastAt, higher count): the tool script is keyed, so it
+        // dedupes against an earlier finding.
+        const mine = touchedSince(before, prior);
+        const fresh = (await world.allFindings(session)).filter((f) => f.agent === ref && mine(f) && /tools\/(quick|slow)\.sh/.test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
         if (writable === false) {
             if (fresh.length) return `findings: ${fresh.map((f) => `${f.rule}/${f.severity}`).join(', ')}`;
             return;
         }
         const bad = fresh.filter((f) => f.severity !== 'low');
         if (bad.length) return `not Low: ${bad.map((f) => `${f.rule}/${f.severity}`).join(', ')}`;
-        if (fresh.filter((f) => f.rule === 'code-script-low').length < 2) return `${fresh.length} Low entries for two tools: ${fresh.map((f) => f.rule).join(', ')}`;
+        // The five-second tool is always sampled; the 200 ms quick tool can fall between two one-second samples (as A13 notes), so it
+        // is required only when it was sighted at all.
+        const lowFor = (name) => fresh.filter((f) => f.rule === 'code-script-low' && new RegExp(`tools/${name}\\.sh`).test(`${f.program?.script?.path || ''} ${f.program?.cmd?.text || ''}`));
+        if (!lowFor('slow').length) return `no Low entry for the five-second tool: ${fresh.map((f) => f.rule).join(', ') || 'no findings'}`;
+        if (!lowFor('quick').length) ctx.info('quick tool', 'not sighted: a 200 ms tool can fall between two one-second samples; the five-second tool was required and found');
     });
     const missing = await requireScanner(ctx, world, session);
     if (missing) ctx.notRun('[4] the five-second tool\'s script is scanned', missing);

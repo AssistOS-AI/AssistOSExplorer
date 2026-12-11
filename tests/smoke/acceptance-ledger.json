@@ -1387,7 +1387,7 @@
     {
       "identity": "99-security-monitor-admin.spec.mjs::admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page",
       "file": "99-security-monitor-admin.spec.mjs",
-      "sourceLine": 116,
+      "sourceLine": 120,
       "title": "admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page",
       "observedStatus": "not-run",
       "cohort": "dedicated-security-monitor-99",
@@ -1419,7 +1419,7 @@
     {
       "identity": "99-security-monitor-admin.spec.mjs::A26: a finding whose program name and command line hold HTML and script text is shown as plain text and nothing runs",
       "file": "99-security-monitor-admin.spec.mjs",
-      "sourceLine": 160,
+      "sourceLine": 164,
       "title": "A26: a finding whose program name and command line hold HTML and script text is shown as plain text and nothing runs",
       "observedStatus": "not-run",
       "cohort": "dedicated-security-monitor-99",
@@ -1451,7 +1451,7 @@
     {
       "identity": "99-security-monitor-admin.spec.mjs::A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button",
       "file": "99-security-monitor-admin.spec.mjs",
-      "sourceLine": 192,
+      "sourceLine": 196,
       "title": "A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button",
       "observedStatus": "not-run",
       "cohort": "dedicated-security-monitor-99",
@@ -1483,7 +1483,7 @@
     {
       "identity": "99-security-monitor-admin.spec.mjs::a non-administrator has no menu entry, cannot open the page, and gets 403 from the monitor tools and the Marketplace call",
       "file": "99-security-monitor-admin.spec.mjs",
-      "sourceLine": 271,
+      "sourceLine": 278,
       "title": "a non-administrator has no menu entry, cannot open the page, and gets 403 from the monitor tools and the Marketplace call",
       "observedStatus": "not-run",
       "cohort": "dedicated-security-monitor-99",
