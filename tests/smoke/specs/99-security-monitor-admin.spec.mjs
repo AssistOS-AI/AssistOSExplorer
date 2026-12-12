@@ -191,8 +191,9 @@ test.describe('Security Monitor admin page @security-monitor', () => {
   });
 
   test('A9: stop requested is audited before the call and the outcome after it, an earlier instance gets the stale message, and protected rows have no button', async ({ page }) => {
-    // The disable call of the current instance can take minutes (the agent is stopped through Ploinky).
-    test.setTimeout(300_000);
+    // The disable call of the current instance can take minutes (the agent is stopped through Ploinky),
+    // and lastSeenAt refreshes on a 60 s snapshot cadence.
+    test.setTimeout(360_000);
     await openExplorer(page);
     const context = page.context();
     const monitor = await openMonitorPage(context);
@@ -227,8 +228,10 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       expect(stale.status(), 'Ploinky refuses a stop with the values of an earlier instance').toBe(409);
       await expect(monitor.locator('[data-role="finding-detail"] [data-role="stop-result"], [data-role="finding-detail"] [data-role="stop-state"]').first())
         .toContainText(STALE_TEXT, { timeout: 20_000 });
+      // Router publishes full snapshots every 60 s and the processor throttles last_seen updates to >= 60 s;
+      // worst-case advance across phase-misaligned snapshots is 120 s.
       await expect.poll(async () => (await callAgentToolViaRouter(page, { agent: MONITOR_AGENT, tool: 'security_monitor_agents_list' })).agents.find((row) => row.agent === setup.agentRef)?.lastSeenAt,
-        { message: 'the running instance keeps being seen after the stale stop', timeout: 30_000 }).not.toBe(lastSeenBefore);
+        { message: 'the running instance keeps being seen after the stale stop', timeout: 135_000 }).not.toBe(lastSeenBefore);
       await expect(monitor.locator('[data-role="finding-detail"] [data-role="stop-button"]'), 'a stale finding offers no second press').toHaveCount(0);
 
       // 2. The current finding: the agent is disabled, and the audit order is request, call, outcome.
