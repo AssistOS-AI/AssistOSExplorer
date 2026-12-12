@@ -163,6 +163,27 @@ test('R7(a): a second program of a known name from another path raises High (a s
     assert.equal(only(evaluateRecordRules(program({ name: 'tool', cmd: { text: 'tool' }, exe: { path: '/opt/tool2/tool' } }), other), 'R7').length, 1);
 });
 
+test('R7(a): a learned known-program entry with an empty or null exePath never counts as another path', () => {
+    const emptyCtx = {
+        ...strict,
+        knownByName: (name) => (name === 'python3' ? [{ exePath: '', exeSha256: null }, { exePath: null, exeSha256: null }] : []),
+    };
+    const p = program({ name: 'python3.14', cmd: { text: '/usr/bin/python3 -I -S readerHelper.py' }, exe: { path: '/usr/bin/python3.14' } });
+    assert.deepEqual(evaluateRecordRules(p, emptyCtx), []);
+
+    // When a real known path is also present, a different executable path still raises R7 High.
+    const mixedCtx = {
+        ...strict,
+        knownByName: (name) => (name === 'python3'
+            ? [{ exePath: '', exeSha256: null }, { exePath: '/usr/local/bin/python3', exeSha256: 'aa' }]
+            : []),
+    };
+    const realOther = evaluateRecordRules(program({ name: 'python3', cmd: { text: 'python3 x.py' }, exe: { path: '/opt/alt/python3' } }), mixedCtx);
+    assert.deepEqual(ruleIds(realOther), ['R7']);
+    assert.equal(realOther[0].severity, SEVERITY.HIGH);
+    assert.deepEqual(evaluateRecordRules(program({ name: 'python3', cmd: { text: 'python3 x.py' }, exe: { path: '/usr/local/bin/python3' } }), mixedCtx), []);
+});
+
 test('R7(a) by fingerprint: a known name with other fingerprints raises High; the same fingerprint or no known data does not', () => {
     const ctx = { ...strict, knownByName: () => [{ exePath: '/usr/local/bin/node', exeSha256: 'aa' }, { exePath: '/usr/local/bin/node', exeSha256: null }] };
     const p = program({ name: 'node', cmd: { text: 'node a.js' }, exe: { path: '/usr/local/bin/node' } });

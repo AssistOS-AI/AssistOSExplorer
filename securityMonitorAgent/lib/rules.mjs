@@ -174,7 +174,10 @@ function ruleR7(program, ctx) {
         if (typeof ctx?.knownByName === 'function' && exePath !== null) {
             for (const name of names) {
                 const known = ctx.knownByName(name);
-                if (Array.isArray(known) && known.length > 0 && !known.some((entry) => entry?.exePath === exePath)) {
+                const withPath = Array.isArray(known)
+                    ? known.filter((entry) => typeof entry?.exePath === 'string' && entry.exePath.startsWith('/'))
+                    : [];
+                if (withPath.length > 0 && !withPath.some((entry) => entry.exePath === exePath)) {
                     reasons.push('known-name-other-path');
                     claimed.add(name);
                 }
