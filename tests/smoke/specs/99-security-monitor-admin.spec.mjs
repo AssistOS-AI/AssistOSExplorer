@@ -1,6 +1,6 @@
 // Security Monitor admin page, in a real browser against the dedicated acceptance Box (plan section 7: A9 [5], A26, the parts of
 // A31 that a browser sees, and the settings defaults). Four tests run in order:
-//   1 admin menu entry with its "N High" count (the alerts are in the UI), tabs, and the settings: AI off until a model is chosen, a five-minute learning window set through the page
+//   1 always-visible administrator "N High" indicator, account-menu entry with "N High" count, tabs, and settings: AI off until a model is chosen, a five-minute learning window set through the page
 //   2 A26: program name and command line with HTML and script text are shown as plain text and nothing runs
 //   3 A9: "stop requested" is audited before the Marketplace call and the outcome after it, a finding about an earlier instance
 //     shows the stale message and leaves the running instance alone, the current finding disables the agent, and the rows of
@@ -116,15 +116,22 @@ test.describe('Security Monitor admin page @security-monitor', () => {
 
   test('admin menu entry and settings: AI is off until a model is chosen, and a five-minute learning window is set through the page', async ({ page }) => {
     await openExplorer(page);
+    // The alerts are in the UI (e-mail is deferred by the owner's decision of 2026-12-11): an always-visible "N High" indicator sits
+    // outside the account menu before clicking #accountMenuButton, and the account-menu item also shows "N High" (open High findings).
+    await expect(page.locator('#accountMenuButton')).toHaveAttribute('aria-expanded', 'false');
+    const headerIndicator = page.locator('[data-role="security-monitor-alert-indicator"]');
+    await expect.poll(async () => {
+      if (!await headerIndicator.isVisible().catch(() => false)) return false;
+      const shown = Number((((await headerIndicator.textContent().catch(() => '')) || '').trim().match(/^(\d+) High$/) || [])[1]);
+      const high = (await callAgentToolViaRouter(page, { agent: MONITOR_AGENT, tool: 'security_monitor_status_get' })).status.openFindings?.high;
+      return Number.isFinite(shown) && shown >= 1 && shown === high;
+    }, { message: 'an always-visible header indicator shows "N High" with N equal to status openFindings.high before opening the account menu', timeout: 90_000, intervals: [2_000, 5_000] }).toBe(true);
     await page.locator('#accountMenuButton').click();
     await expect(page.getByRole('menuitem', { name: 'Security monitor' }), 'an administrator must be offered the Security monitor entry')
       .toBeVisible({ timeout: smokeConfig.timeouts.navigation });
-    // The alerts are in the UI (e-mail is deferred by the owner's decision of 2026-12-11): the entry shows "N High", the number of
-    // open High findings, and refreshes at most once a minute while the page is visible. The setup holds High findings (step B0 plants
-    // the programs of A1 in the fixture agents), so the count must be at least 1 and must equal what the status tool says.
-    const countBadge = page.locator('[data-role="alert-count"]');
+    const countBadge = page.locator('#accountMenu [data-role="alert-count"]');
     await expect.poll(async () => {
-      const shown = Number((((await countBadge.first().textContent().catch(() => '')) || '').match(/^(\d+) High$/) || [])[1]);
+      const shown = Number((((await countBadge.first().textContent().catch(() => '')) || '').trim().match(/^(\d+) High$/) || [])[1]);
       const high = (await callAgentToolViaRouter(page, { agent: MONITOR_AGENT, tool: 'security_monitor_status_get' })).status.openFindings?.high;
       return Number.isFinite(shown) && shown >= 1 && shown === high;
     }, { message: 'the account-menu entry shows "N High" with N the open High findings of the status (at least 1)', timeout: 90_000, intervals: [2_000, 5_000] }).toBe(true);
@@ -281,6 +288,7 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       const roles = (identity?.user?.roles || []).map((role) => String(role).toLowerCase());
       expect(roles.includes('admin') || String(identity?.user?.username || '').toLowerCase() === 'admin',
         'SMOKE_SECONDARY_LOGIN_EMAIL must be a non-administrator account').toBe(false);
+      await expect(other.locator('[data-role="security-monitor-alert-indicator"]'), 'a non-administrator sees no always-visible High indicator').toHaveCount(0);
       await other.locator('#accountMenuButton').click();
       await expect(other.getByRole('menuitem', { name: 'Settings' })).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
       await other.waitForTimeout(2000);

@@ -1,4 +1,4 @@
-import { quickRecordCoverage } from './checks.mjs';
+import { quickRecordCoverage, repeatUntilSighted } from './checks.mjs';
 // Offline proof that the rewritten checks can fail: synthetic findings, records and environments go through the same functions the steps
 // use. It calls no Box, no Router and no network.   node --test lib/checks-selftest.mjs
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import test from 'node:test';
 import { CORE_RESTART_RISE, DS002_NOTE, differentInstancesVerdict, duplicateIdentities, holderScript, newProgramsVerdict, isForeignPolicyOf, ploinkyRowVerdict, raisedAgain, toolsVerdict, probeCurrentMonitor, resumeVerdict, cleanToolsVerdict, freshMarkerFinding } from './checks.mjs';
 import { filterFixtureContainers } from './fixture-names.mjs';
 import { programsOf } from './world.mjs';
-import { wouldBeMasked } from '../steps/common.mjs';
+import { tagOf, wouldBeMasked } from '../steps/common.mjs';
 
 const row = (id, over = {}) => ({ id, agent: 'secmonFixture/strictAgent', rule: 'R2', severity: 'medium', dedupeKey: `k${id}`, program: { exe: { fingerprint: { sha256: `sha${id}` } } }, ...over });
 
@@ -228,4 +228,55 @@ test('A13 cursor coverage is scoped to the sighted program and time', () => {
     assert.ok(quickRecordCoverage(status, { ...record, e: 'other' }, agent));
     status.coverage.gaps.push({ scope: agent, from: 19, to: 20 });
     assert.ok(quickRecordCoverage(status, record, agent));
+});
+
+test('A34 [3] repeatUntilSighted sweeps phases beyond 8 attempts, stops on first hit, and stops bounded on miss', async () => {
+    const delays = [];
+    const sleep = async (ms) => { delays.push(ms); };
+    let calls = 0;
+    const hitOnTenth = await repeatUntilSighted({
+        maxAttempts: 24,
+        phaseStepMs: 137,
+        periodMs: 1000,
+        sleep,
+        observe: async (fn) => { await fn(); return { attempt: calls }; },
+        invoke: async () => { calls += 1; },
+        isSighted: (obs) => obs.attempt === 10,
+    });
+    assert.deepEqual(hitOnTenth, { sighted: true, attempts: 10 });
+    assert.equal(calls, 10);
+    assert.equal(delays.length, 10);
+
+    const missDelays = [];
+    const missed = await repeatUntilSighted({
+        maxAttempts: 24,
+        phaseStepMs: 137,
+        periodMs: 1000,
+        sleep: async (ms) => { missDelays.push(ms); },
+        observe: async (fn) => { await fn(); return {}; },
+        invoke: async () => {},
+        isSighted: () => false,
+    });
+    assert.deepEqual(missed, { sighted: false, attempts: 24 });
+    assert.equal(missDelays.length, 24);
+    assert.ok(missDelays.some((ms) => ms >= 750), 'phase sweep covers the fourth quarter >= 750 ms');
+    assert.ok(missDelays.every((ms) => ms >= 0 && ms < 1000));
+});
+
+test('tagOf hashes the full runId to a fixed 8-hex suffix safe under Router masking', () => {
+    const first = tagOf({ config: { runId: 'secmon-a29-09-20261212-d08eg3' } }, 'a29');
+    const second = tagOf({ config: { runId: 'secmon-a29-rerun-09-20261212-d08eg3' } }, 'a29');
+    assert.notEqual(first, second, 'distinct runIds sharing a tail must produce distinct tags');
+    assert.match(first, /^a29[0-9a-f]{8}$/);
+    assert.match(second, /^a29[0-9a-f]{8}$/);
+    assert.equal(tagOf({ config: { runId: 'secmon-a29-09-20261212-d08eg3' } }, 'a29'), first, 'deterministic per runId');
+    const b0Tag = tagOf({ config: { runId: 'secmon-stage10-20261212-d08eg3' } }, 'b0');
+    assert.deepEqual(wouldBeMasked([
+        `/tmp/secmon-${b0Tag}-stale`,
+        `/tmp/secmon-${b0Tag}-current`,
+        `/tmp/secmon-${b0Tag}-html`,
+        `/tmp/secmon-${b0Tag}-pexp`,
+        `/tmp/secmon-${b0Tag}-pusr`,
+        `/tmp/secmon-${b0Tag}-pmon`,
+    ]), []);
 });

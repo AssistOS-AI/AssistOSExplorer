@@ -189,3 +189,16 @@ export function freshMarkerFinding(f, agent, sha, prior, started) {
     return f.rule === 'R8' && f.agent === agent && f.facts?.which === 'script' && f.facts?.sha256 === sha
         && (f.firstAt >= started && !prior.has(f.id) || f.lastAt >= started && f.count > (prior.get(f.id) ?? 0));
 }
+
+export async function repeatUntilSighted({ maxAttempts = 24, phaseStepMs = 137, periodMs = 1000, sleep, observe, invoke, isSighted }) {
+    let attempts = 0;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        attempts += 1;
+        const watched = await observe(async () => {
+            await sleep((attempt * phaseStepMs) % periodMs);
+            await invoke();
+        });
+        if (isSighted(watched)) return { sighted: true, attempts };
+    }
+    return { sighted: false, attempts };
+}

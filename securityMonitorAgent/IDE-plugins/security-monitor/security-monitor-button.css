@@ -13,3 +13,7 @@
 .security-monitor-alert-count[hidden] {
   display: none;
 }
+
+.security-monitor-header-alert[hidden] {
+  display: none;
+}

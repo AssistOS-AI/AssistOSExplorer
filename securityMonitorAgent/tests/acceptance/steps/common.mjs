@@ -1,4 +1,5 @@
 // Helpers for the step modules.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -8,7 +9,7 @@ import { fingerprintOf, idOf, programsOf, sameId } from '../lib/world.mjs';
 export { fingerprintOf, idOf, programsOf, sameId };
 
 // A short tag that is unique to this run and step, safe in a file name.
-export const tagOf = (ctx, label) => `${label}${ctx.config.runId.replace(/[^A-Za-z0-9]/g, '').slice(-8)}`;
+export const tagOf = (ctx, label) => `${label}${crypto.createHash('sha256').update(String(ctx.config.runId)).digest('hex').slice(0, 8)}`;
 
 // The newest sighting of a program that satisfies `test`, from stream records.
 export function findProgram(records, test) {

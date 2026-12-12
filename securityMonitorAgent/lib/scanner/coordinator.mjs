@@ -573,7 +573,7 @@ export function createScanCoordinator({
             return { queued: false, reason: 'cached' };
         }
         const ids = (input.findingIds || []).map(Number);
-        if (!fingerprint.unavailable && SHA256_PATTERN.test(fingerprint.sha256 || '') && ids.length && evidence.has(fingerprint.sha256) && ids.every((id) => tied.has(`${fingerprint.sha256}:${id}`))) {
+        if (!fingerprint.unavailable && SHA256_PATTERN.test(fingerprint.sha256 || '') && ids.length && confirmed && clean.has(`${confirmed}:${fingerprint.sha256}`) && evidence.has(fingerprint.sha256) && ids.every((id) => tied.has(`${fingerprint.sha256}:${id}`))) {
             stats.cachedHits += 1;
             return { queued: false, reason: 'tied' };
         }

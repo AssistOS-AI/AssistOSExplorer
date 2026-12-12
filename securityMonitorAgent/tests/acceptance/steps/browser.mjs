@@ -76,7 +76,7 @@ export async function B0(ctx, { world, admin, box, ploinky }) {
     fs.writeFileSync(file, `${JSON.stringify(setup, null, 2)}\n`, { mode: 0o600 });
     ctx.writeJson('browser-setup', setup);
     await ctx.check('the two findings of the stop test are about different instances of the same agent', () => differentInstancesVerdict(stale, current));
-    await ctx.check('the status counts the open High findings that the account-menu indicator shows (openFindings.high equals the open High findings of the list)', async () => {
+    await ctx.check('the status counts the open High findings that the header and account-menu indicators show (openFindings.high equals the open High findings of the list)', async () => {
         const status = await world.status(session);
         const listed = (await world.findings(session, 'open')).filter((f) => f.severity === 'high').length;
         if (!(status.openFindings?.high >= 1) || status.openFindings.high !== listed) return `status ${JSON.stringify(status.openFindings)}, list ${listed}`;

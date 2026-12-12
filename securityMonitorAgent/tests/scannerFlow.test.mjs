@@ -657,6 +657,30 @@ test('plan 4.3 "Which files become evidence": a finding raised after a clean sca
     assert.equal(w.server.requests.length, 2);
 });
 
+test('A34 [4]: a YARA-matched file tied to another open finding still applies cached match on repeat execution', async (t) => {
+    const file = markerFile('# repeat match while tied to another finding\n');
+    const prog1 = programOf({ pid: 175, bytes: file.size, sha256: file.sha256, scriptPath: '/code/tools/slow-marker.sh', location: 'code' });
+    const prog2 = programOf({ pid: 176, bytes: file.size, sha256: file.sha256, scriptPath: '/code/tools/slow-marker.sh', location: 'code' });
+    const w = await rig(t, { entries: new Map([[keyOf(ID(175), 'script'), file], [keyOf(ID(176), 'script'), file]]) });
+    const other = w.store.upsertFinding({ agent: AGENT, rule: 'code-script-low', key: 'k175', severity: 'low', title: 'code script', at: w.clock.now() });
+    const first = ask(w, prog1, 'script', { findingIds: [other.id] });
+    assert.equal(first.queued, true);
+    assert.equal(await w.drain(), 1);
+    assert.equal(w.scans.evidence.has(file.sha256), true);
+    assert.ok(w.scans.evidence.linkedFindings(file.sha256).includes(Number(other.id)));
+    assert.deepEqual(w.findings({ rule: 'R8' }).map((finding) => finding.count), [1]);
+
+    w.clock.advance(5_000);
+    const secondAt = w.clock.now();
+    const second = ask(w, prog2, 'script', { findingIds: [other.id] });
+    assert.deepEqual({ queued: second.queued, reason: second.reason }, { queued: false, reason: 'cached' });
+    const rows = w.findings({ rule: 'R8' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].count, 2);
+    assert.equal(rows[0].lastAt, secondAt);
+    assert.equal(w.server.requests.length, 1);
+});
+
 test('a second finding raised for a program whose clean file is already kept is linked at once, without another hand-over', async (t) => {
     const file = fileEntry(Buffer.alloc(3000, 8));
     const w = await rig(t, { entries: new Map([[keyOf(ID(150), 'exe'), file]]) });

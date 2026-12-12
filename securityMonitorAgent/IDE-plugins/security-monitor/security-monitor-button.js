@@ -18,6 +18,8 @@ export class SecurityMonitorButton {
         this.invalidate = invalidate;
         this.hostContext = {};
         this.callMonitor = options.callMonitor || null;
+        this.indicatorSlot = options.indicatorSlot || null;
+        this.headerIndicator = null;
         this.unloaded = false;
         this.now = options.now || (() => Date.now());
         this.schedule = options.schedule || ((fn, ms) => setTimeout(fn, ms));
@@ -40,12 +42,14 @@ export class SecurityMonitorButton {
         if (this.unloaded || this.element.isConnected === false) return;
         if (!isAdminProjection(globalThis.assistOS?.user)) {
             this.element.hidden = true;
+            this.removeHeaderIndicator();
             this.stop();
             return;
         }
         // Symmetric with the hiding above: a user who became an administrator in this page life sees the entry again.
         this.element.hidden = false;
         this.syncButtonMetadata();
+        this.ensureHeaderIndicator();
         // The template is drawn again on every render: the count is put back into the new element.
         this.renderCount();
         this.start();
@@ -54,6 +58,7 @@ export class SecurityMonitorButton {
     afterUnload() {
         this.unloaded = true;
         this.stop();
+        this.removeHeaderIndicator();
     }
 
     updateHostContext(context = {}) {
@@ -90,7 +95,57 @@ export class SecurityMonitorButton {
         this.started = false;
         this.high = 0;
         this.clearTimer();
+        this.removeHeaderIndicator();
         this.document?.removeEventListener?.('visibilitychange', this.onVisibility);
+    }
+
+    resolveIndicatorSlot() {
+        return this.indicatorSlot
+            || this.document?.getElementById?.('fileExpAccountIndicators')
+            || this.document?.querySelector?.('#fileExpAccountIndicators')
+            || null;
+    }
+
+    ensureHeaderIndicator() {
+        const slot = this.resolveIndicatorSlot();
+        if (!slot || !this.document?.createElement) return null;
+        if (this.headerIndicator && slot.querySelector?.('[data-role="security-monitor-alert-indicator"]') === this.headerIndicator) {
+            return this.headerIndicator;
+        }
+        const existing = slot.querySelector?.('[data-role="security-monitor-alert-indicator"]');
+        if (existing) {
+            this.headerIndicator = existing;
+            return existing;
+        }
+        const indicator = this.document.createElement('button');
+        indicator.type = 'button';
+        indicator.className = 'secondary path-info-menu-button security-monitor-header-alert';
+        indicator.setAttribute('data-role', 'security-monitor-alert-indicator');
+        indicator.setAttribute('title', 'Open security monitoring');
+        indicator.hidden = true;
+        const count = this.document.createElement('span');
+        count.className = 'security-monitor-alert-count';
+        count.setAttribute('data-role', 'alert-count');
+        count.hidden = true;
+        indicator.append(count);
+        indicator.addEventListener('click', () => this.openPage());
+        slot.append(indicator);
+        this.headerIndicator = indicator;
+        return indicator;
+    }
+
+    removeHeaderIndicator() {
+        const slot = this.resolveIndicatorSlot();
+        const target = this.headerIndicator || slot?.querySelector?.('[data-role="security-monitor-alert-indicator"]');
+        this.headerIndicator = null;
+        if (!target) return;
+        target.hidden = true;
+        const badge = target.querySelector?.('[data-role="alert-count"]');
+        if (badge) {
+            badge.textContent = '';
+            badge.hidden = true;
+        }
+        target.remove?.();
     }
 
     clearTimer() {
@@ -132,9 +187,22 @@ export class SecurityMonitorButton {
     }
 
     renderCount() {
+        const text = this.high > 0 ? `${this.high} High` : '';
+        const hidden = this.high === 0;
         const badge = this.element.querySelector('[data-role="alert-count"]');
-        if (!badge) return;
-        badge.textContent = this.high > 0 ? `${this.high} High` : '';
-        badge.hidden = this.high === 0;
+        if (badge) {
+            badge.textContent = text;
+            badge.hidden = hidden;
+        }
+        const indicator = this.started ? this.ensureHeaderIndicator() : null;
+        if (indicator) {
+            indicator.hidden = hidden;
+            indicator.setAttribute('aria-label', text ? `${text} security monitor findings. Open Security monitor` : 'Security monitor');
+            const headerBadge = indicator.querySelector?.('[data-role="alert-count"]');
+            if (headerBadge) {
+                headerBadge.textContent = text;
+                headerBadge.hidden = hidden;
+            }
+        }
     }
 }

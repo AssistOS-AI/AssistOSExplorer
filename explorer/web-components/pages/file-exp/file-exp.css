@@ -606,6 +606,29 @@ main {
     gap: 7px;
 }
 
+.app-plugin-account-indicator-slot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.app-plugin-account-indicator-slot:empty {
+    display: none;
+}
+
+.security-monitor-header-alert {
+    display: inline-flex;
+    align-items: center;
+    border-color: var(--danger);
+    color: var(--danger);
+    font-size: var(--font-sm);
+    font-weight: var(--font-semibold);
+}
+
+.security-monitor-header-alert[hidden] {
+    display: none;
+}
+
 .path-info-dropdown {
     position: relative;
     margin-right: 0;

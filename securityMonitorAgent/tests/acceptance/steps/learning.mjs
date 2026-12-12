@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { knownSleep } from '../lib/a14-verdict.mjs';
-import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding, quickRecordCoverage } from '../lib/checks.mjs';
+import { cleanToolsVerdict, toolsVerdict, freshMarkerFinding, quickRecordCoverage, repeatUntilSighted } from '../lib/checks.mjs';
 import { sleep, until } from '../lib/util.mjs';
 import { p2Minutes, renewP2, selectP2Fleet } from '../lib/p2-learning.mjs';
 import { countsOf, findProgram, programsOf, requireScanner, tagOf, touchedSince } from './common.mjs';
@@ -327,17 +327,19 @@ export async function A34(ctx, { world, admin }) {
     const prior = countsOf(await world.allFindings(session));
     const before = Date.now();
     const sighted = (records, name) => programsOf(records).some((p) => p.owner?.agent === ref && new RegExp(`tools/${name}\\.sh`).test(`${p.cmd?.text || ''} ${p.script?.path || ''}`));
-    let quickSighted = false;
-    for (let attempt = 0; attempt < 8 && !quickSighted; attempt += 1) {
-        const watched = await world.observe(5, async () => {
-            await sleep((attempt % 5) * 157);
-            await session.tool('fixture_quick', {}, 'strictAgent');
-        });
-        quickSighted = sighted(watched.records, 'quick');
-    }
+    const quickOutcome = await repeatUntilSighted({
+        maxAttempts: 24,
+        phaseStepMs: 137,
+        periodMs: 1000,
+        sleep,
+        observe: (fn) => world.observe(4, fn),
+        invoke: () => session.tool('fixture_quick', {}, 'strictAgent'),
+        isSighted: (watched) => sighted(watched.records, 'quick'),
+    });
+    const quickSighted = quickOutcome.sighted;
     const watched = await world.observe(15, () => session.tool('fixture_slow', {}, 'strictAgent'));
     const slowSighted = sighted(watched.records, 'slow');
-    ctx.info('sightings', `quick.sh ${quickSighted ? 'seen' : 'not seen'}, slow.sh ${slowSighted ? 'seen' : 'not seen'}`);
+    ctx.info('sightings', `quick.sh ${quickSighted ? `seen (${quickOutcome.attempts} attempts)` : `not seen (${quickOutcome.attempts} attempts)`}, slow.sh ${slowSighted ? 'seen' : 'not seen'}`);
     await sleep(15_000);
     await ctx.check(writable === false
         ? '[3] where the code condition holds: no "new program" finding for either tool'

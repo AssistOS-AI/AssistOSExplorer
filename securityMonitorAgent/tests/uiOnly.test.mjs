@@ -593,6 +593,66 @@ test('the entry shows again when the user becomes an administrator in the same p
     button.afterUnload();
 });
 
+test('the Explorer path-info header declares #fileExpAccountIndicators outside #accountMenu, and SecurityMonitorButton shows an always-visible N High indicator only for administrators', async (t) => {
+    const fileExpHtml = read(path.join(agentRoot, '..', 'explorer', 'web-components', 'pages', 'file-exp', 'file-exp.html'));
+    assert.match(fileExpHtml, /class="path-info-actions"[\s\S]*id="fileExpAccountIndicators"[\s\S]*id="accountMenuButton"/, '#fileExpAccountIndicators must sit in .path-info-actions outside #accountMenu');
+    withUser(t);
+    const created = installDocument(t);
+    assert.ok(Array.isArray(created));
+    const slot = new Element('div');
+    const env = fakeEnv();
+    env.options.indicatorSlot = slot;
+    env.document.createElement = (tag) => globalThis.document.createElement(tag);
+    env.document.getElementById = (id) => (id === 'fileExpAccountIndicators' ? slot : null);
+
+    // Non-admin never creates a header indicator.
+    const nonAdmin = buttonFor(env, { roles: ['user'] });
+    nonAdmin.button.afterRender();
+    await flush();
+    assert.equal(slot.children.length, 0, 'non-administrator leaves #fileExpAccountIndicators empty');
+    nonAdmin.button.afterUnload();
+
+    // Admin sees an always-visible indicator with "3 High", updated to 0/hidden on zero or failure, and removed on demotion/unload.
+    const opened = [];
+    const { button } = buttonFor(env, { roles: ['admin'] });
+    button.openPage = () => { opened.push(true); };
+    t.after(() => button.afterUnload());
+    button.afterRender();
+    await flush();
+    const indicator = slot.byRole('security-monitor-alert-indicator');
+    assert.ok(indicator, 'header indicator button created in #fileExpAccountIndicators');
+    assert.equal(indicator.hidden, false);
+    const countSpan = indicator.byRole('alert-count');
+    assert.ok(countSpan, 'indicator holds plain-text alert-count span');
+    assert.equal(countSpan.textContent, '3 High');
+    assert.equal(countSpan.children.length, 0);
+    await indicator.click();
+    assert.equal(opened.length, 1, 'clicking the header indicator opens the Security monitor page');
+
+    env.answer = { ok: true, status: { openFindings: { high: 0, medium: 1, low: 0 } } };
+    env.advance(60_000);
+    await env.fire();
+    assert.equal(indicator.hidden, true, 'zero High findings hides the header indicator');
+    assert.equal(countSpan.textContent, '');
+
+    env.answer = { ok: true, status: { openFindings: { high: 2, medium: 0, low: 0 } } };
+    env.advance(60_000);
+    await env.fire();
+    assert.equal(indicator.hidden, false);
+    assert.equal(countSpan.textContent, '2 High');
+
+    globalThis.assistOS = { user: { roles: ['user'] } };
+    button.afterRender();
+    assert.equal(slot.byRole('security-monitor-alert-indicator'), null, 'demotion removes the header indicator');
+
+    globalThis.assistOS = { user: { roles: ['admin'] } };
+    button.afterRender();
+    await flush();
+    assert.ok(slot.byRole('security-monitor-alert-indicator'));
+    button.afterUnload();
+    assert.equal(slot.byRole('security-monitor-alert-indicator'), null, 'unload removes the header indicator');
+});
+
 test('settings: an empty string and null both turn the AI off, and a model still has to be provider-qualified', async (t) => {
     const { core, call } = await open(t);
     t.after(() => core.stop());

@@ -7,6 +7,8 @@ export class TextNode {
     }
 }
 
+const elementParents = new WeakMap();
+
 export class Element {
     constructor(tagName) {
         this.tagName = String(tagName).toLowerCase();
@@ -35,8 +37,15 @@ export class Element {
     insertAdjacentHTML() { throw new Error('insertAdjacentHTML is not allowed'); }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-    append(...nodes) { this.children.push(...nodes); this.ownText = ''; }
-    replaceChildren(...nodes) { this.children = []; this.ownText = ''; this.append(...nodes); }
+    append(...nodes) { for (const node of nodes) if (node && typeof node === 'object') elementParents.set(node, this); this.children.push(...nodes); this.ownText = ''; }
+    replaceChildren(...nodes) { for (const child of this.children) if (child && typeof child === 'object') elementParents.delete(child); this.children = []; this.ownText = ''; this.append(...nodes); }
+    remove() {
+        const parent = elementParents.get(this);
+        if (parent && Array.isArray(parent.children)) {
+            parent.children = parent.children.filter((child) => child !== this);
+            elementParents.delete(this);
+        }
+    }
     addEventListener(name, listener) { this.listeners.set(name, [...(this.listeners.get(name) || []), listener]); }
     async fire(name, event = {}) {
         for (const listener of this.listeners.get(name) || []) await listener({ preventDefault() {}, target: this, ...event });
