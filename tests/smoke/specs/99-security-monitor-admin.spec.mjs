@@ -288,11 +288,11 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       const roles = (identity?.user?.roles || []).map((role) => String(role).toLowerCase());
       expect(roles.includes('admin') || String(identity?.user?.username || '').toLowerCase() === 'admin',
         'SMOKE_SECONDARY_LOGIN_EMAIL must be a non-administrator account').toBe(false);
-      await expect(other.locator('[data-role="security-monitor-alert-indicator"]'), 'a non-administrator sees no always-visible High indicator').toHaveCount(0);
       await other.locator('#accountMenuButton').click();
       await expect(other.getByRole('menuitem', { name: 'Settings' })).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
       await other.waitForTimeout(2000);
       await expect(other.getByRole('menuitem', { name: 'Security monitor' }), 'a non-administrator must not be offered the entry').toHaveCount(0);
+      await expect(other.locator('[data-role="security-monitor-alert-indicator"]'), 'a non-administrator sees no always-visible High indicator').toHaveCount(0);
       await expect(other.locator('[data-role="alert-count"]'), 'a non-administrator sees no High count').toHaveCount(0);
       expect(await other.evaluate(() => Boolean(globalThis.webSkel?.configs?.components?.some((component) => component.name === 'security-monitor-button'))),
         'the host must not register the Security monitor button for a non-administrator').toBe(false);

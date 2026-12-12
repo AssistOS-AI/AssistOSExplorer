@@ -332,7 +332,7 @@ export async function A34(ctx, { world, admin }) {
         phaseStepMs: 137,
         periodMs: 1000,
         sleep,
-        observe: (fn) => world.observe(4, fn),
+        observe: (fn) => world.observe(6, fn),
         invoke: () => session.tool('fixture_quick', {}, 'strictAgent'),
         isSighted: (watched) => sighted(watched.records, 'quick'),
     });

@@ -653,6 +653,17 @@ test('the Explorer path-info header declares #fileExpAccountIndicators outside #
     assert.equal(slot.byRole('security-monitor-alert-indicator'), null, 'unload removes the header indicator');
 });
 
+test('UI: dark theme preserves danger red on the always-visible N High header indicator', () => {
+    const css = fs.readFileSync(new URL('../../explorer/web-components/pages/file-exp/file-exp.css', import.meta.url), 'utf8');
+    const darkMenuIndex = css.indexOf(':root.theme-dark .path-info-menu-button');
+    assert.ok(darkMenuIndex >= 0, 'dark theme path-info-menu-button rule exists');
+    const overrideMatch = /:root\.theme-dark\s+\.path-info-menu-button\.security-monitor-header-alert[\s\S]*?\{([^}]*)\}/.exec(css.slice(darkMenuIndex));
+    assert.ok(overrideMatch, 'dark theme override for .path-info-menu-button.security-monitor-header-alert must follow the generic dark menu button rule');
+    assert.match(overrideMatch[0], /:root\.theme-dark\s+\.path-info-menu-button\.security-monitor-header-alert:hover/);
+    assert.match(overrideMatch[1], /border-color:\s*var\(--danger\)\s*;/);
+    assert.match(overrideMatch[1], /color:\s*var\(--danger\)\s*;/);
+});
+
 test('settings: an empty string and null both turn the AI off, and a model still has to be provider-qualified', async (t) => {
     const { core, call } = await open(t);
     t.after(() => core.stop());

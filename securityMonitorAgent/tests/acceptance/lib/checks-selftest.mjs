@@ -280,3 +280,18 @@ test('tagOf hashes the full runId to a fixed 8-hex suffix safe under Router mask
         `/tmp/secmon-${b0Tag}-pmon`,
     ]), []);
 });
+
+test('A34 [3] observe window leaves margin after 3000ms before-hook wait and 959ms max pre-sleep', () => {
+    const learningSrc = fs.readFileSync(new URL('../steps/learning.mjs', import.meta.url), 'utf8');
+    const match = /repeatUntilSighted\(\{[\s\S]*?observe:\s*\(fn\)\s*=>\s*world\.observe\((\d+),\s*fn\)/.exec(learningSrc);
+    assert.ok(match, 'expected world.observe(<seconds>, fn) inside A34 repeatUntilSighted');
+    const seconds = Number(match[1]);
+    assert.ok(seconds * 1000 >= 3000 + 959 + 1500, `observe(${seconds}) leaves insufficient margin past 3000ms + 959ms`);
+});
+
+test('spec 99 checks the non-administrator header indicator after the 2000ms settle wait', () => {
+    const specSrc = fs.readFileSync(new URL('../../../../tests/smoke/specs/99-security-monitor-admin.spec.mjs', import.meta.url), 'utf8');
+    const waitIndex = specSrc.indexOf('await other.waitForTimeout(2000);');
+    const indicatorIndex = specSrc.indexOf("other.locator('[data-role=\"security-monitor-alert-indicator\"]')");
+    assert.ok(waitIndex >= 0 && indicatorIndex > waitIndex, 'non-admin header indicator assertion must run after waitForTimeout(2000)');
+});
