@@ -160,9 +160,13 @@ export function resumeVerdict(ended, resumed) {
     const cursor = /^(.*)\.(\d+)$/.exec(first.lastCursor);
     if (!cursor || !Number.isSafeInteger(Number(cursor[2]))) return 'the original cursor is invalid';
     const records = next.records || [];
-    const hello = records.find((r) => r.t === 'hello');
-    const helloIndex = records.indexOf(hello);
-    const numbered = records.filter((r, index) => r.t !== 'hello' && !(index === helloIndex + 1 && hello && r.t === 'gap' && r.e === hello.e && r.s === hello.s));
+    const leadingHello = records[0]?.t === 'hello' ? records[0] : null;
+    const hasCursor = Boolean(leadingHello && typeof leadingHello.e === 'string' && Number.isSafeInteger(leadingHello.s));
+    const numbered = records.filter((r, index) => {
+        if (index === 0 && leadingHello) return false;
+        if (index === 1 && hasCursor && r.t === 'gap' && r.e === leadingHello.e && r.s === leadingHello.s) return false;
+        return true;
+    });
     if (!numbered.length || !numbered.some((r) => r.t !== 'gap')) return 'the resumed stream returned no data records';
     let expected = Number(cursor[2]) + 1;
     for (const record of numbered) {

@@ -177,6 +177,24 @@ test('A29 resolves the replacement monitor and rejects empty or failed resumes',
     assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'read-error', records: [{ t: 'started', e: 'e', s: 2 }] } }), /did not connect/);
 });
 
+test('A29 resumeVerdict skips only the leading hello and its cursor gap, keeping later numbered hello records', () => {
+    const ended = { ok: true, first: { status: 200, ended: 'closed', lastCursor: 'e.1', records: [{ t: 'started' }] } };
+    const pass = (records, msg) => assert.equal(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'deadline', records } }), undefined, msg);
+    const fail = (records, pattern, msg) => assert.match(resumeVerdict(ended, { ok: true, first: { status: 200, ended: 'deadline', records } }), pattern, msg);
+
+    pass([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'hello', e: 'e', s: 3, policy: { revision: 2 } }, { t: 'fingerprint', e: 'e', s: 4 }], 'mid-stream numbered policy hello passes');
+    pass([{ t: 'hello', e: 'e', s: 1 }, { t: 'hello', e: 'e', s: 2, policy: { revision: 2 } }, { t: 'fingerprint', e: 'e', s: 3 }], 'numbered policy hello right after leading hello passes');
+    pass([{ t: 'hello', e: 'e', s: 1 }, { t: 'gap', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'hello', e: 'e', s: 3, policy: { revision: 2 } }, { t: 'started', e: 'e', s: 4 }], 'leading hello + cursor gap + numbered policy hello passes');
+
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'gap', e: 'e', s: 1 }], /no data/, 'leading hello + cursor gap only has no data');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'gap', e: 'e', s: 2 }, { t: 'started', e: 'e', s: 3 }], /gap appeared/, 'real gap at index 1 with non-matching s fails');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'gap', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 3 }], /gap appeared/, 'later gap even with matching e/s fails');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'hello', e: 'e', s: 3 }, { t: 'gap', e: 'e', s: 3 }, { t: 'started', e: 'e', s: 4 }], /gap appeared/, 'gap after mid-stream hello fails');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'started', e: 'e', s: 4 }], /not contiguous at 3/, 'sequence jump on ordinary record fails');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'hello', e: 'e', s: 4 }, { t: 'started', e: 'e', s: 5 }], /not contiguous at 3/, 'sequence jump on mid-stream hello fails');
+    fail([{ t: 'hello', e: 'e', s: 1 }, { t: 'started', e: 'e', s: 2 }, { t: 'hello', e: 'e' }, { t: 'started', e: 'e', s: 3 }], /not contiguous at 3/, 'unnumbered mid-stream hello fails');
+});
+
 test('A34 clean controls require known writability, slow sighting and the appropriate findings', () => {
     const base = { writable: false, slowSighted: true, quickSighted: true, fresh: [] };
     assert.equal(cleanToolsVerdict(base), undefined);
