@@ -55,7 +55,8 @@ start_watched() {
         c=
         d=
         # A TERM that lands in the child's first instants, while it is still a copy of this shell, is lost to
-        # its inherited handler. The marker file lets the new process notice that before it runs the command.
+        # its inherited handler. The marker file, which the trap creates before it sends TERM, lets the new process notice that
+        # before it runs the command; resetting the trap in the new process would not help.
         trap 't=1; if [ -d "$d" ]; then : > "$d/t"; fi; if [ -n "$c" ] && [ "$k" -eq 0 ]; then k=1; kill -TERM "$c" 2>/dev/null; fi' TERM
         if [ "$t" -eq 1 ]; then
             exit 143
@@ -65,7 +66,7 @@ start_watched() {
             rm -rf "$d"
             exit 143
         fi
-        ( trap - TERM; [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
+        ( [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
         c=$!
         if [ "$t" -eq 1 ] && [ "$k" -eq 0 ]; then
             k=1
@@ -73,14 +74,19 @@ start_watched() {
         fi
         wait "$c"
         s=$?
-        # A TERM interrupts wait while the child is still draining; keep reaping until it is really gone.
-        while [ "$s" -gt 128 ] && kill -0 "$c" 2>/dev/null; do
+        # A TERM interrupts wait, and the child's real status is then taken by waiting again. Wait 127 means the child is
+        # already reaped and its last status stands. Some shells repeat the status of a child killed by a signal on every
+        # wait, so the loop goes on only while an interrupted wait leaves the child running.
+        while [ "$s" -gt 128 ]; do
             wait "$c" 2>/dev/null
             r=$?
             if [ "$r" -eq 127 ]; then
                 break
             fi
             s=$r
+            if ! kill -0 "$c" 2>/dev/null; then
+                break
+            fi
         done
         c=
         rm -rf "$d"
@@ -179,14 +185,10 @@ while :; do
         echo "RoboTeam exit notice failed" >&2
         exit 1
     fi
-    # When AgentServer ends first, give a service that is dying at the same time up to the former 0.1 s, so the
-    # service is still reported first. This polls only after a child has died.
-    if [ "$who" = mcp ]; then
-        polls=0
-        while [ "$polls" -lt 10 ] && kill -0 "$SERVICE_PID" 2>/dev/null; do
-            sleep 0.01
-            polls=$((polls + 1))
-        done
+    # When AgentServer ends first, give a service that is dying at the same time one short wait, so the
+    # service is still reported first. It is paid only after a child has died.
+    if [ "$who" = mcp ] && kill -0 "$SERVICE_PID" 2>/dev/null; then
+        sleep 0.05
     fi
     if [ "$who" = service ] || ! kill -0 "$SERVICE_PID" 2>/dev/null; then
         echo "RoboTeam service exited; stopping AgentServer" >&2

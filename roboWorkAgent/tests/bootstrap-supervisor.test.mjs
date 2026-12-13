@@ -229,6 +229,46 @@ while :; do :; done
     assert.ok(notices.length >= started && notices.every((line) => line === 'mcp'), `${notices.length} notices for ${started} started children`);
 });
 
+// Ploinky accepts only exit 0 as the drain acknowledgement: TERM reaching the watcher and a child that exits 0 at once
+// must not turn the child's 0 into the interrupted wait's 143.
+test('a clean drain is reported as 0 when TERM reaches the watcher and its child together', async (t) => {
+    const directory = await sandbox(t, 'robowork-sup-clean-');
+    const source = await readFile(SCRIPT, 'utf8');
+    const start = source.indexOf('start_watched() {');
+    assert.ok(start >= 0, 'start_watched is missing');
+    const end = source.indexOf('\n}\n', start) + 3;
+    const harness = await writeFixture(directory, 'harness.sh', `#!/bin/sh
+${source.slice(start, end)}
+exec 3>>"$DIR/notices"
+start_watched mcp sh "$CHILD"
+n=0
+while [ ! -s "$DIR/child-pid" ]; do n=$((n + 1)); if [ "$n" -gt 3000000 ]; then break; fi; done
+kill -TERM "$(cat "$DIR/child-pid")" "$WATCHED_PID"
+wait "$WATCHED_PID"
+echo "$?" > "$DIR/result"
+`);
+    const cleanChild = await writeFixture(directory, 'child.sh', `#!/bin/sh
+trap 'exit 0' TERM
+echo "$$" > "$DIR/child-pid"
+while :; do :; done
+`);
+    const statuses = {};
+    for (let round = 0; round < 120; round++) {
+        const roundDir = join(directory, `r${round}`);
+        await mkdir(roundDir);
+        const run = spawn(TEST_SHELL[0], [...TEST_SHELL.slice(1), harness], { env: { ...process.env, DIR: roundDir, CHILD: cleanChild }, stdio: 'ignore', detached: true });
+        t.after(() => { try { process.kill(-run.pid, 'SIGKILL'); } catch {} });
+        const code = await new Promise((resolve) => {
+            const timer = setTimeout(() => { try { process.kill(-run.pid, 'SIGKILL'); } catch {} resolve('hung'); }, 2000);
+            run.once('exit', (value) => { clearTimeout(timer); resolve(value); });
+        });
+        assert.equal(code, 0, `round ${round} did not finish`);
+        const status = (await readFile(join(roundDir, 'result'), 'utf8')).trim();
+        statuses[status] = (statuses[status] || 0) + 1;
+    }
+    assert.deepEqual(statuses, { 0: 120 });
+});
+
 test('AgentServer exiting 0 to 20 ms after readiness always ends the launcher with status 7 without hanging', async (t) => {
     for (let run = 0; run < 30; run++) {
         const directory = await sandbox(t, 'robowork-sup-window-');
