@@ -26,11 +26,64 @@ agent_server_script="${ROBOWORK_AGENT_SERVER_SCRIPT:-/Agent/server/AgentServer.s
 service_main="${ROBOWORK_SERVICE_MAIN:-/code/server/main.mjs}"
 service_check="${ROBOWORK_SERVICE_CHECK:-/code/scripts/check-service.mjs}"
 
-PORT="$ROBOWORK_MCP_PORT" sh "$agent_server_script" &
-MCP_PID="$!"
+# Exit notices: each child runs under a watcher subshell that writes its role to this FIFO when the child ends,
+# so the steady-state loop blocks in one read instead of polling. The FIFO is opened read-write on fd 3, so a read
+# never sees end of file, and its directory is removed at once. Children are started with fd 3 closed.
+notice_dir=$(mktemp -d)
+mkfifo "$notice_dir/n"
+exec 3<>"$notice_dir/n"
+rm -rf "$notice_dir"
 
-node "$service_main" &
-SERVICE_PID="$!"
+# start_watched <role> <command...> sets WATCHED_PID to the watcher. The watcher records TERM before it starts the
+# child and forwards it to the child once; it never ignores TERM, because a child started with TERM ignored could
+# not trap it. Its exit status is the child's.
+start_watched() {
+    watched_role="$1"
+    shift
+    (
+        set +e
+        t=0
+        k=0
+        c=
+        d=
+        # A TERM that lands in the child's first instants, while it is still a copy of this shell, is lost to
+        # its inherited handler. The marker file lets the new process notice that before it runs the command.
+        trap 't=1; if [ -n "$d" ]; then : > "$d/t"; fi; if [ -n "$c" ] && [ "$k" -eq 0 ]; then k=1; kill -TERM "$c" 2>/dev/null; fi' TERM
+        if [ "$t" -eq 1 ]; then
+            exit 143
+        fi
+        d=$(mktemp -d)
+        if [ "$t" -eq 1 ]; then
+            rm -rf "$d"
+            exit 143
+        fi
+        ( [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
+        c=$!
+        if [ "$t" -eq 1 ] && [ "$k" -eq 0 ]; then
+            k=1
+            kill -TERM "$c" 2>/dev/null
+        fi
+        wait "$c"
+        s=$?
+        if [ "$t" -eq 1 ]; then
+            wait "$c" 2>/dev/null
+            r=$?
+            if [ "$r" -ne 127 ]; then
+                s=$r
+            fi
+        fi
+        rm -rf "$d"
+        printf '%s\n' "$watched_role" >&3
+        exit "$s"
+    ) &
+    WATCHED_PID=$!
+}
+
+start_watched mcp env PORT="$ROBOWORK_MCP_PORT" sh "$agent_server_script"
+MCP_PID="$WATCHED_PID"
+
+start_watched service node "$service_main"
+SERVICE_PID="$WATCHED_PID"
 
 cleanup() {
     kill "$SERVICE_PID" "$MCP_PID" 2>/dev/null || true
@@ -102,14 +155,19 @@ if [ "$attempt" -ge 100 ]; then
     exit 1
 fi
 
+# Block until a watcher reports. The first notice only says which child ended; the service is checked first, as
+# before, and a watcher that wrote its notice but has not exited yet is still taken as gone.
 while :; do
-    if ! kill -0 "$SERVICE_PID" 2>/dev/null; then
+    if ! read -r who <&3; then
+        echo "RoboWork exit notice failed" >&2
+        exit 1
+    fi
+    if [ "$who" = service ] || ! kill -0 "$SERVICE_PID" 2>/dev/null; then
         echo "RoboWork service exited; stopping AgentServer" >&2
         child_exit_status "$SERVICE_PID"
     fi
-    if ! kill -0 "$MCP_PID" 2>/dev/null; then
+    if [ "$who" = mcp ] || ! kill -0 "$MCP_PID" 2>/dev/null; then
         echo "RoboWork AgentServer exited; stopping service" >&2
         child_exit_status "$MCP_PID"
     fi
-    sleep 0.1
 done
