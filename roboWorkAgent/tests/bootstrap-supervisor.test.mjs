@@ -174,7 +174,7 @@ test('TERM after readiness and TERM during startup are handled within 0.3 second
     assert.ok(secondResult.at - sentDuringStartup < 300, `startup drain took ${secondResult.at - sentDuringStartup} ms`);
 });
 
-// The watcher is exercised alone: a growing spin before TERM moves its arrival across the span from its fork to the child's start, and the
+// The watcher is exercised alone: a growing delay before TERM (0 to 12 ms, longer than the mktemp before the child's fork) moves its arrival across the span from its fork to the child's start, and the
 // child traps TERM, which only works when TERM was not ignored when the child started.
 test('a watcher hit by TERM right after it starts exits promptly and leaves no child behind', async (t) => {
     const directory = await sandbox(t, 'robowork-sup-watcher-');
@@ -186,8 +186,7 @@ test('a watcher hit by TERM right after it starts exits promptly and leaves no c
 ${source.slice(start, end)}
 exec 3>>"$NOTICES"
 start_watched mcp sh "$CHILD" "$ROUND"
-i=0
-while [ "$i" -lt "$SPIN" ]; do i=$((i + 1)); done
+if [ "$DELAY" != 0 ]; then sleep "$DELAY"; fi
 kill -TERM "$WATCHED_PID"
 wait "$WATCHED_PID"
 echo "$?" > "$STATUS"
@@ -198,10 +197,10 @@ trap 'echo termed > "${directory}/child-term-$1"; exit 5' TERM
 while :; do :; done
 `);
     let started = 0;
-    for (let round = 0; round < 61; round++) {
+    for (let round = 0; round < 81; round++) {
         const status = join(directory, `status-${round}`);
         const run = spawn(TEST_SHELL[0], [...TEST_SHELL.slice(1), harness], {
-            env: { ...process.env, NOTICES: join(directory, 'notices'), CHILD: child, ROUND: String(round), STATUS: status, SPIN: String(round * 10) },
+            env: { ...process.env, NOTICES: join(directory, 'notices'), CHILD: child, ROUND: String(round), STATUS: status, DELAY: round === 0 ? '0' : (round * 0.00015).toFixed(5) },
             stdio: 'ignore',
             detached: true,
         });
@@ -215,9 +214,10 @@ while :; do :; done
         const watcherStatus = Number((await readFile(status, 'utf8')).trim());
         assert.ok([5, 143].includes(watcherStatus), `round ${round}: status ${watcherStatus}`);
         const pidFile = join(directory, `child-pid-${round}`);
-        if (existsSync(pidFile)) {
+        // The child may have been stopped after it created its pid file but before it wrote its pid.
+        const pid = existsSync(pidFile) ? Number((await readFile(pidFile, 'utf8')).trim()) : 0;
+        if (pid > 0) {
             started += 1;
-            const pid = Number((await readFile(pidFile, 'utf8')).trim());
             await delay(20);
             let alive = true;
             try { process.kill(pid, 0); } catch { alive = false; }
@@ -258,4 +258,55 @@ test('both children dying while the launcher is paused reports the service first
     assert.equal(result.code, 5, result.stderr);
     assert.match(result.stderr, /RoboWork service exited; stopping AgentServer/);
     assert.doesNotMatch(result.stderr, /AgentServer exited; stopping service/);
+});
+
+// Both children die within a few milliseconds of each other: the service is still reported first although the
+// AgentServer notice arrives first.
+test('AgentServer dying 0, 1 or 3 ms before the service still reports the service first', async (t) => {
+    for (const offset of [0, 1, 3]) {
+        for (let run = 0; run < 25; run++) {
+            const directory = await sandbox(t, 'robowork-sup-near-');
+            const go = join(directory, 'go');
+            const fixture = await supervisorFixture(directory, {
+                serviceBody: `setInterval(() => { if (existsSync(${JSON.stringify(go)})) setTimeout(() => process.exit(5), ${offset}); }, 1);`,
+                agentBody: `setInterval(() => { if (existsSync(${JSON.stringify(go)})) process.exit(7); }, 1);`,
+            });
+            const { exited } = spawnLauncher(t, fixture.env);
+            await waitForFiles(fixture.ready);
+            await delay(50 + (run % 7) * 13);
+            await writeFile(go, '');
+            const result = await exited;
+            assert.equal(result.code, 5, `offset ${offset} run ${run}: ${result.stderr}`);
+            assert.match(result.stderr, /RoboWork service exited; stopping AgentServer/);
+        }
+    }
+});
+
+// A second TERM (the launcher's cleanup after a child died, then the restart's TERM) must not end the watcher
+// while its child is still draining.
+test('a second TERM does not end the launcher while the service is still draining', async (t) => {
+    const directory = await sandbox(t, 'robowork-sup-term2-');
+    const go = join(directory, 'go');
+    const fixture = await supervisorFixture(directory, {
+        agentBody: `setInterval(() => { if (existsSync(${JSON.stringify(go)})) process.exit(7); }, 2);`,
+    });
+    await writeFixture(directory, 'service.mjs', `
+import { writeFileSync } from 'node:fs';
+let draining = false;
+process.on('SIGTERM', () => {
+    if (draining) return;
+    draining = true;
+    setTimeout(() => { writeFileSync(${JSON.stringify(join(directory, 'service-drained'))}, ''); process.exit(0); }, 500);
+});
+writeFileSync(${JSON.stringify(join(directory, 'service-ready'))}, String(Date.now()));
+setInterval(() => {}, 1000);
+`);
+    const { child, exited } = spawnLauncher(t, fixture.env);
+    await waitForFiles(fixture.ready);
+    await delay(100);
+    await writeFile(go, '');
+    await delay(150);
+    child.kill('SIGTERM');
+    await exited;
+    await access(join(directory, 'service-drained'));
 });

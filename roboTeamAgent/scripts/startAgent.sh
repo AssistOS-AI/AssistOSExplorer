@@ -56,7 +56,7 @@ start_watched() {
         d=
         # A TERM that lands in the child's first instants, while it is still a copy of this shell, is lost to
         # its inherited handler. The marker file lets the new process notice that before it runs the command.
-        trap 't=1; if [ -n "$d" ]; then : > "$d/t"; fi; if [ -n "$c" ] && [ "$k" -eq 0 ]; then k=1; kill -TERM "$c" 2>/dev/null; fi' TERM
+        trap 't=1; if [ -d "$d" ]; then : > "$d/t"; fi; if [ -n "$c" ] && [ "$k" -eq 0 ]; then k=1; kill -TERM "$c" 2>/dev/null; fi' TERM
         if [ "$t" -eq 1 ]; then
             exit 143
         fi
@@ -65,7 +65,7 @@ start_watched() {
             rm -rf "$d"
             exit 143
         fi
-        ( [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
+        ( trap - TERM; [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
         c=$!
         if [ "$t" -eq 1 ] && [ "$k" -eq 0 ]; then
             k=1
@@ -73,14 +73,18 @@ start_watched() {
         fi
         wait "$c"
         s=$?
-        if [ "$t" -eq 1 ]; then
+        # A TERM interrupts wait while the child is still draining; keep reaping until it is really gone.
+        while [ "$s" -gt 128 ] && kill -0 "$c" 2>/dev/null; do
             wait "$c" 2>/dev/null
             r=$?
-            if [ "$r" -ne 127 ]; then
-                s=$r
+            if [ "$r" -eq 127 ]; then
+                break
             fi
-        fi
+            s=$r
+        done
+        c=
         rm -rf "$d"
+        d=
         printf '%s\n' "$watched_role" >&3
         exit "$s"
     ) &
@@ -174,6 +178,15 @@ while :; do
     if ! read -r who <&3; then
         echo "RoboTeam exit notice failed" >&2
         exit 1
+    fi
+    # When AgentServer ends first, give a service that is dying at the same time up to the former 0.1 s, so the
+    # service is still reported first. This polls only after a child has died.
+    if [ "$who" = mcp ]; then
+        polls=0
+        while [ "$polls" -lt 10 ] && kill -0 "$SERVICE_PID" 2>/dev/null; do
+            sleep 0.01
+            polls=$((polls + 1))
+        done
     fi
     if [ "$who" = service ] || ! kill -0 "$SERVICE_PID" 2>/dev/null; then
         echo "RoboTeam service exited; stopping AgentServer" >&2
