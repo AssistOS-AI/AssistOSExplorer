@@ -34,75 +34,67 @@ mkfifo "$notice_dir/n"
 exec 3<>"$notice_dir/n"
 rm -rf "$notice_dir"
 
-# start_watched <role> <command...> sets WATCHED_PID to the watcher. The watcher records TERM before it starts the
-# child and forwards it to the child once; it never ignores TERM, because a child started with TERM ignored could
-# not trap it. Its exit status is the child's.
+# start_watched <role> <command...> sets WATCHED_PID to the watcher and WATCHED_DIR to its state directory. The watcher
+# has no TERM handler: a signal handler can interrupt its wait, and bash 5.3 then loses the exit status of a child that
+# was reaped at that moment, so a clean exit could be reported as 143. TERM goes to the child instead, through
+# stop_watched; the watcher only waits, so its exit status is the child's. A child that was not yet started when a stop
+# was requested is never started (marker "t"), and the claim directory "k" keeps the TERM to one.
 start_watched() {
     watched_role="$1"
     shift
+    WATCHED_DIR=$(mktemp -d)
     (
         set +e
-        t=0
-        k=0
-        c=
-        d=
-        # A TERM that lands in the child's first instants, while it is still a copy of this shell, is lost to
-        # its inherited handler. The marker file, which the trap creates before it sends TERM, lets the new process notice that
-        # before it runs the command; resetting the trap in the new process would not help.
-        trap 't=1; if [ -d "$d" ]; then : > "$d/t"; fi; if [ -n "$c" ] && [ "$k" -eq 0 ]; then k=1; kill -TERM "$c" 2>/dev/null; fi' TERM
-        if [ "$t" -eq 1 ]; then
-            exit 143
-        fi
-        d=$(mktemp -d)
-        if [ "$t" -eq 1 ]; then
-            rm -rf "$d"
-            exit 143
-        fi
+        d="$WATCHED_DIR"
         ( [ -e "$d/t" ] && exit 143; exec "$@" ) 3>&- &
         c=$!
-        if [ "$t" -eq 1 ] && [ "$k" -eq 0 ]; then
-            k=1
+        printf '%s\n' "$c" > "$d/pid.tmp"
+        mv "$d/pid.tmp" "$d/pid"
+        # A stop requested before the pid was published did not see it: it is forwarded here, once.
+        if [ -e "$d/t" ] && mkdir "$d/k" 2>/dev/null; then
             kill -TERM "$c" 2>/dev/null
         fi
         wait "$c"
         s=$?
-        # A TERM interrupts wait, and the child's real status is then taken by waiting again. Wait 127 means the child is
-        # already reaped and its last status stands. Some shells repeat the status of a child killed by a signal on every
-        # wait, so the loop goes on only while an interrupted wait leaves the child running.
-        while [ "$s" -gt 128 ]; do
-            wait "$c" 2>/dev/null
-            r=$?
-            if [ "$r" -eq 127 ]; then
-                break
-            fi
-            s=$r
-            if ! kill -0 "$c" 2>/dev/null; then
-                break
-            fi
-        done
-        c=
-        rm -rf "$d"
-        d=
+        # Emptied, not removed: a stop that reads it now finds no pid, and one that reads later never signals a recycled one.
+        : > "$d/pid"
         printf '%s\n' "$watched_role" >&3
         exit "$s"
     ) &
     WATCHED_PID=$!
 }
 
+# stop_watched <state directory> sends one TERM to the watched child, or has the watcher send it once it knows the pid.
+stop_watched() {
+    : > "$1/t"
+    if [ -s "$1/pid" ] && mkdir "$1/k" 2>/dev/null; then
+        stop_pid=
+        read -r stop_pid < "$1/pid" || :
+        if [ -n "$stop_pid" ]; then
+            kill -TERM "$stop_pid" 2>/dev/null || :
+        fi
+    fi
+    return 0
+}
+
 start_watched mcp env PORT="$ROBOWORK_MCP_PORT" sh "$agent_server_script"
 MCP_PID="$WATCHED_PID"
+MCP_DIR="$WATCHED_DIR"
 
 start_watched service node "$service_main"
 SERVICE_PID="$WATCHED_PID"
+SERVICE_DIR="$WATCHED_DIR"
 
 cleanup() {
-    kill "$SERVICE_PID" "$MCP_PID" 2>/dev/null || true
+    stop_watched "$SERVICE_DIR"
+    stop_watched "$MCP_DIR"
     wait "$SERVICE_PID" 2>/dev/null || true
     wait "$MCP_PID" 2>/dev/null || true
+    rm -rf "$SERVICE_DIR" "$MCP_DIR"
 }
 
 # Ploinky's targeted restart sends TERM and accepts only exit 0 as the
-# acknowledgement that the drain completed. Forward one TERM to each child,
+# acknowledgement that the drain completed. Send one TERM to each child,
 # wait for both, and exit 0 only when both shut down cleanly; otherwise exit
 # with the first non-zero status, the service's before AgentServer's. The
 # trap is installed only after both PIDs are recorded, so an earlier TERM
@@ -111,7 +103,8 @@ drain() {
     set +e
     trap '' HUP INT TERM
     echo "RoboWork received TERM; stopping service and AgentServer" >&2
-    kill -TERM "$SERVICE_PID" "$MCP_PID" 2>/dev/null
+    stop_watched "$SERVICE_DIR"
+    stop_watched "$MCP_DIR"
     drain_status=0
     for child_pid in "$SERVICE_PID" "$MCP_PID"; do
         wait "$child_pid"
@@ -125,6 +118,7 @@ drain() {
     fi
     # Both children are reaped; cleanup must not signal their recycled PIDs.
     trap - EXIT
+    rm -rf "$SERVICE_DIR" "$MCP_DIR"
     exit "$drain_status"
 }
 trap 'exit 130' INT

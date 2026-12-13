@@ -663,20 +663,24 @@ test('TERM after readiness and TERM during startup are handled within 0.3 second
 
 // The watcher is exercised alone: a growing delay before TERM (0 to 12 ms, longer than the mktemp before the child's fork) moves its arrival across the span from its fork to the child's start, and the
 // child traps TERM, which only works when TERM was not ignored when the child started.
-test('a watcher hit by TERM right after it starts exits promptly and leaves no child behind', async (t) => {
+test('a stop requested right after a watcher starts ends it promptly and leaves no child behind', async (t) => {
     const directory = await sandbox(t, 'roboteam-sup-watcher-');
     const source = await readFile(SCRIPT, 'utf8');
     const start = source.indexOf('start_watched() {');
     assert.ok(start >= 0, 'start_watched is missing');
-    const end = source.indexOf('\n}\n', start) + 3;
+    const stopStart = source.indexOf('stop_watched() {');
+    assert.ok(stopStart > start, 'stop_watched is missing');
+    const end = source.indexOf('\n}\n', stopStart) + 3;
     const harness = await writeFixture(directory, 'harness.sh', `#!/bin/sh
 ${source.slice(start, end)}
 exec 3>>"$NOTICES"
 start_watched mcp sh "$CHILD" "$ROUND"
 if [ "$DELAY" != 0 ]; then sleep "$DELAY"; fi
-kill -TERM "$WATCHED_PID"
+stop_watched "$WATCHED_DIR"
 wait "$WATCHED_PID"
-echo "$?" > "$STATUS"
+status=$?
+rm -rf "$WATCHED_DIR"
+echo "$status" > "$STATUS"
 `);
     const child = await writeFixture(directory, 'child.sh', `#!/bin/sh
 echo "$$" > "${directory}/child-pid-$1"
@@ -718,21 +722,26 @@ while :; do :; done
 
 // Ploinky accepts only exit 0 as the drain acknowledgement: TERM reaching the watcher and a child that exits 0 at once
 // must not turn the child's 0 into the interrupted wait's 143.
-test('a clean drain is reported as 0 when TERM reaches the watcher and its child together', async (t) => {
+test('a clean drain is reported as 0 when TERM reaches the child directly and through the stop request', async (t) => {
     const directory = await sandbox(t, 'roboteam-sup-clean-');
     const source = await readFile(SCRIPT, 'utf8');
     const start = source.indexOf('start_watched() {');
     assert.ok(start >= 0, 'start_watched is missing');
-    const end = source.indexOf('\n}\n', start) + 3;
+    const stopStart = source.indexOf('stop_watched() {');
+    assert.ok(stopStart > start, 'stop_watched is missing');
+    const end = source.indexOf('\n}\n', stopStart) + 3;
     const harness = await writeFixture(directory, 'harness.sh', `#!/bin/sh
 ${source.slice(start, end)}
 exec 3>>"$DIR/notices"
 start_watched mcp sh "$CHILD"
 n=0
 while [ ! -s "$DIR/child-pid" ]; do n=$((n + 1)); if [ "$n" -gt 3000000 ]; then break; fi; done
-kill -TERM "$(cat "$DIR/child-pid")" "$WATCHED_PID"
+kill -TERM "$(cat "$DIR/child-pid")"
+stop_watched "$WATCHED_DIR"
 wait "$WATCHED_PID"
-echo "$?" > "$DIR/result"
+status=$?
+rm -rf "$WATCHED_DIR"
+echo "$status" > "$DIR/result"
 `);
     const cleanChild = await writeFixture(directory, 'child.sh', `#!/bin/sh
 trap 'exit 0' TERM
