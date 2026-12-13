@@ -293,7 +293,7 @@ export function createProcessor({
         for (const finding of store.unsettledStops()) {
             const list = unsettled.get(finding.agent) || [];
             const target = finding.stop.target || finding.owner;
-            list.push({ id: finding.id, requestId: finding.stop.requestId, instance: typeof target?.instance === 'string' ? target.instance : '', requestedAt: Number(finding.stop.requestedAt), absentAtRequest: finding.stop.targetAbsent === true });
+            list.push({ id: finding.id, requestId: finding.stop.requestId, instance: typeof target?.instance === 'string' ? target.instance : '', requestedAt: Number(finding.stop.requestedAt), absentAtRequest: finding.stop.targetAbsent === true, ...(finding.stop.gapAt != null ? { afterGap: true } : {}) });
             unsettled.set(finding.agent, list);
         }
     }
@@ -351,6 +351,9 @@ export function createProcessor({
     // After an exit or a retirement: a stop whose instance has no program left is settled, when the live table is complete.
     function checkInstanceGone(agent, at) {
         if (!unsettled.has(agent) || !(coverage.all || coverage.agents.has(agent))) return;
+        // Records were lost since the last complete snapshot: a program that started unseen may still run, so only the next
+        // complete snapshot decides (the same rule as stopTargetAbsent).
+        if (coverage.stale.has('all') || coverage.stale.has(agent)) return;
         settleWhere(agent, 'no-programs', at, (item) => item.instance !== '' && !instanceLive(agent, item.instance));
     }
 
@@ -930,7 +933,16 @@ export function createProcessor({
             coverage.stale.add(scope);
             for (const [agent, items] of unsettled) {
                 if (scope !== 'all' && scope !== agent) continue;
-                for (const item of items) if (to >= item.requestedAt) item.afterGap = true;
+                for (const item of items) {
+                    if (to < item.requestedAt) continue;
+                    item.afterGap = true;
+                    // The evidence belongs to this request only: it is kept on its stop record, so a rebuild of the pending
+                    // list or a restart finds it again, and a superseding request starts without it.
+                    const finding = store.getFinding(item.id);
+                    if (typeof item.requestId === 'string' && finding?.stop?.requestId === item.requestId && finding.stop.gapAt == null) {
+                        store.setFindingStop(item.id, { ...finding.stop, gapAt: at });
+                    }
+                }
             }
         }
     }
