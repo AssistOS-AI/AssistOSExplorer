@@ -164,7 +164,8 @@ export function createProcessor({
     const provisional = new TransactionMap();
     // Whether the live table holds every program: after a complete snapshot (of everything, or of one agent) since the
     // state was last rebuilt. Only then is "no program of an instance is left" evidence that the instance is gone.
-    const coverage = { all: false, agents: new Set() };
+    // `stale` holds the scopes ('all' or an agent) in which records were lost since their last complete snapshot.
+    const coverage = { all: false, agents: new Set(), stale: new Set() };
     const exceptionSets = new WeakMap();
     const signatures = new TransactionMap();
     let cpu = rules.createCpuWindow();
@@ -197,7 +198,7 @@ export function createProcessor({
         cursor = saved.cursor; cursorDirty = saved.cursorDirty; lastRecordAt = saved.lastRecordAt;
         Object.assign(stats, saved.stats);
         collecting = saved.collecting;
-        coverage.all = saved.coverage.all; coverage.agents = saved.coverage.agents;
+        coverage.all = saved.coverage.all; coverage.agents = saved.coverage.agents; coverage.stale = saved.coverage.stale;
         counters.clear(); touched.clear(); emitted.clear();
         loadState();
         stopped.clear(); for (const [key, value] of saved.stopped) stopped.set(key, value);
@@ -271,7 +272,10 @@ export function createProcessor({
         };
     }
 
-    // An agent that Ploinky said it disabled may show programs while its container goes down (STOP_GRACE_MS). A stop that
+    // The view of the stream is current while its last record is no older than this (the page's stale-stream limit).
+const STREAM_CURRENT_MS = 15_000;
+
+// An agent that Ploinky said it disabled may show programs while its container goes down (STOP_GRACE_MS). A stop that
     // was settled from observation (the instance was seen gone or replaced) has no such grace.
     function dueAt(stop) {
         const at = Number(stop.outcomeAt) || 0;
@@ -289,7 +293,7 @@ export function createProcessor({
         for (const finding of store.unsettledStops()) {
             const list = unsettled.get(finding.agent) || [];
             const target = finding.stop.target || finding.owner;
-            list.push({ id: finding.id, requestId: finding.stop.requestId, instance: typeof target?.instance === 'string' ? target.instance : '', requestedAt: Number(finding.stop.requestedAt) });
+            list.push({ id: finding.id, requestId: finding.stop.requestId, instance: typeof target?.instance === 'string' ? target.instance : '', requestedAt: Number(finding.stop.requestedAt), absentAtRequest: finding.stop.targetAbsent === true });
             unsettled.set(finding.agent, list);
         }
     }
@@ -297,14 +301,21 @@ export function createProcessor({
     // A stop without a known outcome becomes "disabled (observed)" when the stream shows that the instance it named is gone
     // (a new instance of the agent, or no program of it left), and "not disabled (observed)" when the first complete snapshot
     // after a gap still lists that instance past the grace time. Audited like the AI's raise.
-    function settleStop(agent, item, observed, at, outcome = 'disabled') {
+    //
+    // A stop whose target the monitor already saw gone when the request was recorded (item.absentAtRequest) proves nothing
+    // by that absence: Ploinky refuses such a request as stale, so the observation settles it as stale_target. It is not
+    // "disabled", arms no running-again check, and the instance that replaced the target is not a reappearance.
+    function settleStop(agent, item, seen, at, requested = 'disabled') {
+        const absent = item.absentAtRequest === true && requested === 'disabled';
+        const outcome = absent ? 'stale_target' : requested;
+        const observed = absent ? 'absent-at-request' : seen;
         const finding = store.getFinding(item.id);
         const rest = (unsettled.get(agent) || []).filter((other) => other !== item);
         if (rest.length) unsettled.set(agent, rest); else unsettled.delete(agent);
         if (!finding?.stop || finding.stop.resumedAt || finding.stop.requestId !== item.requestId) return;
         const stop = { ...finding.stop, outcome, observed, outcomeAt: at };
         store.setFindingStop(item.id, stop);
-        store.addAudit({ at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.stop_observed', subject: String(item.id), detail: { agent, requestId: item.requestId ?? null, outcome, observed, previousOutcome: finding.stop.outcome ?? null } });
+        store.addAudit({ at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.stop_observed', subject: String(item.id), detail: { agent, requestId: item.requestId ?? null, outcome, observed, ...(absent ? { seen } : {}), previousOutcome: finding.stop.outcome ?? null } });
         // "Not disabled": the agent never stopped, so nothing it runs later is a reappearance.
         if (outcome !== 'disabled') return;
         const list = stopped.get(agent) || [];
@@ -326,6 +337,15 @@ export function createProcessor({
         for (const entry of live.values()) if (entry.agent === agent && entry.exitAt === null && entry.program.owner?.instance === instance) return true;
         for (const entry of pending.values()) if (entry.agent === agent && entry.exitAt === null && entry.program.owner?.instance === instance) return true;
         return false;
+    }
+
+    // Whether the monitor's own view shows the instance a stop request names as gone right now: its table is complete for the
+    // agent, no records were lost since, and the stream is current. Unknown is not gone: any doubt answers false.
+    function stopTargetAbsent(agent, instance, at) {
+        if (typeof instance !== 'string' || instance === '' || !isMonitored(agent)) return false;
+        if (!(coverage.all || coverage.agents.has(agent)) || coverage.stale.has('all') || coverage.stale.has(agent)) return false;
+        if (!lastRecordAt || at - lastRecordAt > STREAM_CURRENT_MS) return false;
+        return !instanceLive(agent, instance);
     }
 
     // After an exit or a retirement: a stop whose instance has no program left is settled, when the live table is complete.
@@ -907,6 +927,7 @@ export function createProcessor({
         // but the next complete snapshot then decides a pending stop of an agent the gap covers (P2, onSnapshot).
         const lost = record.reason !== 'monitoring-off' && (from === null || to > from);
         if (lost) {
+            coverage.stale.add(scope);
             for (const [agent, items] of unsettled) {
                 if (scope !== 'all' && scope !== agent) continue;
                 for (const item of items) if (to >= item.requestedAt) item.afterGap = true;
@@ -959,9 +980,12 @@ export function createProcessor({
                 }
                 retire(entry);
             }
-            if (collecting.scope) coverage.agents.add(collecting.scope);
-            else {
+            if (collecting.scope) {
+                coverage.agents.add(collecting.scope);
+                coverage.stale.delete(collecting.scope);
+            } else {
                 coverage.all = true;
+                coverage.stale.clear();
                 // A full snapshot clears every file-coverage blocker recorded before it; the Router repeats a blocker that lasts.
                 store.setMeta(FILE_COVERAGE_CLEARED_META, store.maxGapId());
             }
@@ -1231,6 +1255,7 @@ export function createProcessor({
         loadState,
         reloadState: loadState,
         refreshStops,
+        stopTargetAbsent,
         agentSwitchedOff,
         setSettings,
         get settings() { return settings; },

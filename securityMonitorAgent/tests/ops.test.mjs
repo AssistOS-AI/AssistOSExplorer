@@ -172,6 +172,83 @@ test('a late answer cannot overwrite the actual stream observation of a correlat
     assert.deepEqual(core.store.getFinding(id).stop, observed);
 });
 
+// A9: the live shape. The target instance is replaced by another one; the page's stale_target (Ploinky's 409) and the
+// monitor's observation race. `goneBeforeRequest` puts the replacement in the monitor's view before the request.
+async function stopScenario(t, { goneBeforeRequest, beforeRequest = () => {}, answer = 'after' }) {
+    const w = await open(t);
+    const { core, call, clock, stream } = w;
+    const agent = 'AchillesIDE/dpuAgent';
+    const prog = program(71, { agent, fingerprint: 'a'.repeat(64) });
+    const replacement = program(72, { agent, fingerprint: 'a'.repeat(64), ownerExtra: { instance: 'inst-2' } });
+    const move = (ms) => { clock.advance(ms); stream.set(clock.now()); };
+    feed(core, [stream.firstHello(), stream.snapshot([prog])]);
+    const id = core.store.upsertFinding({ agent, rule: 'R2', key: 'a9', severity: 'high', title: 'T', owner: prog.owner, at: clock.now() }).id;
+    if (goneBeforeRequest) { move(500); feed(core, [stream.snapshot([replacement])]); }
+    beforeRequest(w, move);
+    const request = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    const stale = () => call('security_monitor_finding_update', { id, action: 'stop_outcome', requestId: request.requestId, outcome: 'stale_target', code: 'stale_target' });
+    let page;
+    if (answer === 'before') page = await stale();
+    move(152);
+    feed(core, [stream.snapshot([replacement])]);
+    if (answer === 'after') page = await stale();
+    const stop = core.store.getFinding(id).stop;
+    const running = core.store.listFindings({ rule: 'disabled-agent-running' });
+    return { ...w, id, stop, running, page, request };
+}
+
+for (const answer of ['after', 'before', 'never']) {
+    test(`A9: a stop whose target was already gone at the request is stale_target, never disabled (page answer: ${answer})`, async (t) => {
+        const r = await stopScenario(t, { goneBeforeRequest: true, answer });
+        assert.equal(r.request.finding.stop.targetAbsent, true);
+        assert.equal(r.stop.outcome, 'stale_target');
+        assert.equal(r.stop.resumedAt, undefined);
+        assert.deepEqual(r.running, [], 'no running-again finding');
+        if (answer !== 'never') assert.equal(r.page.applied, true, 'the page\'s own stale_target is accepted');
+        assert.equal(r.stop.observed, answer === 'before' ? undefined : 'absent-at-request');
+        const observedRows = r.core.store.listAudit({ action: 'finding.stop_observed' });
+        assert.equal(observedRows.length, answer === 'before' ? 0 : 1);
+        if (answer !== 'before') assert.deepEqual([observedRows[0].detail.outcome, observedRows[0].detail.observed, observedRows[0].detail.seen], ['stale_target', 'absent-at-request', 'new-instance']);
+    });
+}
+
+test('A9: a target that was live at the request keeps today\'s result when it is replaced: disabled, and the new instance is a reappearance', async (t) => {
+    const r = await stopScenario(t, { goneBeforeRequest: false, answer: 'never' });
+    assert.equal(r.request.finding.stop.targetAbsent, undefined);
+    assert.deepEqual([r.stop.outcome, r.stop.observed], ['disabled', 'new-instance']);
+    assert.equal(r.running.length, 1);
+    assert.equal(r.running[0].severity, 'high');
+});
+
+test('A9: absence is not proof when the monitor\'s view was not current at the request (stale stream, lost records)', async (t) => {
+    const staleStream = await stopScenario(t, { goneBeforeRequest: true, answer: 'never', beforeRequest: ({ clock }) => clock.advance(20_000) });
+    assert.equal(staleStream.request.finding.stop.targetAbsent, undefined);
+    assert.deepEqual([staleStream.stop.outcome, staleStream.stop.observed], ['disabled', 'new-instance']);
+    const lost = await stopScenario(t, { goneBeforeRequest: true, answer: 'never', beforeRequest: ({ core, stream }) => feed(core, [stream.gap({ reason: 'overrun', scope: 'all' })]) });
+    assert.equal(lost.request.finding.stop.targetAbsent, undefined);
+    assert.deepEqual([lost.stop.outcome, lost.stop.observed], ['disabled', 'new-instance']);
+});
+
+test('A9: unchanged rules after an observation: no-programs stays disabled, a late disabled or another administrator is refused, and only an identical stale_target confirms', async (t) => {
+    const { core, call, clock, stream } = await open(t);
+    const other = actorFor({ sub: 'user:sso:43', actor: { kind: 'user', id: 'user:sso:43', roles: ['admin'] }, usr: { id: 'sso:43', username: 'bea', roles: ['admin'] } });
+    const agent = 'AchillesIDE/dpuAgent';
+    const prog = program(71, { agent, fingerprint: 'a'.repeat(64) });
+    feed(core, [stream.firstHello(), stream.snapshot([prog])]);
+    const id = core.store.upsertFinding({ agent, rule: 'R2', key: 'a9-unchanged', severity: 'high', title: 'T', owner: prog.owner, at: clock.now() }).id;
+    const request = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    clock.advance(2000);
+    stream.set(clock.now());
+    feed(core, [stream.snapshot([])]);
+    const observed = core.store.getFinding(id).stop;
+    assert.deepEqual([observed.outcome, observed.observed], ['disabled', 'no-programs']);
+    const outcome = (value) => ({ id, action: 'stop_outcome', requestId: request.requestId, outcome: value });
+    assert.equal((await call('security_monitor_finding_update', outcome('disabled'))).applied, false);
+    assert.equal((await call('security_monitor_finding_update', outcome('stale_target'))).applied, false, 'a stale_target does not replace a disabled observation');
+    await assert.rejects(call('security_monitor_finding_update', outcome('stale_target'), other), { code: 'bad_request' });
+    assert.deepEqual(core.store.getFinding(id).stop, observed);
+});
+
 test('agents: the list has Ploinky\'s row; the switch is audited, applied to the live state and offered to the Router', async (t) => {
     const { core, call, clock, stream } = await open(t);
     feed(core, [stream.snapshot([program(10, { fingerprint: 'a'.repeat(64) }), program(11, { agent: 'AchillesIDE/roboWorkAgent', fingerprint: 'b'.repeat(64) }), program(12, { agent: 'ploinky', fingerprint: 'c'.repeat(64) })])]);

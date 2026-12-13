@@ -61,6 +61,7 @@ export function findingUpdate(args, ctx) {
     const by = ctx.identity(actor);
     let requestId;
     let applied = true;
+    let targetAbsent = false;
     let auditDetail = {};
     store.transaction(() => {
         switch (action) {
@@ -82,8 +83,10 @@ export function findingUpdate(args, ctx) {
             case 'stop_requested':
                 if (NO_STOP.has(finding.agent) || finding.owner?.canary === true) throw fail('stop_not_allowed', 'There is no stop action for this finding.');
                 requestId = randomUUID();
-                auditDetail = { requestId, target: finding.owner };
-                store.setFindingStop(id, { requestId, requestedAt: at, requestedBy: by.name, requestedById: by.id, target: finding.owner, outcome: null, outcomeAt: null });
+                // Noted now, from the monitor's own view: a target that is already gone cannot be proven stopped by its absence.
+                targetAbsent = ctx.processor.stopTargetAbsent(finding.agent, finding.owner?.instance, at) === true;
+                auditDetail = { requestId, target: finding.owner, ...(targetAbsent ? { targetAbsent } : {}) };
+                store.setFindingStop(id, { requestId, requestedAt: at, requestedBy: by.name, requestedById: by.id, target: finding.owner, outcome: null, outcomeAt: null, ...(targetAbsent ? { targetAbsent } : {}) });
                 break;
             case 'stop_outcome': {
                 if (!finding.stop) throw fail('no_stop_requested', 'No stop was requested for this finding.');
@@ -91,10 +94,16 @@ export function findingUpdate(args, ctx) {
                 requestId = args.requestId;
                 if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)
                     || !store.stopRequestAudit(id, requestId, by.id)) throw fail('bad_request', 'The stop request does not match this administrator.');
-                applied = finding.stop.requestId === requestId && finding.stop.requestedById === by.id
-                    && finding.stop.outcome == null && !finding.stop.observed && !finding.stop.resumedAt;
-                auditDetail = { requestId, outcome: args.outcome, applied };
+                // The page's own stale_target for a request the monitor already settled that way confirms it and nothing else does.
+                const confirms = args.outcome === 'stale_target' && finding.stop.outcome === 'stale_target' && finding.stop.observed === 'absent-at-request';
+                applied = finding.stop.requestId === requestId && finding.stop.requestedById === by.id && !finding.stop.resumedAt
+                    && (confirms || (finding.stop.outcome == null && !finding.stop.observed));
+                auditDetail = { requestId, outcome: args.outcome, applied, ...(applied && confirms ? { confirmedObservation: true } : {}) };
                 if (!applied) break;
+                if (confirms) {
+                    if (typeof args.code === 'string' && args.code) store.setFindingStop(id, { ...finding.stop, code: args.code.slice(0, 64) });
+                    break;
+                }
                 const stop = { ...finding.stop, outcome: args.outcome, outcomeAt: at };
                 if (typeof args.code === 'string' && args.code) stop.code = args.code.slice(0, 64);
                 store.setFindingStop(id, stop);
