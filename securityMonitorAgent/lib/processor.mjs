@@ -273,9 +273,9 @@ export function createProcessor({
     }
 
     // The view of the stream is current while its last record is no older than this (the page's stale-stream limit).
-const STREAM_CURRENT_MS = 15_000;
+    const STREAM_CURRENT_MS = 15_000;
 
-// An agent that Ploinky said it disabled may show programs while its container goes down (STOP_GRACE_MS). A stop that
+    // An agent that Ploinky said it disabled may show programs while its container goes down (STOP_GRACE_MS). A stop that
     // was settled from observation (the instance was seen gone or replaced) has no such grace.
     function dueAt(stop) {
         const at = Number(stop.outcomeAt) || 0;
@@ -1239,6 +1239,13 @@ const STREAM_CURRENT_MS = 15_000;
 
     function agentSwitchedOff(ref) {
         for (const entry of [...live.values(), ...pending.values(), ...provisional.values()]) if (entry.agent === ref) retire(entry, { keepProvisional: false });
+        // Its programs are gone from the table while they may still run: only a complete snapshot restores the view.
+        coverage.stale.add(ref);
+    }
+
+    // Switched back on: a snapshot taken while it was off did not list the agent, so the view stays stale until the next one.
+    function agentSwitchedOn(ref) {
+        coverage.stale.add(ref);
     }
 
     function setSettings(next) {
@@ -1257,6 +1264,7 @@ const STREAM_CURRENT_MS = 15_000;
         refreshStops,
         stopTargetAbsent,
         agentSwitchedOff,
+        agentSwitchedOn,
         setSettings,
         get settings() { return settings; },
         get cursor() { return cursor; },

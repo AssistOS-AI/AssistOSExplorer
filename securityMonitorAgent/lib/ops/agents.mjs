@@ -82,6 +82,7 @@ export async function agentMonitoringSet(args, ctx) {
         return updated;
     });
     if (!args.enabled) ctx.processor.agentSwitchedOff(agent);
+    else ctx.processor.agentSwitchedOn(agent);
     const policy = await ctx.publishPolicy();
     return { agent: present(row, { knownCount: ctx.processor.known.count(agent), at }), changed: true, policy };
 }

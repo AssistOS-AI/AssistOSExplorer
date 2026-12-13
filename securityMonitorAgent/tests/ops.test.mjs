@@ -229,6 +229,24 @@ test('A9: absence is not proof when the monitor\'s view was not current at the r
     assert.deepEqual([lost.stop.outcome, lost.stop.observed], ['disabled', 'new-instance']);
 });
 
+test('A9: switching monitoring off and on does not make a running target look absent', async (t) => {
+    const { core, call, clock, stream } = await open(t);
+    const agent = 'AchillesIDE/dpuAgent';
+    const prog = program(71, { agent, fingerprint: 'a'.repeat(64) });
+    feed(core, [stream.firstHello(), stream.snapshot([prog])]);
+    const id = core.store.upsertFinding({ agent, rule: 'R2', key: 'a9-switch', severity: 'high', title: 'T', owner: prog.owner, at: clock.now() }).id;
+    await call('security_monitor_agent_monitoring_set', { agent, enabled: false });
+    await call('security_monitor_agent_monitoring_set', { agent, enabled: true });
+    const request = await call('security_monitor_finding_update', { id, action: 'stop_requested' });
+    assert.equal(request.finding.stop.targetAbsent, undefined, 'unknown is not gone');
+    // Ploinky really disabled it: the page's answer is lost and the next snapshot is empty.
+    clock.advance(2000);
+    stream.set(clock.now());
+    feed(core, [stream.snapshot([])]);
+    const stop = core.store.getFinding(id).stop;
+    assert.deepEqual([stop.outcome, stop.observed], ['disabled', 'no-programs']);
+});
+
 test('A9: unchanged rules after an observation: no-programs stays disabled, a late disabled or another administrator is refused, and only an identical stale_target confirms', async (t) => {
     const { core, call, clock, stream } = await open(t);
     const other = actorFor({ sub: 'user:sso:43', actor: { kind: 'user', id: 'user:sso:43', roles: ['admin'] }, usr: { id: 'sso:43', username: 'bea', roles: ['admin'] } });
