@@ -284,3 +284,17 @@ test('failed permission replacement or deletion retains the complete previous ro
     const events = await (await getStore()).getAuditTrailObjectsByActorId(actor.actorId);
     assert.deepEqual(events.filter((event) => event.target === original.id).map((event) => event.action), ['role.create']);
 });
+
+test('only dependent services can resolve active administrator IDs for notifications', async () => {
+    const { runTool } = await import('../tools/registry.mjs');
+    const lookup = context => runTool('userpersisto_active_admin_ids', {}, context);
+    const agentId = 'agent:example/service';
+    await assert.rejects(lookup({ actorUserId: actor.actorId }), { statusCode: 403 });
+    await assert.rejects(lookup({ agentId }), { statusCode: 403 });
+    const second = await createUser({ email: 'second@example.test', roles: ['admin'] });
+    await createUser({ email: 'member@example.test', roles: ['user'] });
+    const context = { agentId, agentDependency: true };
+    assert.deepEqual((await lookup(context)).userIds.sort(), [actor.actorId, second.id].sort());
+    await updateUser(second.id, { status: 'blocked' }, actor);
+    assert.deepEqual(await lookup(context), { userIds: [actor.actorId] });
+});

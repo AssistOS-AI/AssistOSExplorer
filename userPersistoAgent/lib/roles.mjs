@@ -84,6 +84,18 @@ function projectRole(role, capabilities = [], userCount = 0) {
     };
 }
 
+export async function activeAdministratorIds() {
+    const store = await getStore();
+    const admin = await store.getRoleByName('admin');
+    if (!admin) throw roleError('missing_admin_role', 'Administrator role unavailable.', 503);
+    const ids = new Set();
+    for (const link of await scanAll(store, 'userRole')) {
+        if (link.roleId !== admin.id || ids.has(link.userId)) continue;
+        if ((await store.getUser(link.userId))?.status === 'active') ids.add(link.userId);
+    }
+    return [...ids];
+}
+
 async function countRoleUsers(store, roleId) {
     const links = await scanAll(store, 'userRole');
     return new Set(links.filter((link) => link.roleId === roleId).map((link) => link.userId)).size;

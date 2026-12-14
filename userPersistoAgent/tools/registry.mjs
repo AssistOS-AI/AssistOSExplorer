@@ -77,6 +77,12 @@ const HANDLERS = {
         capability: args.capability,
         resource: args.resource || ''
     }),
+    userpersisto_active_admin_ids: async (_args, context) => {
+        if (!context.agentId || context.agentDependency !== true || context.delegatedUser) {
+            throw Object.assign(new Error('A declared agent dependency is required.'), { statusCode: 403 });
+        }
+        return { userIds: await roles.activeAdministratorIds() };
+    },
     userpersisto_user_list: async (args, context) => {
         await requireAdmin(context);
         const result = await listUsers({

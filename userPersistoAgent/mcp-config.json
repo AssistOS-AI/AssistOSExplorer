@@ -52,6 +52,18 @@
             "env": { "TOOL_NAME": "userpersisto_authorize_capability" }
         },
         {
+            "name": "userpersisto_active_admin_ids",
+            "title": "Active administrator IDs",
+            "description": "Returns only active workspace administrator IDs for service notifications.",
+            "command": "sh",
+            "args": ["tools/userpersisto_tool.sh"],
+            "cwd": "/code",
+            "timeoutMs": 30000,
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "tags": ["internal"],
+            "env": { "TOOL_NAME": "userpersisto_active_admin_ids" }
+        },
+        {
             "name": "userpersisto_user_list",
             "title": "List users",
             "description": "Admin: search all users before pagination, optionally exclude an exact sole role and return global sole-role counts.",
