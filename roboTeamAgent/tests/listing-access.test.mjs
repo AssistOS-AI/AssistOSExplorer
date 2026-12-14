@@ -6,6 +6,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRoboTeamServer } from '../server/http-server.mjs';
 import { RobotStore } from '../server/robot-store.mjs';
+import { robotStatus } from '../../roboWorkAgent/server/home-op.mjs';
+import { nativeEnvironment } from '../../roboWorkAgent/server/native-environment.mjs';
 import * as listingAccess from '../server/listing-access.mjs';
 
 const { authorizeWorkspaceRequest } = listingAccess;
@@ -65,19 +67,29 @@ function signedHeaders(user, { pathname = '/api/robots', search = '' } = {}) {
     return buildHttpRouteAuthInfoHeader(req, new URL(`http://127.0.0.1:8080${external}`), DEFINITION, { routePath: pathname });
 }
 
-async function startFixture() {
+async function startFixture(loginApi) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'roboteam-listing-test-'));
-    const robotStore = new RobotStore({ dataDir: path.join(root, 'private') });
+    const home = path.join(root, 'home');
+    const statusRequests = [];
+    const roboWork = { async call(tool, input) {
+        if (tool === 'robot_ensure') return fs.mkdir(home, { mode: 0o700 });
+        if (tool === 'robot_git_credentials_status') return { configured: false };
+        assert.equal(tool, 'robot_status');
+        statusRequests.push(input);
+        const status = await robotStatus(home, input, { env: nativeEnvironment({}, home), api: loginApi, unavailable: !loginApi });
+        return { robots: input.robotIds.map(id => ({ id, ...status })) };
+    } };
+    const robotStore = new RobotStore({ dataDir: path.join(root, 'private'), roboWork });
     await robotStore.initialize();
     const workspaceRoot = path.join(root, 'workspace');
     await fs.mkdir(workspaceRoot);
-    const runtimeManager = { workspaceRoot, status: () => ({ state: 'stopped' }), activePort: () => null, hasUnfinishedTasks: () => false };
+    const robot = await robotStore.create({ name: 'Listed Robot' });
+    const runtimeManager = { workspaceRoot, roboWork, status: () => ({ state: 'stopped' }), activePort: () => null, hasUnfinishedTasks: () => false };
     const server = createRoboTeamServer({ robotStore, runtimeManager, internalToken: 'listing-token', publicBasePath: '/rt/', mcpPort: 65534 });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const robot = await robotStore.create({ name: 'Listed Robot' });
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
     return {
-        robot,
+        robot, statusRequests,
         get: (pathname, headers = {}) => fetch(`${baseUrl}${pathname}`, { headers }),
         close: async () => {
             await new Promise((resolve) => server.close(resolve));
@@ -107,6 +119,27 @@ test('signed robot listing follows the verified listing entitlement matrix', asy
         const body = await expectStatus(await fixture.get('/api/robots', signedHeaders(PRINCIPALS[name])), 403, name);
         assert.equal(body.robots, undefined, `${name} receives no robots`);
     }
+});
+
+test('a provider missing from ALA leaves the signed administrator listing usable', async t => {
+    t.after(configureAgentEnv());
+    const fixture = await startFixture({
+        loadConfig: async () => ({ codingAgent: 'opencode' }),
+        codingAgentLoginFiles(name, { env }) {
+            if (name === 'kiro') throw new TypeError('Unknown coding agent: kiro');
+            return [path.join(env.HOME, name, 'auth.json')];
+        },
+        detectCodingAgentLogin: async name => ({ loggedIn: name === 'opencode' }),
+    });
+    t.after(fixture.close);
+    const body = await expectStatus(await fixture.get('/api/robots', signedHeaders(PRINCIPALS.adminNotNamedAdmin)), 200, 'admin');
+    assert.equal(body.canAdmin, true);
+    assert.equal(body.robots[0].codingAgent, 'opencode');
+    assert.equal(body.robots[0].codingAgentLogins.opencode, true);
+    assert.equal(body.robots[0].codingAgentLogins.kiro, false);
+    const member = await expectStatus(await fixture.get('/api/robots', signedHeaders(PRINCIPALS.explorerUser)), 200, 'member');
+    assert.equal('codingAgentLogins' in member.robots[0], false);
+    assert.deepEqual(fixture.statusRequests.map(input => input.includeLogins), [true, false]);
 });
 
 test('unsigned, forged and tampered listing requests are rejected before any listing', async (t) => {
@@ -249,11 +282,11 @@ test('the access view answers whether the viewer administers robots without aski
     t.after(configureAgentEnv());
     const fixture = await startFixture();
     t.after(fixture.close);
-    // The fixture has no RoboWork client, so any status request would fail the response.
     for (const [name, canAdmin] of [['explorerUser', false], ['adminNotNamedAdmin', true]]) {
         const body = await expectStatus(await fixture.get('/api/robots?view=access', signedHeaders(PRINCIPALS[name], { search: '?view=access' })), 200, name);
         assert.deepEqual(body, { ok: true, canAdmin });
     }
     await expectStatus(await fixture.get('/api/robots?view=access', signedHeaders(PRINCIPALS.selfRegistered, { search: '?view=access' })), 403, 'selfRegistered');
     assert.equal((await fixture.get('/api/robots?view=access')).status, 401);
+    assert.deepEqual(fixture.statusRequests, []);
 });

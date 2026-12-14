@@ -100,9 +100,14 @@ export async function robotStatus(home, input = {}, { env, api = null, unavailab
     if (!input.includeLogins) return active;
     const homeReal = await fs.realpath(home);
     const logins = Object.fromEntries(await Promise.all(CODING_AGENT_NAMES.map(async name => {
-        const files = api.codingAgentLoginFiles(name, { env });
-        const contained = (await Promise.all(files.map(file => insideHome(path.dirname(file), homeReal)))).every(Boolean);
-        return [name, contained && Boolean((await api.detectCodingAgentLogin(name, { env })).loggedIn)];
+        // A linked ALA may lack this adapter. Keep the failure local to its passive login check.
+        try {
+            const files = await api.codingAgentLoginFiles(name, { env });
+            const contained = (await Promise.all(files.map(file => insideHome(path.dirname(file), homeReal)))).every(Boolean);
+            return [name, contained && (await api.detectCodingAgentLogin(name, { env })).loggedIn === true];
+        } catch {
+            return [name, false];
+        }
     })));
     return { ...active, logins };
 }

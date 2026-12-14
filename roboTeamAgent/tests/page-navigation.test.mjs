@@ -33,6 +33,36 @@ test('dashboard signals readiness after initial data and view restoration reach 
     assert.equal(config.toolbarModal.loadingSelector, '[data-roboteam-ready="false"]');
 });
 
+test('a failed robot list leaves workflows and cron jobs under the verified access decision', async () => {
+    const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+    const load = source.slice(source.indexOf('async function loadRobots()'), source.indexOf('function updateCreateControls()'));
+    const catalog = [{ id: 'add-books' }];
+    for (const access of [true, false, null]) {
+        const calls = [], rendered = [], cron = [];
+        const context = {
+            api: async route => {
+                calls.push(route);
+                if (route === 'api/roboflow/workflows') return { workflows: catalog };
+                if (route === 'api/robots?view=access' && access !== null) return { canAdmin: access };
+                throw new Error('request failed');
+            },
+            robotsList: {}, useProxyField: {}, allRobots: [], canCreateRobots: true,
+            robotImport: { setContext() {} }, updateCreateControls() {}, applyRobotFilters() {},
+            addWorkflowButton: {}, workflowListMessage: {}, renderWorkflowFileErrors() {},
+            renderWorkflows: (workflows, admin) => rendered.push([workflows, admin]),
+            cronJobs: { setContext: (workflows, admin) => cron.push([workflows, admin]) },
+        };
+        const workflows = source.slice(source.indexOf('async function loadWorkflows('), source.indexOf('function robotProxyLabel('));
+        await vm.runInNewContext(`${workflows}\n${load}\nloadRobots()`, context);
+        assert.match(context.robotsList.textContent, /Robots unavailable/);
+        assert.equal(context.canCreateRobots, false);
+        assert.deepEqual(rendered, [[catalog, access === true]]);
+        assert.deepEqual(cron, rendered);
+        assert.equal(context.addWorkflowButton.hidden, access !== true);
+        assert.equal(calls.filter(route => route === 'api/roboflow/workflows').length, 1);
+    }
+});
+
 test('workflow history stays loading until the initial request returns or fails', async () => {
     const source = await readFile(new URL('../public/flows.js', import.meta.url), 'utf8');
     const load = source.slice(source.lastIndexOf('\ntry {'));

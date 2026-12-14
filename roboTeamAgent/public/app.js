@@ -595,6 +595,9 @@ async function loadWorkflows(canAdmin, request = api('api/roboflow/workflows')) 
         renderWorkflows(workflows, canAdmin);
         renderWorkflowFileErrors(fileErrors);
     } catch (error) {
+        workflowsList.replaceChildren();
+        workflowCount.textContent = '';
+        cronJobs.setContext([], false);
         workflowListMessage.textContent = error.message;
     }
 }
@@ -655,19 +658,30 @@ async function loadRobots() {
     // Workflow types do not depend on the robots, so they are requested at the same time.
     const workflowsRequest = api('api/roboflow/workflows');
     workflowsRequest.catch(() => {});
+    let canManageWorkflows;
     try {
         const result = await api('api/robots');
         canCreateRobots = result.canAdmin === true;
+        canManageWorkflows = canCreateRobots;
         robotImport.setContext(canCreateRobots);
         updateCreateControls();
         allRobots = result.robots || [];
         applyRobotFilters();
         // Leases live in the optional proxyAgent, so a slow or missing one never holds the robot list.
         void loadRobotProxies();
-        await loadWorkflows(result.canAdmin === true, workflowsRequest);
     } catch (error) {
+        allRobots = [];
+        canCreateRobots = false;
+        useProxyField.hidden = true;
+        robotImport.setContext(false);
+        updateCreateControls();
+        applyRobotFilters();
         robotsList.textContent = `Robots unavailable: ${error.message}`;
+        // The workflow editor uses this same signed access check, which needs no robot status.
+        const access = await api('api/robots?view=access').catch(() => null);
+        canManageWorkflows = access?.canAdmin === true;
     }
+    await loadWorkflows(canManageWorkflows, workflowsRequest);
 }
 
 function updateCreateControls() {

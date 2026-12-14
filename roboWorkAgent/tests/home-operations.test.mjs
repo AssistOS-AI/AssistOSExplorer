@@ -69,6 +69,41 @@ test('the in-service status reads only the robot home: no server credential and 
     assert.deepEqual(await status(), { activeAgent: 'opencode', activeModel: null, activeEffort: null, logins: { codex: false, opencode: true, pi: false, omp: false, claude: false, vibe: false, agy: false, kiro: false, devin: false } });
 });
 
+test('a failed login check affects only that agent and is retried on the next status', async t => {
+    const { robotStatus } = await import('../server/home-op.mjs');
+    const { nativeEnvironment } = await import('../server/native-environment.mjs');
+    const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rw-login-status-')));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const active = { activeAgent: 'claude', activeModel: 'opus', activeEffort: 'high' };
+    const checked = [];
+    let failing = true;
+    const api = {
+        loadConfig: async () => ({ codingAgent: 'claude', models: { claude: 'opus' }, efforts: { claude: 'high' } }),
+        codingAgentLoginFiles(name) {
+            if (failing && name === 'kiro') throw new TypeError('Unknown coding agent: kiro');
+            return [path.join(home, name, 'auth.json')];
+        },
+        async detectCodingAgentLogin(name) {
+            checked.push(name);
+            if (failing && name === 'claude') throw new Error(SENTINEL);
+            return { loggedIn: ['codex', 'claude', 'kiro', 'devin'].includes(name) };
+        },
+    };
+    const status = includeLogins => robotStatus(home, { includeLogins }, { api, env: nativeEnvironment({}, home) });
+    assert.deepEqual(await status(false), active);
+    assert.deepEqual(checked, []);
+    const result = await status(true);
+    assert.deepEqual(result, { ...active, logins: {
+        codex: true, opencode: false, pi: false, omp: false, claude: false, vibe: false, agy: false, kiro: false, devin: true,
+    } });
+    assert.ok(checked.includes('claude'));
+    assert.ok(!checked.includes('kiro'));
+    failing = false;
+    assert.deepEqual((await status(true)).logins, { ...result.logins, claude: true, kiro: true });
+    api.loadConfig = async () => { throw new Error('Invalid model configuration'); };
+    await assert.rejects(status(true), /Invalid model configuration/);
+});
+
 test('the status reports the model and effort the active agent runs with, from the robot home config', async t => {
     const { robotStatus } = await import('../server/home-op.mjs');
     const { agentConfigPath } = await import('../server/agent-model-config.mjs');
