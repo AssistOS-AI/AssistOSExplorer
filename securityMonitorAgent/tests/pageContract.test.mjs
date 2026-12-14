@@ -160,7 +160,7 @@ test('findings: the list and one finding hold every field the page reads, the id
     await assert.rejects(tool(TOOLS.findingUpdate, args.findingUpdate(explorer.id, 'stop_requested')), { code: 'stop_not_allowed' });
     const one = contract.normalizeFinding((await tool(TOOLS.findingGet, { id: git.id })).finding);
     assert.equal(one.id, git.id);
-    // Acknowledge, note, dismiss and reopen, with what the page sends.
+    // Move between dispositions using the same arguments as the page.
     const status = async () => contract.normalizeFinding((await tool(TOOLS.findingGet, { id: git.id })).finding);
     await tool(TOOLS.findingUpdate, args.findingUpdate(git.id, 'acknowledge'));
     assert.equal((await status()).status, 'acknowledged');
@@ -169,6 +169,13 @@ test('findings: the list and one finding hold every field the page reads, the id
     await tool(TOOLS.findingUpdate, args.findingUpdate(git.id, 'dismiss'));
     assert.equal((await status()).status, 'dismissed');
     assert.equal(contract.normalizeFindings(await tool(TOOLS.findingsList, args.findingsList('dismissed'))).length, 1);
+    assert.ok(contract.FINDING_STATUSES.includes('false_positive'));
+    await tool(TOOLS.findingUpdate, args.findingUpdate(git.id, 'false_positive'));
+    assert.equal((await status()).status, 'false_positive');
+    const positives = contract.normalizeFindings(await tool(TOOLS.findingsList, args.findingsList('false_positive')));
+    assert.deepEqual(positives.map((item) => item.id), [git.id]);
+    assert.equal(positives[0].notes[0].text, 'looked at it');
+    assert.equal((await tool(TOOLS.findingsList, args.findingsList('dismissed'))).count, 0);
     await tool(TOOLS.findingUpdate, args.findingUpdate(git.id, 'reopen'));
     assert.equal((await status()).status, 'open');
 });

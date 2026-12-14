@@ -110,6 +110,45 @@ test('A26: text is not interpreted when the page renders it again after a refres
     assert.ok(env.detail.textContent.includes(HOSTILE.cmd));
 });
 
+test('R7 explains the observed path and shows the previous example as plain text', async (t) => {
+    const observed = '/usr/lib/git-core/git';
+    const env = setup(t, { findings: [finding({ rule: 'R7', facts: {
+        names: ['git'], reasons: ['known-name-other-path'], path: observed,
+        comparisons: [{ name: 'git', knownPath: HOSTILE.exe }],
+    } })] });
+    await select(env);
+    const why = env.detail.byRole('rule-reason');
+    assert.ok(env.rows.byText('button', 'Known program name at a different path'));
+    assert.ok(why.byText('h3', 'Why this was flagged'));
+    assert.ok(why.byText('dd', observed));
+    assert.ok(why.byText('dt', 'Earlier path for git'));
+    assert.ok(why.byText('dd', HOSTILE.exe));
+    assert.equal(why.querySelector('svg'), null);
+});
+
+test('R7 explains a system name outside standard folders even when the path is withheld', async (t) => {
+    const env = setup(t, { findings: [finding({ rule: 'R7', program: { name: 'python', exe: { pathWithheld: true } },
+        facts: { names: ['python'], reasons: ['system-name-outside-system-directory'], path: null } })] });
+    await select(env);
+    const why = env.detail.byRole('rule-reason');
+    assert.match(why.textContent, /outside the standard system folders/);
+    assert.ok(why.byText('dd', 'Withheld by Ploinky'));
+    assert.doesNotMatch(why.textContent, /earlier path|fingerprint/i);
+});
+
+test('R7 explains a fingerprint difference separately from a path difference', async (t) => {
+    const env = setup(t, { findings: [finding({ rule: 'R7', facts: {
+        names: ['env'], reasons: ['known-name-other-fingerprint'], sha256: 'a'.repeat(64),
+        comparisons: [{ name: 'env', knownSha256: 'b'.repeat(64) }],
+    } })] });
+    await select(env);
+    const why = env.detail.byRole('rule-reason');
+    assert.ok(why.byText('dd', 'a'.repeat(64)));
+    assert.ok(why.byText('dd', 'b'.repeat(64)));
+    assert.match(why.textContent, /differed from all fingerprints/);
+    assert.doesNotMatch(why.textContent, /outside the standard system folders|earlier path/i);
+});
+
 // Stop button visibility, through the rendered detail.
 async function detailFor(t, overrides) {
     const env = setup(t, { findings: [finding(overrides)] });
@@ -342,6 +381,50 @@ test('acknowledge, dismiss and note call the update tool and add no state of the
     assert.deepEqual(updates, [
         { id: 'f-1', action: 'acknowledge' }, { id: 'f-1', action: 'dismiss' }, { id: 'f-1', action: 'note', note: 'checked with the owner' },
     ]);
+});
+
+test('marking a false positive moves just that finding to its own filter and Reopen restores it', async (t) => {
+    const item = finding();
+    const other = finding({ id: 'f-2' });
+    const updates = [];
+    const env = setup(t, { callMonitor: async (name, args) => {
+        if (name === 'security_monitor_findings_list') return { findings: [item, other].filter((f) => f.status === args.status) };
+        assert.equal(name, 'security_monitor_finding_update');
+        updates.push(args);
+        item.status = args.action === 'reopen' ? 'open' : args.action;
+        return { finding: item };
+    } });
+    const filters = env.root.byRole('findings-filters');
+    await select(env);
+    await env.detail.byText('button', 'Mark as false positive').click();
+    assert.equal(env.statuses.at(-1), 'Finding marked as a false positive.');
+    assert.deepEqual(env.rows.children.map((row) => row.dataset.findingId), ['f-2']);
+    await filters.byText('button', 'False positives').click();
+    await flush();
+    assert.equal(filters.byText('button', 'False positives').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(env.rows.children.map((row) => row.dataset.findingId), ['f-1']);
+    await env.rows.children[0].click();
+    assert.ok(env.detail.byText('dd', 'False positive'));
+    assert.equal(env.detail.byText('button', 'Mark as false positive'), null);
+    await env.detail.byText('button', 'Reopen').click();
+    assert.equal(env.statuses.at(-1), 'Finding reopened.');
+    assert.equal(env.root.byRole('findings-empty').textContent, 'No false positives.');
+    await filters.byText('button', 'Open').click();
+    await flush();
+    assert.equal(env.rows.children.length, 2);
+    assert.deepEqual(updates, [{ id: 'f-1', action: 'false_positive' }, { id: 'f-1', action: 'reopen' }]);
+});
+
+test('a failed false positive update leaves the finding available for retry', async (t) => {
+    const env = setup(t, { callMonitor: async (name) => {
+        if (name === 'security_monitor_findings_list') return { findings: [finding()] };
+        throw new Error('Permission denied');
+    } });
+    await select(env);
+    await env.detail.byText('button', 'Mark as false positive').click();
+    assert.match(env.statuses.at(-1), /not saved.*Permission denied/);
+    assert.equal(env.view.selected().status, 'open');
+    assert.equal(env.detail.byText('button', 'Mark as false positive').disabled, false);
 });
 
 test('one finding expands across all columns directly after its row and a second click collapses it', async (t) => {

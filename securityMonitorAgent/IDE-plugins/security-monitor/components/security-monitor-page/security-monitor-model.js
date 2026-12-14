@@ -34,6 +34,43 @@ export function displaySafe(value, maxLength = 8_192) {
     return clipped ? `${result} …` : result;
 }
 
+// R7 uses the observations saved at detection. The normal list can change afterwards.
+export function programNameAlert(finding) {
+    if (finding.rule !== 'R7') return null;
+    const { facts, program } = finding;
+    const outside = facts.reasons.includes('system-name-outside-system-directory');
+    const moved = facts.reasons.includes('known-name-other-path');
+    const changed = facts.reasons.includes('known-name-other-fingerprint');
+    const labels = [];
+    const reasons = [];
+    const evidence = [];
+    if (outside) {
+        labels.push('System command outside standard folders');
+        reasons.push('The program used a system command name but ran outside the standard system folders. This can happen with a bundled interpreter or virtual environment.');
+    }
+    if (moved) {
+        labels.push('Known program name at a different path');
+        reasons.push('This agent had seen the same program name before, but none of its recorded executable paths matched this one.');
+    }
+    if (changed) {
+        labels.push('Known program name with a different SHA-256');
+        reasons.push('The executable’s SHA-256 differed from all fingerprints recorded for this name on this agent.');
+    }
+    if (!reasons.length) reasons.push('R7 checks program names against system folders and previously observed paths and fingerprints. The exact reason was not recorded.');
+    const names = facts.names.length ? facts.names.join(', ') : program.name;
+    if (names) evidence.push(['Program name', names]);
+    if (outside || moved) {
+        const path = facts.path || program.exe.path;
+        evidence.push(['Observed path', path || (program.exe.pathWithheld ? 'Withheld by Ploinky' : 'Unavailable'), { id: Boolean(path) }]);
+    }
+    if (changed) evidence.push(['Observed SHA-256', facts.sha256 || program.exe.sha256, { id: true }]);
+    for (const sample of facts.comparisons) {
+        if (moved && sample.knownPath) evidence.push([`Earlier path for ${sample.name}`, sample.knownPath, { id: true }]);
+        if (changed && sample.knownSha256) evidence.push([`Earlier SHA-256 for ${sample.name}`, sample.knownSha256, { id: true }]);
+    }
+    return { title: labels.join(' · ') || finding.title, explanation: reasons.join(' '), evidence };
+}
+
 export function formatTime(value) {
     if (value === null || value === undefined || value === '') return '—';
     const date = new Date(value);

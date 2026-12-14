@@ -4,17 +4,26 @@ import {
 import { agentLabel, button, clear, el, factList } from './security-monitor-dom.js';
 import {
     STOP_MESSAGES, agentDisplayName, compareFindings, describeFacts, displaySafe, formatTime,
-    scanFacts, stopEligibility, stopOutcomeMessage, stopState,
+    programNameAlert, scanFacts, stopEligibility, stopOutcomeMessage, stopState,
 } from './security-monitor-model.js';
 import { runStop } from './security-monitor-stop.js';
 
 const POLL_INTERVAL_MS = 10_000;
-const FILTER_LABELS = Object.freeze({ open: 'Open', acknowledged: 'Acknowledged', dismissed: 'Dismissed' });
+const STATUS_LABELS = Object.freeze({ open: 'Open', acknowledged: 'Acknowledged', dismissed: 'Dismissed', false_positive: 'False positive' });
+const FILTER_LABELS = Object.freeze({ ...STATUS_LABELS, false_positive: 'False positives' });
+const ACTION_MESSAGES = Object.freeze({
+    acknowledge: 'Finding acknowledged.',
+    dismiss: 'Finding dismissed.',
+    false_positive: 'Finding marked as a false positive.',
+    reopen: 'Finding reopened.',
+    note: 'Note added.',
+});
 const LOAD_FAILED = 'Findings could not be loaded. Retrying automatically.';
 const EMPTY = Object.freeze({
     open: 'No open findings.',
     acknowledged: 'No acknowledged findings.',
     dismissed: 'No dismissed findings.',
+    false_positive: 'No false positives.',
 });
 
 function role(root, name) {
@@ -100,7 +109,8 @@ export class SecurityMonitorFindings {
             this.loadFailed = false;
             this.renderRows();
             this.renderDetail();
-            if (!quiet) this.setStatus(`${this.findings.length} ${FILTER_LABELS[filter].toLowerCase()} finding${this.findings.length === 1 ? '' : 's'}.`);
+            const label = filter === 'false_positive' ? 'false positive' : `${STATUS_LABELS[filter].toLowerCase()} finding`;
+            if (!quiet) this.setStatus(`${this.findings.length} ${label}${this.findings.length === 1 ? '' : 's'}.`);
         } catch (error) {
             if (controller?.signal.aborted) return;
             this.loadFailed = true;
@@ -171,7 +181,7 @@ export class SecurityMonitorFindings {
         return el('tr', { className, data: { findingId: finding.id }, on: { click: toggle } },
             el('td', {}, severityBadge(finding.severity)),
             el('td', {}, el('button', {
-                type: 'button', className: 'sm-link', text: finding.title || finding.program.name || 'Finding',
+                type: 'button', className: 'sm-link', text: programNameAlert(finding)?.title || finding.title || finding.program.name || 'Finding',
                 attrs: { 'aria-expanded': String(selected) },
             }), el('span', { className: 'sm-meta' },
                 finding.rule || '—', finding.program.name ? ' · ' : '', el('span', { className: 'sm-sub', text: finding.program.name }))),
@@ -251,15 +261,20 @@ export class SecurityMonitorFindings {
 
     // One line of the facts an administrator reads first, drawn as a strip of label-over-value cells.
     overview(finding) {
+        const alert = programNameAlert(finding);
         return el('section', { className: 'sm-section sm-overview', data: { section: 'overview' } },
             el('h3', { className: 'sm-visually-hidden', text: 'Overview' }),
             factList([
-                ['Status', FILTER_LABELS[finding.status] || finding.status],
+                ['Status', STATUS_LABELS[finding.status] || finding.status],
                 ['Rule', finding.rule],
                 ['Times seen', String(finding.count)],
                 ['First seen', formatTime(finding.firstAt)],
                 ['Last seen', formatTime(finding.lastAt)],
-            ], 'sm-facts sm-stats'));
+            ], 'sm-facts sm-stats'),
+            alert ? el('section', { className: 'sm-rule-reason', data: { role: 'rule-reason' } },
+                el('h3', { text: 'Why this was flagged' }),
+                el('p', { text: alert.explanation }),
+                factList(alert.evidence)) : null);
     }
 
     programSection(finding) {
@@ -342,8 +357,12 @@ export class SecurityMonitorFindings {
     actions(finding) {
         const busy = this.busy.has(finding.id);
         return el('section', { className: 'sm-actions', data: { section: 'actions' } },
+            finding.status !== 'open' ? button('Reopen', () => this.update(finding, 'reopen'), { disabled: busy }) : null,
             finding.status !== 'acknowledged' ? button('Acknowledge', () => this.update(finding, 'acknowledge'), { disabled: busy }) : null,
-            finding.status !== 'dismissed' ? button('Dismiss', () => this.update(finding, 'dismiss'), { disabled: busy }) : null);
+            finding.status !== 'dismissed' ? button('Dismiss', () => this.update(finding, 'dismiss'), { disabled: busy }) : null,
+            finding.status !== 'false_positive' ? button('Mark as false positive', () => this.update(finding, 'false_positive'), {
+                disabled: busy, attrs: { title: 'Move this finding to False positives. Monitoring stays on.' },
+            }) : null);
     }
 
     async update(finding, action, extra = {}) {
@@ -354,7 +373,7 @@ export class SecurityMonitorFindings {
         try {
             await this.callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, action, extra));
             if (action === 'note') this.drafts.delete(finding.id);
-            this.setStatus(action === 'note' ? 'Note added.' : `Finding ${action === 'dismiss' ? 'dismissed' : 'acknowledged'}.`);
+            this.setStatus(ACTION_MESSAGES[action]);
         } catch (error) {
             this.setStatus(`The change was not saved: ${displaySafe(error?.message, 200) || 'the monitor did not answer.'}`);
         } finally {

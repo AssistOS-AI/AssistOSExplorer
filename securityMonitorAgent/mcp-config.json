@@ -51,6 +51,7 @@
               "open",
               "acknowledged",
               "dismissed",
+              "false_positive",
               "all"
             ]
           },
@@ -123,7 +124,7 @@
     {
       "name": "security_monitor_finding_update",
       "title": "Security Monitor Finding Update",
-      "description": "Acknowledge, dismiss, reopen or add a note to a finding, or record a stop request and its outcome.",
+      "description": "Acknowledge, dismiss, flag as a false positive, reopen or add a note to a finding, or record a stop request and its outcome.",
       "command": "sh",
       "args": [
         "tools/security_monitor_tool.sh"
@@ -142,6 +143,7 @@
             "enum": [
               "acknowledge",
               "dismiss",
+              "false_positive",
               "reopen",
               "note",
               "stop_requested",

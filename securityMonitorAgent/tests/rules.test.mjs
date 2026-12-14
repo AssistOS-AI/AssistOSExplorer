@@ -158,9 +158,62 @@ test('R7(a): a second program of a known name from another path raises High (a s
     const second = evaluateRecordRules(program({ name: 'node', cmd: { text: 'node app.js' }, exe: { path: '/home/app/node' } }), ctx);
     assert.deepEqual(ruleIds(second), ['R7']);
     assert.equal(second[0].severity, SEVERITY.HIGH);
+    assert.deepEqual(second[0].facts.comparisons, [{ name: 'node', knownPath: '/usr/local/bin/node' }]);
     assert.deepEqual(evaluateRecordRules(program({ name: 'node', cmd: { text: 'node app.js' }, exe: { path: '/usr/local/bin/node' } }), ctx), []);
     const other = { ...strict, knownByName: (name) => (name === 'tool' ? [{ exePath: '/opt/tool', exeSha256: null }] : []) };
     assert.equal(only(evaluateRecordRules(program({ name: 'tool', cmd: { text: 'tool' }, exe: { path: '/opt/tool2/tool' } }), other), 'R7').length, 1);
+});
+
+test('R7 skips only a verified copy of the same system executable at another system path', () => {
+    const hash = 'a'.repeat(64);
+    const known = { agent: 'repo/agent', name: 'git', exePath: '/usr/bin/git', exeSha256: hash, key: `repo/agent|exe=sha256:${hash}|script=none` };
+    const ctx = { ...strict, knownByName: name => name === 'git' ? [known] : [] };
+    const file = { path: '/usr/lib/git-core/git', fingerprint: { sha256: hash } };
+    const git = (exe = {}, overrides = {}) => program({ name: 'git', cmd: { text: 'git remote-https' }, exe: { ...file, ...exe }, ...overrides });
+    const flagged = (p, context = ctx) => {
+        const [hit] = only(evaluateRecordRules(p, context), 'R7');
+        assert.equal(hit?.severity, 'high', JSON.stringify(p.exe));
+        assert.ok(hit.facts.reasons.includes('known-name-other-path'));
+    };
+    assert.deepEqual(evaluateRecordRules(git(), ctx), []);
+    assert.deepEqual(evaluateRecordRules(git(), { ...ctx, mode: 'relaxed' }), []);
+    for (const sha256 of [undefined, null, '', 'not-a-hash', 'a'.repeat(63), 'a'.repeat(65), 'z'.repeat(64), 'b'.repeat(64)]) {
+        flagged(git({ fingerprint: { sha256 } }));
+    }
+    for (const exe of [
+        { fingerprint: { unavailable: 'restricted' } }, { fingerprint: { sha256: hash, unavailable: 'restricted' } },
+        { path: '/opt/git' }, { path: '/usr/lib2/git' }, { path: '/usr/lib/../../tmp/git' }, { path: '/usr/lib/other' },
+        { pathWithheld: true }, { memory: true }, { deleted: true }, { dirWorldWritable: true }, { dirWorldWritable: null },
+        { location: 'other' }, { location: undefined },
+    ]) flagged(git(exe));
+    for (const script of [null, { status: 'found', path: '/srv/app.js' }, { status: 'unreadable' }, { status: 'none', path: '/tmp/x' }]) {
+        flagged(git({}, { script }));
+    }
+    for (const change of [
+        { exePath: '/opt/git' }, { exePath: '/usr/lib/../../tmp/git' }, { exePath: '/usr/bin/other' },
+        { exeSha256: null }, { scriptPath: '/code/file' }, { scriptSha256: hash }, { exeUnavailable: 'restricted' },
+        { agent: 'repo/other' }, { key: undefined }, { key: known.key.replace('script=none', 'script=withheld') },
+    ]) flagged(git(), { ...ctx, knownByName: () => [{ ...known, ...change }] });
+    const split = [{ ...known, exeSha256: 'b'.repeat(64) }, { ...known, exePath: '/opt/git' }];
+    flagged(git(), { ...ctx, knownByName: () => split });
+    const bad = { ...ctx, knownBad: new Set([hash]) };
+    flagged(git(), bad);
+    assert.deepEqual(ruleIds(evaluateFingerprintRules(git(), 'exe', hash, bad)), ['R9']);
+    assert.deepEqual(ruleIds(evaluateRecordRules(git({}, { signals: { overLimit: true } }), ctx)), ['cmdline-over-limit']);
+    const alias = git({}, { cmd: { text: 'other' } });
+    const [remaining] = only(evaluateRecordRules(alias, { ...ctx, knownByName: () => [known] }), 'R7');
+    assert.deepEqual(remaining.facts.names, ['other']);
+});
+
+test('R7 keeps unverified nested env and virtual-environment Python launches visible', () => {
+    for (const ctx of [strict, relaxedCtx]) {
+        const env = program({ name: 'env', nested: true, cmd: { text: '/usr/bin/env node' },
+            exe: { path: '/usr/lib/cargo/bin/coreutils/env', location: 'other' }, script: { status: 'found', path: '/opt/bin/supergateway' } });
+        const python = program({ name: 'python', cmd: { text: 'python worker.py' },
+            exe: { path: '/opt/audio/venv/bin/python', fingerprint: { unavailable: 'restricted' } } });
+        assert.deepEqual(only(evaluateRecordRules(env, { ...ctx, knownByName: () => [{ exePath: '/usr/bin/env' }] }), 'R7')[0].facts.reasons, ['known-name-other-path']);
+        assert.deepEqual(only(evaluateRecordRules(python, ctx), 'R7')[0].facts.reasons, ['system-name-outside-system-directory']);
+    }
 });
 
 test('R7(a): a learned known-program entry with an empty or null exePath never counts as another path', () => {
@@ -190,10 +243,20 @@ test('R7(a) by fingerprint: a known name with other fingerprints raises High; th
     const hits = evaluateFingerprintRules(p, 'exe', 'bb', ctx);
     assert.deepEqual(ruleIds(hits), ['R7']);
     assert.equal(hits[0].severity, SEVERITY.HIGH);
+    assert.deepEqual(hits[0].facts.comparisons, [{ name: 'node', knownSha256: 'aa' }]);
     assert.deepEqual(evaluateFingerprintRules(p, 'exe', 'aa', ctx), []);
     assert.deepEqual(evaluateFingerprintRules(p, 'script', 'bb', ctx), []);
     assert.deepEqual(evaluateFingerprintRules(p, 'exe', 'bb', { ...strict, knownByName: () => [{ exePath: '/x', exeSha256: null }] }), []);
     assert.deepEqual(evaluateFingerprintRules(p, 'exe', 'bb', strict), []);
+});
+
+test('R7 comparisons retain one checked example per mismatched claimed name', () => {
+    const ctx = { ...strict, knownByName: (name) => [{ exePath: `/known/${name}`, exeSha256: `${name}-hash` }, { exePath: `/other/${name}`, exeSha256: 'other' }] };
+    const p = program({ name: 'first', cmd: { text: 'second arg' }, exe: { path: '/actual/tool' } });
+    const pathHit = evaluateRecordRules(p, ctx)[0];
+    assert.deepEqual(pathHit.facts.comparisons, [{ name: 'second', knownPath: '/known/second' }, { name: 'tool', knownPath: '/known/tool' }]);
+    const fingerprintHit = evaluateFingerprintRules(p, 'exe', 'actual-hash', ctx)[0];
+    assert.deepEqual(fingerprintHit.facts.comparisons, [{ name: 'second', knownSha256: 'second-hash' }, { name: 'tool', knownSha256: 'tool-hash' }]);
 });
 
 test('R9: a known-bad fingerprint raises High for the executable and for the script', () => {

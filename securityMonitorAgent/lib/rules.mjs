@@ -1,8 +1,10 @@
 // Fixed rules of the Security Monitor (plan 4.3). Pure functions: no I/O, no clock, no environment, no database.
 // Input is a stream Program object exactly as published; everything else arrives in `ctx`.
-// ctx = { mode, ownerKind, exceptions: Set<ruleId>, knownByName(name) -> [{ exePath, exeSha256 }], knownBad: Set<sha256>, r6Enabled }
+// ctx = { mode, ownerKind, exceptions: Set<ruleId>, knownByName(name) -> learned rows for this agent, knownBad: Set<sha256>, r6Enabled }
 // Hit = { rule, severity, title, facts }. Names and command lines are attacker-chosen text: a match raises a hit, and no
 // rule treats a familiar name as proof of innocence.
+
+import { programKey } from './baseline.mjs';
 
 export const SEVERITY = Object.freeze({ HIGH: 'high', MEDIUM: 'medium', LOW: 'low' });
 
@@ -154,12 +156,30 @@ function ruleR4(program) {
     return [hit('R4', SEVERITY.MEDIUM, 'Download or decode piped into a shell', { downloadTool: signals.downloadTool === true, base64Decode: signals.base64Decode === true, pipeToShell: true })];
 }
 
+// A distribution may install the same binary at two system paths. The learned path,
+// executable digest and script-free identity must all come from the same observation.
+function identicalSystemBinary(program, name, path, known, ctx) {
+    const { exe, script, owner } = program;
+    if (owner?.kind !== 'agent' || !owner.agent || exe.location !== 'agent-root' || exe.dirWorldWritable !== false
+        || exe.deleted !== false || exe.memory || exe.pathWithheld || exe.path !== path
+        || !inSystemDirectory(path) || baseName(path) !== name) return false;
+    if (script?.status !== 'none' || script.path || script.pathWithheld || script.fingerprint) return false;
+    const hash = exe.fingerprint?.sha256;
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || exe.fingerprint.unavailable != null
+        || ctx.knownBad?.has?.(hash) !== false) return false;
+    const key = programKey(program);
+    return known.some((entry) => entry.agent === owner.agent && entry.name === name && entry.key === key
+        && entry.exeSha256 === hash && !entry.exeUnavailable && !entry.scriptPath && !entry.scriptSha256 && !entry.scriptUnavailable
+        && normalizePath(entry.exePath) === entry.exePath && inSystemDirectory(entry.exePath) && baseName(entry.exePath) === name);
+}
+
 // (b) needs the executable path; (a), path part, needs the agent's known programs.
 function ruleR7(program, ctx) {
     const names = claimedNames(program);
     const exePath = publishedPath(program?.exe);
     const reasons = [];
     const claimed = new Set();
+    const comparisons = [];
     // Inference from the masking rule (Phase 0 results 5.2): an absolute path made of plain letters, digits and `. _ + , ~ -`
     // is always published, so every executable in a system directory with a system name is published. A withheld path
     // (`path: null, pathWithheld: true`) therefore cannot lie in one of them, and a claimed system name fires (b).
@@ -177,15 +197,17 @@ function ruleR7(program, ctx) {
                 const withPath = Array.isArray(known)
                     ? known.filter((entry) => typeof entry?.exePath === 'string' && entry.exePath.startsWith('/'))
                     : [];
-                if (withPath.length > 0 && !withPath.some((entry) => entry.exePath === exePath)) {
+                if (withPath.length > 0 && !withPath.some((entry) => entry.exePath === exePath)
+                    && !identicalSystemBinary(program, name, exePath, withPath, ctx)) {
                     reasons.push('known-name-other-path');
                     claimed.add(name);
+                    comparisons.push({ name, knownPath: withPath[0].exePath });
                 }
             }
         }
     }
     if (claimed.size === 0) return [];
-    return [hit('R7', SEVERITY.HIGH, 'Program claims the name of a system or known program', { names: [...claimed].sort(), reasons: [...new Set(reasons)].sort(), path: exePath })];
+    return [hit('R7', SEVERITY.HIGH, 'Program claims the name of a system or known program', { names: [...claimed].sort(), reasons: [...new Set(reasons)].sort(), path: exePath, ...(comparisons.length ? { comparisons } : {}) })];
 }
 
 function ruleR10(program, ctx) {
@@ -228,12 +250,16 @@ export function evaluateFingerprintRules(program, which, sha256, ctx) {
     }
     if (which === 'exe' && enabled(ctx, 'R7') && typeof ctx?.knownByName === 'function') {
         const claimed = [];
+        const comparisons = [];
         for (const name of claimedNames(program)) {
             const withFingerprint = (ctx.knownByName(name) || []).filter((entry) => typeof entry?.exeSha256 === 'string' && entry.exeSha256 !== '');
-            if (withFingerprint.length > 0 && !withFingerprint.some((entry) => entry.exeSha256 === sha256)) claimed.push(name);
+            if (withFingerprint.length > 0 && !withFingerprint.some((entry) => entry.exeSha256 === sha256)) {
+                claimed.push(name);
+                comparisons.push({ name, knownSha256: withFingerprint[0].exeSha256 });
+            }
         }
         if (claimed.length > 0) {
-            hits.push(hit('R7', SEVERITY.HIGH, 'Program claims the name of a system or known program', { names: claimed.sort(), reasons: ['known-name-other-fingerprint'], sha256 }));
+            hits.push(hit('R7', SEVERITY.HIGH, 'Program claims the name of a system or known program', { names: claimed.sort(), reasons: ['known-name-other-fingerprint'], sha256, comparisons }));
         }
     }
     return hits;

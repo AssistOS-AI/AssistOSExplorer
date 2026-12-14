@@ -1,4 +1,4 @@
-// Findings tools: list, get, and the actions an administrator takes on one (acknowledge, dismiss, note, and the two
+// Findings tools: list, get, and the actions an administrator takes on one (acknowledge, dismiss, flag, note, and the two
 // records of the stop button). Every mutation writes its audit row, with the administrator's verified identity, in the
 // same transaction and before the answer.
 import { randomUUID } from 'node:crypto';
@@ -6,7 +6,7 @@ import { fail } from '../errors.mjs';
 import { SELF_AGENT } from '../settings.mjs';
 import { parseFindingId } from '../store.mjs';
 
-export const FINDING_STATUSES = Object.freeze(['open', 'acknowledged', 'dismissed']);
+export const FINDING_STATUSES = Object.freeze(['open', 'acknowledged', 'dismissed', 'false_positive']);
 export const SEVERITIES = Object.freeze(['high', 'medium', 'low']);
 export const STOP_OUTCOMES = Object.freeze(['disabled', 'stale_target', 'instance_not_found', 'refused', 'no_answer', 'not_sent']);
 // No stop button (and no stop record) for these (plan 4.4): disabling them takes down sign-in, the page or the monitor.
@@ -31,7 +31,7 @@ function limitOf(value, fallback = 200) {
 export function findingsList(args, ctx) {
     const filter = { limit: limitOf(args.limit) };
     if (args.status !== undefined && args.status !== null && args.status !== 'all') {
-        if (!FINDING_STATUSES.includes(args.status)) throw fail('bad_request', 'status must be open, acknowledged or dismissed.');
+        if (!FINDING_STATUSES.includes(args.status)) throw fail('bad_request', 'status must be open, acknowledged, dismissed or false_positive.');
         filter.status = args.status;
     }
     if (args.severity !== undefined) {
@@ -70,6 +70,9 @@ export function findingUpdate(args, ctx) {
                 break;
             case 'dismiss':
                 store.setFindingStatus(id, 'dismissed');
+                break;
+            case 'false_positive':
+                store.setFindingStatus(id, 'false_positive');
                 break;
             case 'reopen':
                 store.setFindingStatus(id, 'open');

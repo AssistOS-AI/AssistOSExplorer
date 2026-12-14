@@ -118,7 +118,7 @@ test('status: no e-mail or notifier state, no e-mail banner, and the open findin
     core.store.setFindingStatus(acknowledged.id, 'acknowledged');
     const { status } = await call('security_monitor_status_get');
     assert.deepEqual(status.openFindings, { high: 2, medium: 1, low: 1 }, 'only open findings count');
-    assert.deepEqual(status.findings, { open: 4, acknowledged: 1, dismissed: 1 });
+    assert.deepEqual(status.findings, { open: 4, acknowledged: 1, dismissed: 1, false_positive: 0 });
     assert.equal('email' in status || 'notifier' in status, false);
     assert.equal(status.banners.some((banner) => /^email/.test(banner.code)), false);
     assert.doesNotMatch(JSON.stringify(status), /e-?mail|csv ?mail|notif/i);

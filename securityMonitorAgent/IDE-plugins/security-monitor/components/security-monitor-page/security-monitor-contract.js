@@ -19,7 +19,7 @@ export const TOOLS = Object.freeze({
     aiModelsList: 'security_monitor_ai_models_list',
 });
 
-export const FINDING_STATUSES = Object.freeze(['open', 'acknowledged', 'dismissed']);
+export const FINDING_STATUSES = Object.freeze(['open', 'acknowledged', 'dismissed', 'false_positive']);
 export const FINDINGS_LIMIT = 500;
 export const NOTE_MAX_LENGTH = 2_000;
 
@@ -118,6 +118,7 @@ function normalizeNote(raw) {
 
 export function normalizeFinding(raw) {
     const finding = object(raw);
+    const facts = object(finding.facts);
     const program = object(finding.program);
     const cmd = object(program.cmd);
     const owner = object(finding.owner);
@@ -128,6 +129,15 @@ export function normalizeFinding(raw) {
         severity: text(finding.severity),
         status: text(finding.status),
         title: text(finding.title),
+        facts: {
+            names: list(facts.names).slice(0, 2).map(text).filter(Boolean),
+            reasons: list(facts.reasons).filter((reason) => typeof reason === 'string'),
+            path: text(facts.path),
+            sha256: text(facts.sha256),
+            comparisons: list(facts.comparisons).slice(0, 2).map((item) => ({
+                name: text(item?.name), knownPath: text(item?.knownPath), knownSha256: text(item?.knownSha256),
+            })),
+        },
         count: number(finding.count) ?? 1,
         firstAt: finding.firstAt ?? null,
         lastAt: finding.lastAt ?? null,

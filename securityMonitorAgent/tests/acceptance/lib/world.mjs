@@ -184,7 +184,7 @@ export function createWorld({ config, box, ploinky }) {
         },
         async allFindings(session) {
             const all = [];
-            for (const status of ['open', 'acknowledged', 'dismissed']) all.push(...await world.findings(session, status));
+            for (const status of ['open', 'acknowledged', 'dismissed', 'false_positive']) all.push(...await world.findings(session, status));
             return all;
         },
         async status(session) {

@@ -3,6 +3,7 @@
 // findings by severity, which the account-menu entry shows as the alert indicator. E-mail alerts are deferred (owner
 // decision 2026-12-11): the answer has no e-mail or notifier state.
 import { MS_DAY } from '../settings.mjs';
+import { FINDING_STATUSES } from './findings.mjs';
 import { scannerHealth } from './scanner.mjs';
 
 export const STALE_STREAM_MS = 15_000;
@@ -92,7 +93,7 @@ export function statusGet(_args, ctx) {
             ai,
             ruleSetVersion: scanner.ruleSetVersion ?? ctx.ruleSetVersion ?? '',
             scanner,
-            findings: { open: store.countFindings('open'), acknowledged: store.countFindings('acknowledged'), dismissed: store.countFindings('dismissed') },
+            findings: Object.fromEntries(FINDING_STATUSES.map((status) => [status, store.countFindings(status)])),
             // Open findings by severity: the alert indicator of the account-menu entry shows the High count.
             openFindings: store.countOpenFindingsBySeverity(),
             learning: agents.filter((agent) => Number(agent.learningUntil) > at).map((agent) => ({ agent: agent.agent, until: agent.learningUntil })),

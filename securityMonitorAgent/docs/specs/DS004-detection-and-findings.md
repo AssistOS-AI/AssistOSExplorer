@@ -31,13 +31,19 @@ The rules in `lib/rules.mjs` must be pure and must apply to every record, also d
 | R4 | A download tool or base64 decoding together with a pipe into a shell. | Medium |
 | R5 | A never-seen program among Ploinky's own, or an owner that could not be determined. Decided by the normal list. | Medium |
 | R6 | A program outside the normal list used at least 240 CPU seconds in the last 300 seconds. Can be switched off per agent. | High |
-| R7 | The program claims the name of a known program under another path or fingerprint, or a system name from outside a system directory. | High |
+| R7 | A known name has a different executable path or fingerprint, or a system name appears outside a system directory. Only the verified system copy described below is exempt from the path comparison. | High |
 | R8 | A YARA match on the executable or the script. | High |
 | R9 | A fingerprint on the known-bad list. | High |
 | R10 | A `/dev/tcp` redirection or a listener that executes a program. | High, Medium in relaxed mode |
 | memory-executable | The program runs from a memory file. | High |
 | cmdline-over-limit | The command line is longer than Ploinky reads. | Medium |
 | arguments-rewritten | A program rewrote its own arguments more than ten times. | Medium |
+
+### R7 comparisons
+
+For each claimed name, R7 skips the alternate-path finding only when the observed file and one entry on that agent's [normal list](wiki.html#definition-normal-list) have the same valid, lowercase SHA-256, the same executable basename as the claim and canonical absolute paths under standard system directories. The learned path, fingerprint and script-free identity must belong to the same entry. The observed executable must be in the agent root with a directory confirmed to be non-world-writable. Deleted, memory-backed and withheld files, known-bad hashes, scripts and incomplete evidence cannot qualify.
+
+An unverified comparison stays available for manual review. A late hash cannot close a finding. The exception leaves other claimed names, other rules, normal-list decisions and scanner requests unchanged. R7 records the reason codes and one earlier path or fingerprint per mismatched known name when the finding is created. The page uses that evidence to explain the original comparison even if the learned list changes later.
 
 ### Normal list and learning
 
@@ -71,7 +77,7 @@ The opinion must follow DS001. It must be requested for a program finding below 
 
 ### Finding
 
-A finding must have an id (a decimal integer), agent (a qualified reference, `ploinky` or `unknown`), rule, severity, status (open, acknowledged or dismissed), title, count, first and last time, the program, its owner, an optional scan result, an optional AI opinion, notes and a stop record. Its dedupe key is the agent, the rule and the program key, or the entry's subject. The notable health rules are `foreign-grant-holder`, `foreign-policy`, `monitor-storage-nearly-full`, `too-many-programs` and `disabled-agent-running`. The security findings `foreign-grant-holder` (including a holder that disappears and returns), `foreign-policy` (one count per distinct revision), `disabled-agent-running` and `monitor-storage-nearly-full` (database and scanner evidence storage) must reopen a closed finding when they recur as a new event, and a repeat of a program rule must only update the count.
+A finding must have an id (a decimal integer), agent (a qualified reference, `ploinky` or `unknown`), rule, severity, status (`open`, `acknowledged`, `dismissed` or `false_positive`), title, count, first and last time, the program, its owner, an optional scan result, an optional AI opinion, notes and a stop record. Its dedupe key is the agent, the rule and the program key, or the entry's subject. The notable health rules are `foreign-grant-holder`, `foreign-policy`, `monitor-storage-nearly-full`, `too-many-programs` and `disabled-agent-running`. The security findings `foreign-grant-holder` (including a holder that disappears and returns), `foreign-policy` (one count per distinct revision), `disabled-agent-running` and `monitor-storage-nearly-full` (database and scanner evidence storage) must reopen a closed finding when they recur as a new event, and a repeat of a program rule must only update the count.
 
 ### File coverage blockers
 

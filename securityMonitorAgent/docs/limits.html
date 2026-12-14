@@ -27,6 +27,7 @@
 <tr><td>No network view</td><td>The inventory carries no network connections. Environment variables are never reported.</td></tr>
 <tr><td>Evidence deletion can fail</td><td>Filesystem errors are reported and the copy remains accounted for so deletion can be retried.</td></tr>
 <tr><td>YARA finds known families only</td><td>The scanner is YARA-X with a pinned rule package. No other scanner, dependency scan or image scan exists in this version.</td></tr>
+<tr><td>A familiar name can refer to several files</td><td>Virtual environments and nested containers can use different executable paths. Without a verified fingerprint, the monitor leaves a path mismatch for review. Marking one finding as a false positive does not change the detection rules.</td></tr>
 <tr><td>Nothing is stopped automatically</td><td>An intruder runs until an administrator reacts. The stop button disables the whole agent, so its service is down until an administrator enables it again.</td></tr>
 <tr><td>A stopped agent can come back without an administrator</td><td>A whole-workspace start, restart or update enables default agents again. The monitor reports it.</td></tr>
 <tr><td>An agent with a writable workspace mount can change another agent's source, including the monitor's</td><td>This is how Ploinky mounts the workspace today. The monitor reports changed programs, but only after they run.</td></tr>

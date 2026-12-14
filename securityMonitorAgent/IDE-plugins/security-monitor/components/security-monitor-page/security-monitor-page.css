@@ -423,6 +423,16 @@ security-monitor-page .sm-detail-head + .sm-overview {
   border-top: 0;
 }
 
+security-monitor-page .sm-rule-reason {
+  margin-top: var(--space-md);
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-rule-reason p {
+  margin: 0 0 var(--space-sm);
+  line-height: var(--line-relaxed);
+}
+
 security-monitor-page .sm-section h3 {
   margin: 0 0 var(--space-sm);
   color: var(--text-soft);

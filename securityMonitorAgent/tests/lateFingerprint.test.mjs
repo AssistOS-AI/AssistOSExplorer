@@ -43,6 +43,46 @@ async function rig(t, { scans = null, maxProvisional } = {}) {
 const pathKey = `${AGENT}|exe=path:${EXE}|script=none`;
 const shaKey = (sha) => `${AGENT}|exe=sha256:${sha}|script=none`;
 
+test('verified system alias with a timely identical fingerprint stays quiet and is scanned on repeat', async (t) => {
+    const requests = [];
+    const w = await rig(t, { scans: { request: (r) => { requests.push([r.which, r.program.exe.path, r.program.exe.fingerprint?.sha256]); return { events: [] }; } } });
+    w.feed([w.stream.started(program(200, { name: 'git', exe: '/usr/bin/git', fingerprint: SHA_A }))]);
+    w.endLearning();
+    for (const pid of [201, 202]) {
+        w.feed([w.stream.started(program(pid, { name: 'git', exe: '/usr/lib/git-core/git', fingerprint: SHA_A }))]);
+        assert.deepEqual(w.store.listFindings({ rule: 'R7' }), []);
+    }
+    assert.ok(requests.some(([which, path, sha]) => which === 'exe' && path === '/usr/lib/git-core/git' && sha === SHA_A));
+});
+
+test('missing, unavailable or late matching fingerprints do not erase an R7 decision', async (t) => {
+    for (const answer of ['missing', 'unavailable', 'late']) {
+        const w = await rig(t);
+        w.feed([w.stream.started(program(210, { name: 'git', exe: '/usr/bin/git', fingerprint: SHA_A }))]);
+        w.endLearning();
+        const alias = program(211, { name: 'git', exe: '/usr/lib/git-core/git' });
+        w.settle(alias);
+        const [finding] = w.store.listFindings({ rule: 'R7' });
+        assert.ok(finding, answer);
+        w.store.setFindingStatus(finding.id, 'false_positive');
+        if (answer === 'unavailable') w.feed([w.stream.unavailable(alias, 'exe', 'restricted')]);
+        if (answer === 'late') w.feed([w.stream.fingerprint(alias, 'exe', SHA_A)]);
+        const after = w.store.getFinding(finding.id);
+        assert.equal(after.status, 'false_positive', answer);
+        assert.equal(after.rule, 'R7', answer);
+    }
+});
+
+test('a same-hash system alias in another agent cannot suppress a different learned fingerprint', async (t) => {
+    const w = await rig(t);
+    const other = 'AchillesIDE/dpuAgent';
+    w.feed([w.stream.started(program(220, { name: 'git', exe: '/usr/bin/git', fingerprint: SHA_A }))]);
+    w.feed([w.stream.started(program(221, { agent: other, name: 'git', exe: '/usr/bin/git', fingerprint: SHA_B }))]);
+    w.endLearning();
+    w.feed([w.stream.started(program(222, { agent: other, name: 'git', exe: '/usr/lib/git-core/git', fingerprint: SHA_A }))]);
+    assert.ok(w.store.listFindings({ rule: 'R7', agent: other }).length > 0);
+});
+
 test('learning, late sha: one row with the sha, no path-only row left, no finding, the scan request carries the sha', async (t) => {
     const requests = [];
     const w = await rig(t, { scans: { request: (request) => { requests.push([request.which, request.program.exe.fingerprint?.sha256 ?? null]); return { events: [] }; } } });

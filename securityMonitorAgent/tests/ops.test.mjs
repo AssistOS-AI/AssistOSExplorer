@@ -8,6 +8,7 @@ import { actorForIpc } from '../lib/admin.mjs';
 import * as baseline from '../lib/baseline.mjs';
 import { IPC_SECRET_ENV, IPC_SOCKET_ENV, callIpc } from '../lib/ipc.mjs';
 import * as rules from '../lib/rules.mjs';
+import { findingUpdate } from '../lib/ops/findings.mjs';
 import { startCore } from '../server/core.mjs';
 import { agentRoot, createClock, grant, sharedInvocationAuth, tempDir } from './helpers.mjs';
 import { asItems, createStream, program } from './streamRecords.mjs';
@@ -98,6 +99,47 @@ test('findings: list with filters, get, acknowledge, dismiss, note; every action
     await assert.rejects(call('security_monitor_finding_update', { id: '9999', action: 'dismiss' }), (error) => error.code === 'not_found');
     await assert.rejects(call('security_monitor_finding_get', { id: 'x' }), (error) => error.code === 'invalid_finding');
     assert.equal((await call('security_monitor_audit_list', {})).entries.length, 3, 'a refused action leaves no audit row');
+});
+
+test('false positive decisions are audited, filterable, reversible, and survive repeated observations', async (t) => {
+    const { core, call, clock } = await open(t);
+    const input = { agent: 'AchillesIDE/dpuAgent', rule: 'R2', key: 'same', severity: 'high', title: 'T', at: clock.now() };
+    const { id } = core.store.upsertFinding(input);
+    await assert.rejects(call('security_monitor_finding_update', { id, action: 'false_positive' }, nonAdmin), { code: 'access_denied' });
+    assert.equal(core.store.getFinding(id).status, 'open');
+    assert.throws(() => findingUpdate({ id, action: 'false_positive' }, { store: core.store, actor: admin, now: clock.now, identity: () => ({ id: 'sso:42', name: 'ana' }), audit: () => { throw new Error('audit failed'); } }), /audit failed/);
+    assert.equal(core.store.getFinding(id).status, 'open', 'audit failure rolls back the status');
+    assert.equal(core.store.listAudit({}).length, 0);
+    assert.equal((await call('security_monitor_finding_update', { id, action: 'false_positive' })).finding.status, 'false_positive');
+    const audit = (await call('security_monitor_audit_list', { action: 'finding.false_positive' })).entries;
+    assert.deepEqual(audit.map((entry) => [entry.actor.id, entry.actor.name, entry.subject]), [['sso:42', 'ana', id]]);
+    clock.advance(1000);
+    core.store.upsertFinding({ ...input, at: clock.now() });
+    const saved = (await call('security_monitor_finding_get', { id })).finding;
+    assert.deepEqual([saved.status, saved.count, saved.severity], ['false_positive', 2, 'high']);
+    assert.deepEqual((await call('security_monitor_findings_list', { status: 'false_positive', severity: 'high' })).findings.map((item) => item.id), [id]);
+    assert.equal((await call('security_monitor_findings_list', { status: 'open' })).count, 0);
+    const status = (await call('security_monitor_status_get')).status;
+    assert.equal(status.findings.false_positive, 1);
+    assert.deepEqual(status.openFindings, { high: 0, medium: 0, low: 0 });
+    assert.equal((await call('security_monitor_finding_update', { id, action: 'reopen' })).finding.status, 'open');
+    assert.equal((await call('security_monitor_status_get')).status.openFindings.high, 1);
+});
+
+test('a false positive follows closed-finding event and retention rules', async (t) => {
+    const { core, call, clock } = await open(t);
+    const input = { agent: 'ploinky', rule: 'foreign-policy', key: 'policy', severity: 'high', title: 'T', event: 'one', reopen: true, at: clock.now() };
+    const { id } = core.store.upsertFinding(input);
+    await call('security_monitor_finding_update', { id, action: 'false_positive' });
+    core.store.upsertFinding(input);
+    assert.deepEqual([core.store.getFinding(id).status, core.store.getFinding(id).count], ['false_positive', 2]);
+    core.store.upsertFinding({ ...input, event: 'two' });
+    assert.deepEqual([core.store.getFinding(id).status, core.store.getFinding(id).count], ['open', 3]);
+    await call('security_monitor_finding_update', { id, action: 'false_positive' });
+    const keep = core.store.upsertFinding({ ...input, key: 'open' }).id;
+    core.store.retain({ recordsDays: 1, countersDays: 1, gapsDays: 1, findingsDays: 1, auditDays: 1, evidenceDays: 1 }, clock.now() + 2 * 86400000);
+    assert.equal(core.store.getFinding(id), null);
+    assert.equal(core.store.getFinding(keep).status, 'open');
 });
 
 test('the stop button: the request is recorded before the call, the outcome after it, and none exists for the protected agents', async (t) => {
