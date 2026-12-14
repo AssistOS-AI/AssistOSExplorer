@@ -179,6 +179,10 @@
   ]
 }</code></pre>
 
+                <h3>Component styles</h3>
+                <p>Write <code>:host([hidden])</code> to target the hidden component itself and <code>.row</code> to target its descendants. The <a href="wiki.html#definition-explorer">Explorer</a> registry scopes each selector to the component, including the first rule inside a media query. It preserves keyframe steps and leaves modal stylesheets unchanged.</p>
+                <p>To size a containing dialog, start the selector with <code>dialog</code> and identify the intended host, for example <code>dialog.modal:has(sample-panel)</code>. That selector stays global even inside a media query. Other selectors in the same list keep their own scope. See the <a href="specsLoader.html?spec=DS004-runtime-plugins.md">runtime plugin specification</a> for loading and scoping rules.</p>
+
                 <h3>Application menu contribution</h3>
                 <p>Source: <code>gitAgent/IDE-plugins/git-menu-contributions/config.json</code>.</p>
                 <pre><code>{

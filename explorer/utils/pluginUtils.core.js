@@ -509,29 +509,174 @@ export async function fetchOptionalText(url) {
     return response.text();
 }
 
+// Escapes, quoted strings and unquoted url() values are matched whole, so a
+// comment marker inside them is kept; only real comments reach the
+// replacement. Comments written back to back form a single match.
+const CSS_COMMENTS_AND_LITERALS = /\\[\s\S]|"(?:[^"\\\n\r\f]|\\[\s\S])*"?|'(?:[^'\\\n\r\f]|\\[\s\S])*'?|\burl\(\s*(?:[^\s"'()\\]|\\[\s\S])(?:[^)\\]|\\[\s\S])*\)?|(?:\/\*[\s\S]*?(?:\*\/|$))+/gi;
+const CSS_NAME_CHARACTER = /[\w-]|[^\x00-\x7f]/;
+
+// Removes comments before selectors are scoped: a comment left in a selector
+// would hide a leading tag or :host and could carry commas or braces into it.
+// A comment between two name characters becomes a space, which keeps the
+// tokens on either side apart as the browser's tokenizer does.
+function stripCssComments(cssText) {
+    return cssText.replace(CSS_COMMENTS_AND_LITERALS, (match, offset, source) => {
+        if (!match.startsWith('/*')) {
+            return match;
+        }
+        const before = source[offset - 1] || '';
+        const after = source[offset + match.length] || '';
+        return CSS_NAME_CHARACTER.test(before) && CSS_NAME_CHARACTER.test(after) ? ' ' : '';
+    });
+}
+
+// Use the same literal boundaries for comment removal and structural scanning.
+const CSS_LITERAL = new RegExp(CSS_COMMENTS_AND_LITERALS.source, 'iy');
+const CSS_CLOSERS = { '{': '}', '(': ')', '[': ']' };
+const CSS_RULE_GROUPS = new Set([
+    'media', 'supports', 'container', 'layer', 'scope', 'document', '-moz-document', 'starting-style',
+]);
+
+function skipCssLiteral(css, index) {
+    if (!/[\\'"uU]/.test(css[index])) {
+        return index;
+    }
+    CSS_LITERAL.lastIndex = index;
+    return CSS_LITERAL.test(css) ? CSS_LITERAL.lastIndex : index;
+}
+
+// A delimiter belongs to the current rule only outside strings, escapes,
+// URLs and balanced blocks. Start just after an opener to find its closer.
+function findCssDelimiter(css, start, delimiters) {
+    const closers = [];
+    for (let index = start; index < css.length; index += 1) {
+        const next = skipCssLiteral(css, index);
+        if (next !== index) {
+            index = next - 1;
+            continue;
+        }
+        const character = css[index];
+        if (!closers.length && delimiters.includes(character)) {
+            return index;
+        }
+        if (CSS_CLOSERS[character]) {
+            closers.push(CSS_CLOSERS[character]);
+        } else if (character === closers.at(-1)) {
+            closers.pop();
+        }
+    }
+    return css.length;
+}
+
+function startsWithCssName(text, name) {
+    const next = text[name.length];
+    return text.startsWith(name) && !(next && (next === '\\' || CSS_NAME_CHARACTER.test(next)));
+}
+
+function scopeCssSelector(selector, tag) {
+    // The host can be inside an Explorer dialog. Targeting that outer element
+    // must work at every breakpoint, including in a mixed selector list.
+    let anchored = startsWithCssName(selector, tag) || startsWithCssName(selector, 'dialog');
+    let depth = 0;
+    let mapped = '';
+    let start = 0;
+    for (let index = 0; index < selector.length; index += 1) {
+        const next = skipCssLiteral(selector, index);
+        if (next !== index) {
+            index = next - 1;
+            continue;
+        }
+        if (selector[index] === '[') {
+            index = findCssDelimiter(selector, index + 1, ']');
+            continue;
+        }
+        if (selector[index] === '(') depth += 1;
+        if (selector[index] === ')') depth -= 1;
+        if (selector[index] !== ':') continue;
+
+        const context = selector.startsWith(':host-context(', index);
+        if (!context && !startsWithCssName(selector.slice(index), ':host')) continue;
+
+        // A host inside :not() or one branch of :is() cannot anchor the
+        // whole selector. Keep the outer component prefix in that case.
+        if (depth === 0) anchored = true;
+        mapped += selector.slice(start, index);
+        const open = index + (context ? ':host-context' : ':host').length;
+        if (selector[open] !== '(') {
+            mapped += tag;
+            start = open;
+        } else {
+            const close = findCssDelimiter(selector, open + 1, ')');
+            const argument = selector.slice(open + 1, close).trim();
+            if (context) {
+                mapped += `:is(${argument}) ${tag}`;
+            } else if (/^[.#[:]/.test(argument) && findCssDelimiter(argument, 0, ',') === argument.length) {
+                mapped += tag + argument;
+            } else {
+                mapped += `${tag}:is(${argument})`;
+            }
+            start = close + 1;
+        }
+        index = start - 1;
+    }
+    mapped += selector.slice(start);
+    return anchored ? mapped : `${tag} ${mapped}`;
+}
+
+function scopeCssSelectorList(prelude, tag, firstInGroup) {
+    let changed = false;
+    const selectors = [];
+    let start = 0;
+    while (start < prelude.length) {
+        const comma = findCssDelimiter(prelude, start, ',');
+        const selector = prelude.slice(start, comma).trim();
+        if (selector) {
+            const scoped = scopeCssSelector(selector, tag);
+            if (scoped !== selector) changed = true;
+            selectors.push(scoped);
+        }
+        start = comma + 1;
+    }
+    // The previous scoper copied a group's first rule verbatim. Keep the
+    // original whitespace when that rule already has the right selectors.
+    return firstInGroup && !changed ? prelude : ' ' + selectors.join(', ') + ' ';
+}
+
 export function scopeCssToComponent(cssText, componentName) {
     if (!isNonEmptyString(cssText) || !isNonEmptyString(componentName)) {
         return cssText || '';
     }
     const tag = componentName.trim();
-
-    const scopeSelector = (selector) => {
-        if (!selector) return '';
-        let scoped = selector.trim();
-        if (!scoped) return '';
-        scoped = scoped.replace(/:host\b/g, tag);
-        if (scoped.startsWith(tag) || scoped.startsWith('@')) {
-            return scoped;
+    const css = stripCssComments(cssText);
+    let scoped = '';
+    let start = 0;
+    while (start < css.length) {
+        const end = findCssDelimiter(css, start, '{};');
+        if (css[end] !== '{') {
+            // End of a group, a statement such as @import, or trailing text.
+            scoped += css.slice(start, end + 1);
+            start = end + 1;
+            continue;
         }
-        return `${tag} ${scoped}`;
-    };
+        const raw = css.slice(start, end);
+        const prelude = raw.trim();
+        if (prelude.startsWith('@')) {
+            // Preserve the established spacing after a completed rule.
+            scoped += css[start - 1] === '}' && /^\s/.test(raw) ? ` ${prelude} {` : raw + '{';
+            const name = /^@([\w-]+)/.exec(prelude)?.[1].toLowerCase();
+            if (CSS_RULE_GROUPS.has(name)) {
+                start = end + 1;
+                continue;
+            }
+        } else {
+            scoped += scopeCssSelectorList(raw, tag, css[start - 1] === '{') + '{';
+        }
 
-    return cssText.replace(/(^|})\s*([^{}@][^{}]*)\{/g, (match, prefix, selectorGroup) => {
-        const scopedSelectors = selectorGroup
-            .split(',')
-            .map(scopeSelector)
-            .filter(Boolean)
-            .join(', ');
-        return `${prefix} ${scopedSelectors} {`;
-    });
+        // Copy declarations (including native nesting), keyframes and other
+        // non-group at-rules intact. Only grouping rules restart the scanner.
+        const close = findCssDelimiter(css, end + 1, '}');
+        scoped += css.slice(end + 1, close + 1);
+        start = close + 1;
+    }
+    return scoped;
 }
