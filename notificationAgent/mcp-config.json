@@ -1,0 +1,106 @@
+{
+  "tools": [
+    {
+      "name": "notifications_operation",
+      "description": "Manage notifications for the calling application and its verified user identity.",
+      "command": "node",
+      "args": [
+        "tools/operation.mjs"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 10000,
+      "tags": [
+        "internal"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "publish",
+              "list",
+              "summary",
+              "read",
+              "read-target",
+              "key",
+              "device-status",
+              "subscribe",
+              "unsubscribe"
+            ]
+          },
+          "userId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "href": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "contact": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "keys": {
+            "type": "object",
+            "properties": {
+              "p256dh": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 87
+              },
+              "auth": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 22
+              }
+            },
+            "required": [
+              "p256dh",
+              "auth"
+            ],
+            "additionalProperties": false
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "action",
+          "userId"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

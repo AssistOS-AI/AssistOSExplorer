@@ -1,0 +1,32 @@
+{
+  "name": "notificationAgent",
+  "about": "Application-scoped notification inboxes and optional browser delivery.",
+  "container": "docker.io/assistos/ploinky-node@sha256:accd925fcbf460c1f4c7a5cd9e2d46539c615bbfad2e896cabb7556d8050a669",
+  "start": "sh /Agent/server/AgentServer.sh",
+  "agent": "node /code/server.mjs",
+  "readiness": {
+    "protocol": "mcp"
+  },
+  "routerAccess": {
+    "httpRoutes": [
+      {
+        "path": "/base-agent-additional-server/notificationAgent/3019/*",
+        "access": "public",
+        "cache": "never"
+      }
+    ]
+  },
+  "profiles": {
+    "default": {
+      "openPorts": [
+        "3019:3019"
+      ],
+      "mounts": {
+        "code": "ro"
+      }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
+  }
+}
