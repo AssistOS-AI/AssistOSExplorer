@@ -288,6 +288,7 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .robot-list { display: grid; gap: 12px; }
 .cron-dialog { width: min(840px, calc(100vw - 48px)); height: min(760px, calc(100dvh - 48px)); padding: 0; overflow: hidden; }
 .cron-dialog[open] { display: flex; flex-direction: column; }
+.run-folder-dialog { width: min(640px, calc(100vw - 48px)); height: min(560px, calc(100dvh - 48px)); }
 .cron-dialog .create-robot-heading { flex: 0 0 auto; margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); }
 .cron-dialog .robot-form { display: flex; flex: 1; flex-direction: column; gap: 0; min-height: 0; overflow: hidden; padding: 0; }
 .cron-form-fields { display: grid; flex: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 18px 20px; min-height: 0; padding: 24px; overflow-y: auto; scrollbar-gutter: stable; }
@@ -310,6 +311,8 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .folder-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 16px; font-size: var(--font-sm); }
 .folder-breadcrumbs [aria-current] { color: var(--text); }
 .folder-breadcrumbs .folder-text-action { max-width: 100%; overflow-wrap: anywhere; }
+.run-folder-dialog .folder-breadcrumbs { margin: 12px 0 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-soft); }
+.run-folder-dialog .folder-breadcrumbs > .folder-text-action:first-child { color: var(--accent); font-weight: 600; }
 .folder-toolbar { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .folder-list { list-style: none; margin: 8px 0 0; padding: 0; min-height: 180px; }
 .folder-entry { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 8px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -412,6 +415,16 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .robot-filters input[type="search"] { flex: 0 1 280px; width: 280px; padding: 8px 12px; }
 .robot-filter-field { display: inline-flex; align-items: center; gap: 6px; color: var(--text-soft); font-size: var(--font-sm); }
 .robot-filter-field select { padding: 8px 10px; color: var(--text); background: var(--input-bg); border: 1px solid var(--border-strong); border-radius: var(--radius-md); font: inherit; }
+.workflow-filter { position: relative; min-width: 0; }
+.workflow-filter > button { display: flex; gap: 12px; max-width: 280px; min-width: 160px; justify-content: space-between; }
+#robotWorkflowFilterValue { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-filter-popup { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(340px, calc(100vw - 48px)); padding: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.robot-filters .workflow-filter-popup input[type="search"] { width: 100%; margin-bottom: 6px; }
+#robotWorkflowOptions { max-height: 260px; overflow-y: auto; }
+.workflow-filter-option { padding: 9px 10px; border-radius: var(--radius-md); color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.workflow-filter-option:hover, .workflow-filter-option.active { background: var(--option-hover); }
+.workflow-filter-option[aria-selected="true"] { color: var(--accent); font-weight: 600; }
+.workflow-filter-message { padding: 4px 10px; color: var(--text-soft); }
 .robot-filter-summary { margin: 0 0 8px; color: var(--text-soft); font-size: var(--font-sm); }
 .state-running { color: var(--success); }
 .state-starting { color: var(--warning); }

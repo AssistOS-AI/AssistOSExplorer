@@ -9,6 +9,13 @@ RoboTeam owns controller authorization. RoboWork owns credential-bearing homes a
 
 ## Core Content
 
+### Progressive robot listing
+
+The dashboard requests `GET /api/robots?limit=10&offset=0` and follows `nextOffset` sequentially in batches of ten. Each response includes the registry `total` and a nullable `nextOffset`. Only that page is hydrated and sent to RoboWork for status and login checks; Git credential metadata and execution-history summaries are also limited to that page. Requests without pagination retain the complete listing for existing consumers. Pagination accepts an integer limit from 1 to 100 and a non-negative integer offset; every page retains the same verified access and projection rules. The first page makes the dashboard ready without waiting for later pages or workflow discovery. A loader follows the loaded cards, which remain usable while more arrive. Filters apply to loaded records and update as batches arrive; the count shows the registry total. A failed batch retains earlier cards and offers retry. Refresh and page exit invalidate outstanding list requests.
+
+The Robots tab includes a searchable Can run workflow selector for every authorized viewer. Selecting a workflow keeps only robots listed in its server-derived `compatibleRobotIds`, combined with name, login and coding-agent filters. The selection is stored in the `workflow` URL parameter and cleared by All workflows or Clear filters. Compatibility applies to every loaded batch without requesting all robot status or login data at once. Pending, failed or missing workflow metadata never falls back to showing all robots under an active selection; catalog failure offers retry. The catalog uses the existing authenticated workflow-list route and exposes no additional login or private-home data.
+
+
 ### Robot execution authority
 
 Every RoboWork tool requires the exact AgentServer-verified RoboTeam identity acting for itself, without user delegation. Robot code receives no Ploinky environment copy or signing credential. Run callback capabilities authorize only the current run and the controller's bounded allowlist. Filesystem masks, a narrowed ALA host view, private procfs and private pasta networks prevent direct sibling-home and service-loopback access. Explicit loopback MCP endpoints on RoboTeam or RoboWork are unreachable; only a run's own GUI MCP port is forwarded. A workflow prompt can indirectly influence another robot. An administrator's plain RoboWork terminal can access every home.

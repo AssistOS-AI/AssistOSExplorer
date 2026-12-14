@@ -34,11 +34,25 @@ test('the card summary appears only for robots with a login', () => {
 test('filters survive in the dashboard URL beside other parameters', () => {
     const url = writeRobotFilters('https://ws.test/rt/?tab=cron-jobs', filters({ query: ' neirmail ', login: 'none', agent: 'opencode' }));
     assert.equal(url.search, '?tab=cron-jobs&q=neirmail&login=none&agent=opencode');
-    assert.deepEqual(readRobotFilters(url.search), { query: 'neirmail', login: 'none', agent: 'opencode' });
-    assert.deepEqual(readRobotFilters('?login=everyone&agent=gpt'), { query: '', login: '', agent: '' });
+    assert.deepEqual(readRobotFilters(url.search), { query: 'neirmail', login: 'none', agent: 'opencode', workflow: '' });
+    assert.deepEqual(readRobotFilters('?login=everyone&agent=gpt'), { query: '', login: '', agent: '', workflow: '' });
     assert.equal(writeRobotFilters(url, filters({})).search, '?tab=cron-jobs');
     assert.equal(filtersActive(filters({})), false);
     assert.equal(filtersActive(filters({ agent: 'pi' })), true);
+});
+
+test('workflow compatibility combines with other filters and persists through reload', () => {
+    const workflows = [{ id: 'daily-report', compatibleRobotIds: [robots[0].id, robots[2].id] }];
+    const selected = filters({ workflow: 'daily-report', login: 'claude', agent: 'opencode' });
+    assert.deepEqual(names(filterRobots(robots, selected, workflows)), ['ana@example.com']);
+    assert.deepEqual(filterRobots(robots, selected), [], 'pending or unavailable workflows never show incompatible robots');
+    assert.deepEqual(filterRobots(robots, filters({ workflow: 'deleted' }), workflows), []);
+    assert.deepEqual(filterRobots(robots, filters({ workflow: 'daily-report' }), [{ id: 'daily-report', compatibleRobotIds: [] }]), []);
+    const url = writeRobotFilters('https://ws.test/rt/?tab=robots', selected);
+    assert.deepEqual(readRobotFilters(url.search), selected);
+    assert.equal(filtersActive(filters({ workflow: 'daily-report' })), true);
+    assert.equal(readRobotFilters('?workflow=../private').workflow, '');
+    assert.equal(writeRobotFilters(url, filters({})).searchParams.has('workflow'), false);
 });
 
 test('every module the dashboard imports has a static route', async () => {

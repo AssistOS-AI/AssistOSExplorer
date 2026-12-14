@@ -7,7 +7,9 @@ import { initCreateRobotDialog, initRobotMenu } from './robot-controls.js';
 import { initPageNavigation, restoreNavigationFocus } from './page-navigation.js';
 import { initCronJobs } from './cron-jobs.js';
 import { initRobotImport } from './robot-import.js';
+import { initScheduleFolderPicker } from './schedule-folder-picker.js';
 import { filterRobots, filtersActive, loginSummary, readRobotFilters, writeRobotFilters } from './robot-filters.js';
+import { initWorkflowFilter } from './workflow-filter.js';
 
 const openRobotExecutionHistory = initRobotExecutionHistory({ api, endpoint, codingAgentLabel: agent => agent ? codingAgentLabel([agent]) : '', onSummary(robotId, summary) {
     const robot = allRobots.find(item => item.id === robotId);
@@ -32,11 +34,22 @@ const useProxyField = document.querySelector('#useProxyField');
 const useProxyToggle = document.querySelector('#useProxyToggle');
 let canCreateRobots = false;
 let allRobots = [];
+let robotTotal = 0;
+let robotLoadController = null;
+let robotNextOffset = 0;
+const robotsLoading = document.querySelector('#robotsLoading');
+const robotsLoadMessage = document.querySelector('#robotsLoadMessage');
+const robotsRetry = document.querySelector('#robotsRetry');
 const robotFilters = readRobotFilters(location.search);
 const robotSearch = document.querySelector('#robotSearch');
 const robotLoginFilter = document.querySelector('#robotLoginFilter');
 const robotAgentFilter = document.querySelector('#robotAgentFilter');
 const robotFilterSummary = document.querySelector('#robotFilterSummary');
+let filterWorkflows = [], workflowFilterState = 'loading', workflowLoadVersion = 0;
+const workflowFilter = initWorkflowFilter({ root: document.querySelector('#robotWorkflowFilter'),
+    onChange: workflow => updateRobotFilters({ workflow }),
+    onRetry: () => loadWorkflows(canCreateRobots, undefined, robotLoadController?.signal),
+});
 let creatingRobot = false;
 const workflowsList = document.querySelector('#workflowsList');
 const workflowTemplate = document.querySelector('#workflowTemplate');
@@ -45,6 +58,15 @@ const workflowListMessage = document.querySelector('#workflowListMessage');
 const workflowFileErrors = document.querySelector('#workflowFileErrors');
 const addWorkflowButton = document.querySelector('#addWorkflowButton');
 const launchingWorkflows = new Set();
+let folderLaunch = null;
+const workflowFolderPicker = initScheduleFolderPicker({
+    api, prefix: 'run', input: { value: '' }, startAtDefault: false, rootLabel: '/Workspace',
+    returnFocus: { focus: () => folderLaunch?.toggle.focus({ preventScroll: true }) },
+    onSelect: folder => {
+        const { workflow, button, remove, toggle } = folderLaunch;
+        return runWorkflowNow(workflow, button, remove, toggle, folder);
+    },
+});
 
 const warningText = 'No robot has these matching skillsets, add or edit a robot to ensure the workflow runs correctly';
 
@@ -241,17 +263,23 @@ function showRobotGitCredentials(card, robot) {
     });
 }
 
-function applyRobotFilters() {
+function applyRobotFilters(append = false) {
     // Only administrators receive login state, so the login filter does not apply to anyone else.
     document.querySelector('#robotLoginFilterField').hidden = !canCreateRobots;
     if (!canCreateRobots) robotFilters.login = '';
     robotSearch.value = robotFilters.query;
     robotLoginFilter.value = robotFilters.login;
     robotAgentFilter.value = robotFilters.agent;
-    const visible = filterRobots(allRobots, robotFilters);
+    workflowFilter.setValue(robotFilters.workflow);
+    const visible = filterRobots(allRobots, robotFilters, filterWorkflows);
     robotFilterSummary.hidden = !filtersActive(robotFilters);
-    robotFilterSummary.querySelector('span').textContent = `Showing ${visible.length} of ${allRobots.length} ${allRobots.length === 1 ? 'robot' : 'robots'}`;
-    renderRobots(visible, canCreateRobots, allRobots.length);
+    robotFilterSummary.querySelector('span').textContent = `Showing ${visible.length} of ${robotTotal} ${robotTotal === 1 ? 'robot' : 'robots'}`;
+    renderRobots(visible, canCreateRobots, robotTotal, append);
+    if (!visible.length && robotFilters.workflow && workflowFilterState !== 'ready') {
+        const empty = robotsList.querySelector('.empty-state');
+        empty.querySelector('h3').textContent = workflowFilterState === 'loading' ? 'Loading workflow compatibility…' : 'Could not load workflow compatibility';
+        empty.querySelector('p').textContent = workflowFilterState === 'loading' ? 'Matching robots will appear as they load.' : 'Open Can run to retry, or clear this filter.';
+    }
     showRobotProxies();
 }
 
@@ -264,7 +292,7 @@ function updateRobotFilters(change) {
 robotSearch.addEventListener('input', () => updateRobotFilters({ query: robotSearch.value }));
 robotLoginFilter.addEventListener('change', () => updateRobotFilters({ login: robotLoginFilter.value }));
 robotAgentFilter.addEventListener('change', () => updateRobotFilters({ agent: robotAgentFilter.value }));
-document.querySelector('#robotFilterClear').addEventListener('click', () => updateRobotFilters({ query: '', login: '', agent: '' }));
+document.querySelector('#robotFilterClear').addEventListener('click', () => updateRobotFilters({ query: '', login: '', agent: '', workflow: '' }));
 
 // Mirrors server/robot-email.mjs: a robot whose name is an email address uses it as its mailbox in Browser and
 // Desktop tasks, so renaming such a robot also changes the address it presents.
@@ -337,8 +365,9 @@ renameForm.addEventListener('submit', async event => {
     }
 });
 
-function renderRobots(robots, canAdmin = false, total = robots.length) {
-    robotsList.replaceChildren();
+function renderRobots(robots, canAdmin = false, total = robots.length, append = false) {
+    const existing = new Set(append ? Array.from(robotsList.querySelectorAll('[data-robot-id]'), card => card.dataset.robotId) : []);
+    if (!append || !existing.size) robotsList.replaceChildren();
     robotCount.textContent = `${total} ${total === 1 ? 'robot' : 'robots'}`;
     if (!robots.length) {
         const empty = document.createElement('div');
@@ -349,6 +378,7 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
         return;
     }
     for (const robot of robots) {
+        if (existing.has(robot.id)) continue;
         const card = robotTemplate.content.firstElementChild.cloneNode(true);
         const failureButton = card.querySelector('.robot-ala-failures');
         failureButton.id = `ala-failures-${robot.id}`;
@@ -466,31 +496,40 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
     }
 }
 
-async function runWorkflowNow(workflow, button, remove, toggle) {
+async function runWorkflowNow(workflow, button, remove, toggle, folder) {
     if (launchingWorkflows.has(workflow.id)) return;
     toggle.focus({ preventScroll: true });
     launchingWorkflows.add(workflow.id);
     button.disabled = true;
     remove.disabled = true;
+    const label = folder === undefined ? 'Run now' : 'Run in folder';
+    for (const card of workflowsList.children) {
+        if (card.querySelector('.workflow-run-now')?.dataset.navigationKey !== `workflow-run:${workflow.id}`) continue;
+        card.querySelector('.workflow-run-now').disabled = true;
+        card.querySelector('.workflow-run-folder').disabled = true;
+    }
     button.textContent = 'Starting…';
     workflowListMessage.textContent = '';
     try {
         const { flow } = await api('api/roboflow/flows', {
-            method: 'POST', body: { workflowTypeId: workflow.id },
+            method: 'POST', body: { workflowTypeId: workflow.id, ...(folder === undefined ? {} : { folder }) },
         });
         navigation.navigate(endpoint(`flows?flowId=${encodeURIComponent(flow.id)}`));
     } catch (error) {
         workflowListMessage.textContent = error.message;
+        if (folder !== undefined) throw error;
     } finally {
         launchingWorkflows.delete(workflow.id);
         button.disabled = false;
         remove.disabled = false;
-        button.textContent = 'Run now';
+        button.textContent = label;
         for (const card of workflowsList.children) {
             const current = card.querySelector('.workflow-run-now');
             if (current?.dataset.navigationKey !== `workflow-run:${workflow.id}`) continue;
             current.disabled = false;
             current.textContent = 'Run now';
+            card.querySelector('.workflow-run-folder').disabled = false;
+            card.querySelector('.workflow-run-folder').textContent = 'Run in folder';
             card.querySelector('.delete-workflow').disabled = false;
         }
     }
@@ -544,13 +583,24 @@ function renderWorkflows(workflows, canAdmin) {
                 label: `More actions for workflow ${workflow.name}`, closeMenus: closeOpenMenus });
             const remove = card.querySelector('.delete-workflow');
             const runNow = card.querySelector('.workflow-run-now');
+            const runFolder = card.querySelector('.workflow-run-folder');
             const toggle = card.querySelector('.manage-toggle');
             toggle.dataset.navigationKey = `workflow-menu:${workflow.id}`;
             runNow.dataset.navigationKey = `workflow-run:${workflow.id}`;
             runNow.setAttribute('aria-label', `Run workflow ${workflow.name} now`);
-            runNow.disabled = remove.disabled = launchingWorkflows.has(workflow.id);
+            runNow.disabled = runFolder.disabled = remove.disabled = launchingWorkflows.has(workflow.id);
             runNow.textContent = runNow.disabled ? 'Starting…' : 'Run now';
             runNow.addEventListener('click', () => runWorkflowNow(workflow, runNow, remove, toggle));
+            runFolder.setAttribute('aria-label', `Run workflow ${workflow.name} in folder`);
+            runFolder.addEventListener('click', () => {
+                if (launchingWorkflows.has(workflow.id)) return;
+                closeOpenMenus();
+                folderLaunch = { workflow, button: runFolder, remove, toggle };
+                document.querySelector('#runFolderDialogTitle').textContent = `Run ${workflow.name} in folder`;
+                document.querySelector('#runFolderUse').dataset.navigationKey = toggle.dataset.navigationKey;
+                workflowFolderPicker.setFolder('');
+                workflowFolderPicker.open();
+            });
             remove.setAttribute('aria-label', `Delete workflow type ${workflow.name}`);
             remove.addEventListener('click', async () => {
                 const file = workflow.source?.path ? ` This deletes its file ${workflow.source.path}.` : '';
@@ -586,15 +636,27 @@ function renderWorkflowFileErrors(errors) {
     workflowFileErrors.hidden = !errors.length;
 }
 
-async function loadWorkflows(canAdmin, request = api('api/roboflow/workflows')) {
+async function loadWorkflows(canAdmin, request = api('api/roboflow/workflows'), signal) {
+    const version = ++workflowLoadVersion;
     addWorkflowButton.hidden = !canAdmin;
+    filterWorkflows = []; workflowFilterState = 'loading';
+    workflowFilter.setWorkflows([], workflowFilterState);
+    if (robotFilters.workflow) applyRobotFilters();
     try {
         const { workflows, workflowFileErrors: fileErrors = [] } = await request;
+        if (signal?.aborted || version !== workflowLoadVersion) return;
+        filterWorkflows = workflows; workflowFilterState = 'ready';
+        workflowFilter.setWorkflows(workflows);
+        if (robotFilters.workflow) applyRobotFilters();
         cronJobs.setContext(workflows, canAdmin);
         workflowListMessage.textContent = '';
         renderWorkflows(workflows, canAdmin);
         renderWorkflowFileErrors(fileErrors);
     } catch (error) {
+        if (signal?.aborted || version !== workflowLoadVersion) return;
+        workflowFilterState = 'error';
+        workflowFilter.setWorkflows([], workflowFilterState);
+        if (robotFilters.workflow) applyRobotFilters();
         workflowsList.replaceChildren();
         workflowCount.textContent = '';
         cronJobs.setContext([], false);
@@ -655,34 +717,63 @@ function showRobotProxies() {
 }
 
 async function loadRobots() {
-    // Workflow types do not depend on the robots, so they are requested at the same time.
-    const workflowsRequest = api('api/roboflow/workflows');
+    robotLoadController?.abort();
+    const controller = robotLoadController = new AbortController();
+    robotNextOffset = 0;
+    const workflowsRequest = api('api/roboflow/workflows', { signal: controller.signal });
     workflowsRequest.catch(() => {});
-    let canManageWorkflows;
+    await loadRobotBatch(controller, workflowsRequest);
+}
+
+async function loadRobotBatch(controller, workflowsRequest) {
+    const first = robotNextOffset === 0;
+    robotsLoading.hidden = false;
+    robotsLoading.textContent = first ? 'Loading robots…' : `Loading more robots… ${allRobots.length} of ${robotTotal}`;
+    robotsLoadMessage.textContent = '';
+    robotsRetry.hidden = true;
     try {
-        const result = await api('api/robots');
+        const result = await api(`api/robots?limit=10&offset=${robotNextOffset}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         canCreateRobots = result.canAdmin === true;
-        canManageWorkflows = canCreateRobots;
         robotImport.setContext(canCreateRobots);
         updateCreateControls();
-        allRobots = result.robots || [];
-        applyRobotFilters();
-        // Leases live in the optional proxyAgent, so a slow or missing one never holds the robot list.
-        void loadRobotProxies();
+        allRobots = first ? result.robots : [...allRobots, ...result.robots];
+        robotTotal = result.total ?? allRobots.length;
+        robotNextOffset = result.nextOffset ?? null;
+        applyRobotFilters(!first);
+        if (first) {
+            // Optional proxies and workflow discovery never hold the first batch of cards.
+            void loadRobotProxies();
+            void loadWorkflows(canCreateRobots, workflowsRequest, controller.signal);
+        }
+        robotsLoading.hidden = robotNextOffset === null;
+        if (robotNextOffset !== null) void loadRobotBatch(controller);
     } catch (error) {
-        allRobots = [];
-        canCreateRobots = false;
-        useProxyField.hidden = true;
-        robotImport.setContext(false);
-        updateCreateControls();
-        applyRobotFilters();
-        robotsList.textContent = `Robots unavailable: ${error.message}`;
-        // The workflow editor uses this same signed access check, which needs no robot status.
-        const access = await api('api/robots?view=access').catch(() => null);
-        canManageWorkflows = access?.canAdmin === true;
+        if (controller.signal.aborted) return;
+        robotsLoading.hidden = true;
+        robotsLoadMessage.textContent = `Could not load ${first ? 'robots' : 'more robots'}: ${error.message}`;
+        robotsRetry.hidden = false;
+        if (first) {
+            allRobots = []; robotTotal = 0;
+            canCreateRobots = false;
+            useProxyField.hidden = true;
+            robotImport.setContext(false);
+            updateCreateControls();
+            applyRobotFilters();
+            robotsList.textContent = `Robots unavailable: ${error.message}`;
+            // Preserve workflow controls through the signed access check when robot status is unavailable.
+            const access = await api('api/robots?view=access', { signal: controller.signal }).catch(() => null);
+            if (controller.signal.aborted) return;
+            await loadWorkflows(access?.canAdmin === true, workflowsRequest, controller.signal);
+        }
     }
-    await loadWorkflows(canManageWorkflows, workflowsRequest);
 }
+
+robotsRetry.addEventListener('click', () => {
+    if (robotNextOffset === 0) void loadRobots();
+    else void loadRobotBatch(robotLoadController);
+});
+window.addEventListener('pagehide', () => robotLoadController?.abort());
 
 function updateCreateControls() {
     const disabled = !canCreateRobots || creatingRobot;

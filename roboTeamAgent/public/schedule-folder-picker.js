@@ -7,7 +7,7 @@ const DEFAULT_LABEL = 'workflow-runs';
 // When onSelect returns a promise, the dialog stays open and busy until it settles: it closes
 // on success and shows the error otherwise, so another folder can be chosen.
 export function initScheduleFolderPicker({ root = document, api, input, windowRef = window, prefix = 'cron', relative = false,
-    emptyLabel = DEFAULT_LABEL, onSelect = () => {}, returnFocus = null }) {
+    emptyLabel = DEFAULT_LABEL, onSelect = () => {}, returnFocus = null, startAtDefault = true, rootLabel = 'Workspace' }) {
     const element = id => root.querySelector(`#${id}`);
     const dialog = element(`${prefix}FolderDialog`), trigger = element(`${prefix}ChangeFolder`), label = element(`${prefix}FolderLabel`);
     const list = element(`${prefix}FolderList`), breadcrumbs = element(`${prefix}FolderBreadcrumbs`), message = element(`${prefix}FolderMessage`);
@@ -38,7 +38,7 @@ export function initScheduleFolderPicker({ root = document, api, input, windowRe
         current = result;
         list.replaceChildren(); breadcrumbs.replaceChildren();
         const parts = result.path ? result.path.split('/') : [];
-        breadcrumbs.append(button('Workspace', () => void browse(''), 'folder-text-action'));
+        breadcrumbs.append(button(rootLabel, () => void browse(''), 'folder-text-action folder-workspace-root'));
         parts.forEach((part, index) => {
             const separator = root.createElement('span'); separator.textContent = ' / '; separator.setAttribute('aria-hidden', 'true');
             breadcrumbs.append(separator, button(part, () => void browse(parts.slice(0, index + 1).join('/')), 'folder-text-action'));
@@ -79,7 +79,7 @@ export function initScheduleFolderPicker({ root = document, api, input, windowRe
             const base = await api('api/roboflow/schedule-folders', { signal });
             if (signal.aborted || !dialog.open) return base;
             render(base); busy(true);
-            const selected = relative ? input.value : input.value || base.defaultFolder;
+            const selected = relative ? input.value : input.value || (startAtDefault ? base.defaultFolder : '');
             const key = relative ? selected : selected.startsWith(base.folder + '/') ? selected.slice(base.folder.length + 1) : '';
             if (!key) return base;
             try { return await api(`api/roboflow/schedule-folders?path=${encodeURIComponent(key)}`, { signal }); }

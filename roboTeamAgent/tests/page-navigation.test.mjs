@@ -35,11 +35,15 @@ test('dashboard signals readiness after initial data and view restoration reach 
 
 test('a failed robot list leaves workflows and cron jobs under the verified access decision', async () => {
     const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-    const load = source.slice(source.indexOf('async function loadRobots()'), source.indexOf('function updateCreateControls()'));
+    const load = source.slice(source.indexOf('async function loadRobots()'), source.indexOf("robotsRetry.addEventListener('click'"));
     const catalog = [{ id: 'add-books' }];
     for (const access of [true, false, null]) {
         const calls = [], rendered = [], cron = [];
         const context = {
+            AbortController, robotLoadController: null, robotNextOffset: 0, robotTotal: 0,
+            robotsLoading: {}, robotsLoadMessage: {}, robotsRetry: {},
+            workflowLoadVersion: 0, filterWorkflows: [], workflowFilterState: 'loading', robotFilters: {},
+            workflowFilter: { setWorkflows() {} },
             api: async route => {
                 calls.push(route);
                 if (route === 'api/roboflow/workflows') return { workflows: catalog };

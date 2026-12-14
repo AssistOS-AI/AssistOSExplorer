@@ -1,5 +1,7 @@
 import { availableSkillsets, availableRepositories, COPILOT_SKILLSETS, skillIsActive } from '../copilot-skillset.mjs';
 import { repositoryClient } from '../repository-client.mjs';
+import { robotCodingAgents, GUI_CODING_AGENTS } from '../coding-agents.mjs';
+import { isCoordinator } from './graph.mjs';
 
 export const COVERAGE_WARNING = 'No robot has these matching skillsets, add or edit a robot to ensure the workflow runs correctly';
 // A repository contributes either its declared skillsets or, when it declares
@@ -23,6 +25,13 @@ export function robotSelections(robot) {
 export function matchRobot(robot, task) {
     const sets = robotSelections(robot);
     return task.skillsets.every(id => sets.some(set => set.id === id));
+}
+// Whole-workflow eligibility, independent of temporary login and busy state.
+export function canRunWorkflow(robot, graph, executionType = 'terminal') {
+    return Boolean(robot) && (graph.kind !== 'default' || robot.name === 'default')
+        && graph.tasks.filter(task => !isCoordinator(task)).every(task => matchRobot(robot, task)
+            && ((graph.kind === 'default' ? executionType : task.executionType) === 'terminal'
+                || GUI_CODING_AGENTS.some(agent => robotCodingAgents(robot).includes(agent))));
 }
 export function coverage(graph, robots) {
     const tasks = graph.tasks.filter(task => task.kind !== 'run-workflows').map(task => ({ taskId: task.id, matchingRobotIds: robots.filter(robot =>

@@ -218,6 +218,12 @@ export class RobotStore {
         return this._view(await this._allRobots());
     }
 
+    async listPage({ offset = 0, limit = 10 } = {}) {
+        const robots = await this._allRobots();
+        return { robots: await this._view(robots.slice(offset, offset + limit)), total: robots.length,
+            nextOffset: offset + limit < robots.length ? offset + limit : null };
+    }
+
     async _saved(robotId) {
         try {
             return await this._readMetadata(robotId);

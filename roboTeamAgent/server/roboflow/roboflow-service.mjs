@@ -14,7 +14,7 @@ import { ScheduleFolders } from './schedule-folders.mjs';
 import { RunFolders, jobFolderName } from './run-folders.mjs';
 import { WorkflowScheduler } from './workflow-scheduler.mjs';
 import { normalizeWorkflow, invalid, textField, graphDiagnostics, isCoordinator, resolveWorkflowObjective, assertRunnable } from './graph.mjs';
-import { coverage, matchRobot, robotSelections, discoverWorkflowSkillsets } from './skill-matching.mjs';
+import { coverage, matchRobot, canRunWorkflow, robotSelections, discoverWorkflowSkillsets } from './skill-matching.mjs';
 import { parseRoute, parseWorkflowResponse, workflowResponseContext } from './result-parser.mjs';
 import { generationPrompt, routingPrompt, buildWorkflowTaskPrompt, creatorPrompt } from '../../copilot/src/lib/prompts.mjs';
 import { presetGraph, readPresets } from './workflow-presets.mjs';
@@ -251,7 +251,9 @@ export class RoboFlowService {
     }
     async listWorkflows() {
         const robots = await this.robotStore.list();
-        return (await this.registry.list()).map(graph => ({ ...graph, securityFirewallEnabled: this.securityFirewall.enabled(graph.id), coverage: coverage(graph, robots), diagnostics: graphDiagnostics(graph) }));
+        return (await this.registry.list()).map(graph => ({ ...graph, securityFirewallEnabled: this.securityFirewall.enabled(graph.id),
+            coverage: coverage(graph, robots), compatibleRobotIds: robots.filter(robot => canRunWorkflow(robot, graph)).map(robot => robot.id),
+            diagnostics: graphDiagnostics(graph) }));
     }
     async refreshCoverage() { return this.listWorkflows(); }
     // Workflow files that were found but are not workflows: invalid, or with an id already in use.
@@ -296,9 +298,7 @@ export class RoboFlowService {
     async assertRestrictedRobot(graph, executionType, restrictToRobot) {
         if (!restrictToRobot) return;
         const robot = (await this.robotStore.list()).find(item => item.id === restrictToRobot);
-        const usable = node => robot && (graph.kind !== 'default' || robot.name === 'default') && matchRobot(robot, node)
-            && ((graph.kind === 'default' ? executionType : node.executionType) === 'terminal' || GUI_CODING_AGENTS.some(agent => robotCodingAgents(robot).includes(agent)));
-        if (!graph.tasks.filter(node => !isCoordinator(node)).every(usable)) {
+        if (!canRunWorkflow(robot, graph, executionType)) {
             throw invalid('A workflow started by a robot can only use that robot. Start it from the RoboTeam screen to use other robots.');
         }
     }

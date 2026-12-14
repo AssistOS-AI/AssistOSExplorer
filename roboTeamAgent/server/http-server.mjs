@@ -679,8 +679,14 @@ export function createRoboTeamServer(options) {
                 if (!listing.ok) return sendError(res, listing.status, listing.error);
                 // A page that only needs to know whether the viewer administers robots does not wait for every robot's status.
                 if (url.searchParams.get('view') === 'access') return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin });
-                const robots = await robotStore.list();
-                const remote = await runtimeManager.roboWork.call('robot_status', { robotIds: robots.map(robot => robot.id), includeLogins: listing.canAdmin });
+                const paged = url.searchParams.has('limit') || url.searchParams.has('offset');
+                const limit = Number(url.searchParams.get('limit') ?? 10), offset = Number(url.searchParams.get('offset') ?? 0);
+                if (paged && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)) {
+                    return sendError(res, 400, 'limit must be an integer from 1 to 100 and offset a non-negative integer');
+                }
+                const page = paged ? await robotStore.listPage({ offset, limit }) : null;
+                const robots = page ? page.robots : await robotStore.list();
+                const remote = robots.length || !paged ? await runtimeManager.roboWork.call('robot_status', { robotIds: robots.map(robot => robot.id), includeLogins: listing.canAdmin }) : { robots: [] };
                 const statuses = new Map(remote.robots.map(robot => [robot.id, robot]));
                 // A verified dashboard viewer sees each robot's non-secret git credential metadata and whether it may remove them.
                 const viewer = typeof listing.principal === 'string' ? { id: normalizeUserId(listing.principal), canAdmin: listing.canAdmin === true } : null;
@@ -694,7 +700,8 @@ export function createRoboTeamServer(options) {
                         ...(viewer ? { executionHistory: robotStore.executionHistory?.summary(robot.id, listing.principal) || { total: 0, unseenCount: 0 } } : {}),
                         ...(credentials ? { gitCredentials: credentials } : {}) };
                 }));
-                return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin, robots: views, features: [...ROBOTEAM_FEATURES] });
+                return sendJson(res, 200, { ok: true, canAdmin: listing.canAdmin, robots: views, features: [...ROBOTEAM_FEATURES],
+                    ...(page ? { total: page.total, nextOffset: page.nextOffset } : {}) });
             }
             // Every other route needs an internal token or a verified, Explorer-entitled user.
             const access = await authorizeWorkspaceRequest(req, url, {
@@ -738,6 +745,7 @@ export function createRoboTeamServer(options) {
             if (pathname === '/robot-import.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-import.js');
             if (pathname === '/robot-execution-history.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-execution-history.js');
             if (pathname === '/robot-filters.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-filters.js');
+            if (pathname === '/workflow-filter.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'workflow-filter.js');
             if (pathname === '/schedule-folder-picker.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'schedule-folder-picker.js');
             if (pathname === '/skills-dialog.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'skills-dialog.js');
             if (pathname === '/terminal.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'terminal.js');

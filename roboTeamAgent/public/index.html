@@ -71,6 +71,16 @@
             </div>
             <div class="robot-filters" role="search" aria-label="Filter robots">
                 <input id="robotSearch" type="search" placeholder="Search name or ID" aria-label="Search robots by name or ID" autocomplete="off" spellcheck="false">
+                <div id="robotWorkflowFilter" class="robot-filter-field workflow-filter">
+                    <span id="robotWorkflowFilterLabel">Can run</span>
+                    <button id="robotWorkflowFilterTrigger" class="button secondary" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="robotWorkflowOptions" aria-labelledby="robotWorkflowFilterLabel robotWorkflowFilterValue"><span id="robotWorkflowFilterValue">All workflows</span><span aria-hidden="true">▾</span></button>
+                    <div class="workflow-filter-popup" hidden>
+                        <input id="robotWorkflowSearch" type="search" placeholder="Search workflows…" aria-label="Search workflows" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="robotWorkflowOptions" autocomplete="off">
+                        <div id="robotWorkflowOptions" role="listbox" aria-label="Workflows"></div>
+                        <p class="workflow-filter-message" role="status" hidden></p>
+                        <button class="workflow-filter-retry button secondary" type="button" hidden>Retry loading workflows</button>
+                    </div>
+                </div>
                 <label id="robotLoginFilterField" class="robot-filter-field" hidden><span>Login</span>
                     <select id="robotLoginFilter"><option value="">Any</option><option value="any">Logged into any</option><option value="none">Not logged in</option><option value="codex">Logged into Codex</option><option value="opencode">Logged into OpenCode</option><option value="pi">Logged into Pi</option><option value="omp">Logged into OMP</option><option value="claude">Logged into Claude Code</option><option value="vibe">Logged into Mistral Vibe</option><option value="agy">Logged into Antigravity CLI</option><option value="kiro">Logged into Kiro CLI</option><option value="devin">Logged into Devin CLI</option></select></label>
                 <label class="robot-filter-field"><span>Agent in use</span>
@@ -79,6 +89,9 @@
             <p id="robotFilterSummary" class="robot-filter-summary" hidden><span></span> <button id="robotFilterClear" class="folder-text-action" type="button">Clear filters</button></p>
             <p id="formMessage" class="message" role="status"></p>
             <div id="robotsList" class="robot-list" aria-live="polite"></div>
+            <div id="robotsLoading" class="robots-loading" role="status" hidden>Loading robots…</div>
+            <p id="robotsLoadMessage" class="message error" role="status"></p>
+            <button id="robotsRetry" class="button secondary" type="button" hidden>Retry loading</button>
         </section>
 
         <dialog id="createRobotDialog" class="create-robot-dialog" aria-labelledby="create-title">
@@ -195,6 +208,19 @@
         </div>
         <div class="folder-footer"><button id="cronFolderCancel" class="button secondary" type="button">Cancel</button><button id="cronFolderUse" class="button primary" type="button" disabled>Use this folder</button></div>
     </dialog>
+    <dialog id="runFolderDialog" class="create-robot-dialog cron-dialog folder-dialog run-folder-dialog" aria-labelledby="runFolderDialogTitle">
+        <div class="create-robot-heading"><h2 id="runFolderDialogTitle">Run in folder</h2><button id="runFolderClose" class="button icon-button" type="button" aria-label="Close folder selector">×</button></div>
+        <div class="folder-browser">
+            <p class="cron-hint">The workflow will run directly in the selected folder.</p>
+            <nav id="runFolderBreadcrumbs" class="folder-breadcrumbs" aria-label="Workspace folders"></nav>
+            <div class="folder-toolbar"><button id="runFolderUp" class="button secondary" type="button">↑ Up</button><button id="runFolderNew" class="button secondary" type="button">+ New folder</button></div>
+            <form id="runNewFolderForm" class="folder-new-form" hidden><label for="runNewFolderName">Folder name</label><div><input id="runNewFolderName" name="name" maxlength="255" required placeholder="New folder"><button class="button primary" type="submit">Create</button><button id="runNewFolderCancel" class="button secondary" type="button">Cancel</button></div></form>
+            <p id="runFolderMessage" class="message" role="status"></p>
+            <ul id="runFolderList" class="folder-list" aria-label="Folders"></ul>
+            <template id="runFolderIcon"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z"/></svg></template>
+        </div>
+        <div class="folder-footer"><button id="runFolderCancel" class="button secondary" type="button">Cancel</button><button id="runFolderUse" class="button primary" type="button" disabled>Run in this folder</button></div>
+    </dialog>
 </main>
 
 <template id="cronTemplate">
@@ -310,6 +336,7 @@
                     aria-hidden="true">⋮</span></button>
             <div class="manage-options" data-robot-menu-options hidden>
                 <button class="button secondary workflow-run-now" type="button" title="Run now; save results in a dated workflow-runs folder">Run now</button>
+                <button class="button secondary workflow-run-folder" type="button" aria-haspopup="dialog" aria-controls="runFolderDialog">Run in folder</button>
                 <div class="robot-danger-actions"><button class="button danger delete-workflow" type="button">Delete workflow</button></div>
             </div>
         </div>

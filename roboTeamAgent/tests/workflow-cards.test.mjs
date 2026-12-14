@@ -23,7 +23,7 @@ function fixture() {
         workflowsList: { get children() { return cards; }, replaceChildren() { cards.length = 0; }, append(card) { cards.push(card); } },
         workflowTemplate: { content: { firstElementChild: { cloneNode() {
             const nodes = new Map(['.avatar', 'h3', '.robot-id', '.workflow-kind', '.workflow-description',
-                '.workflow-counts', '.workflow-open', '.manage-toggle', '.workflow-run-now', '.delete-workflow'].map(selector => [selector, element()]));
+                '.workflow-counts', '.workflow-open', '.manage-toggle', '.workflow-run-now', '.workflow-run-folder', '.delete-workflow'].map(selector => [selector, element()]));
             nodes.set('.workflow-coverage-warning', element(true));
             nodes.set('.workflow-source', element(true));
             nodes.set('.robot-manage', element(true));
@@ -229,4 +229,44 @@ test('a rejected direct launch displays its error and permits retry without navi
     assert.equal(button.disabled, false); assert.equal(context.launchingWorkflows.size, 0);
     assert.equal(cards[0].querySelector('.workflow-run-now').disabled, false);
     assert.equal(cards[0].querySelector('.delete-workflow').disabled, false);
+});
+
+test('Run in folder opens the picker and submits the selected working directory once', async () => {
+    const { context, cards } = fixture();
+    const title = element(), use = element();
+    let opened = 0;
+    context.document.querySelector = selector => selector === '#runFolderUse' ? use : title;
+    context.workflowFolderPicker = { setFolder() {}, open() { opened++; } };
+    context.render([workflow()], true);
+    const card = cards[0], button = card.querySelector('.workflow-run-folder');
+    button.listeners.click();
+    assert.equal(opened, 1);
+    assert.equal(title.textContent, 'Run Research in folder');
+    assert.equal(use.dataset.navigationKey, 'workflow-menu:custom-flow');
+    let finish, requests = 0;
+    context.api = async (_route, options) => {
+        requests++;
+        assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { workflowTypeId: 'custom-flow', folder: '/workspace/Reports' });
+        await new Promise(resolve => { finish = resolve; });
+        return { flow: { id: 'selected-folder-run' } };
+    };
+    const pending = context.runWorkflowNow(workflow(), button, card.querySelector('.delete-workflow'), card.querySelector('.manage-toggle'), '/workspace/Reports');
+    assert.equal(button.disabled, true);
+    assert.equal(card.querySelector('.workflow-run-now').disabled, true);
+    await card.querySelector('.workflow-run-now').listeners.click();
+    assert.equal(requests, 1);
+    finish(); await pending;
+    assert.equal(button.textContent, 'Run in folder');
+    assert.equal(button.disabled, false);
+});
+
+test('selected-folder launch errors reach the picker for retry', async () => {
+    const { context, cards } = fixture();
+    context.render([workflow()], true);
+    const card = cards[0];
+    context.api = async () => { throw new Error('Folder unavailable'); };
+    await assert.rejects(context.runWorkflowNow(workflow(), card.querySelector('.workflow-run-folder'),
+        card.querySelector('.delete-workflow'), card.querySelector('.manage-toggle'), '/workspace/Reports'), /Folder unavailable/);
+    assert.equal(context.launchingWorkflows.size, 0);
+    assert.equal(card.querySelector('.workflow-run-folder').disabled, false);
 });

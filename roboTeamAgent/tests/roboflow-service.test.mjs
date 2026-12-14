@@ -7,7 +7,7 @@ import test from 'node:test';
 import { RoboFlowService } from '../server/roboflow/roboflow-service.mjs';
 import { normalizeWorkflow, workflowDefaultObjective, resolveWorkflowObjective } from '../server/roboflow/graph.mjs';
 import { parseRoute } from '../server/roboflow/result-parser.mjs';
-import { coverage, matchRobot, robotSelections } from '../server/roboflow/skill-matching.mjs';
+import { coverage, matchRobot, canRunWorkflow, robotSelections } from '../server/roboflow/skill-matching.mjs';
 
 const task = (id, extras = {}) => ({ id, name: id, prompt: `Execute ${id}`, executionType: 'terminal', skillsets: [], ...extras });
 const edge = (sourceTaskId, targetTaskId) => ({ id: `${sourceTaskId}-${targetTaskId}`, sourceTaskId, targetTaskId });
@@ -357,6 +357,40 @@ test('coverage requires all enabled skillsets on one robot and is not persisted'
     f.robots[1].skillsets = [repo];
     assert.equal((await f.service.listWorkflows()).find(graph => graph.id === 'example').coverage.warning, false);
     assert.ok(!JSON.stringify(await f.service.registry.get('example')).includes('coverage'));
+});
+
+test('Can run requires all workflow tasks on the same robot and shares the restricted-launch rules', async t => {
+    const f = await fixture(t);
+    const repository = { name: 'local', source: '/workspace/skills', skills: [{ name: 'one' }, { name: 'two' }],
+        definitions: [{ name: 'S1', skills: ['one'] }, { name: 'S2', skills: ['two'] }] };
+    f.robots[0].skillsets = [{ ...repository, active: ['one'] }];
+    f.robots[1].skillsets = [{ ...repository, active: ['two'] }];
+    const definition = { ...graph(), tasks: [task('a', { skillsets: ['local/S1'] }), task('b', { skillsets: ['local/S2'] })], edges: [edge('a', 'b')] };
+    await f.service.createWorkflow(definition);
+    let listed = (await f.service.listWorkflows()).find(item => item.id === 'example');
+    assert.equal(listed.coverage.warning, false, 'different robots can cover separate tasks');
+    assert.deepEqual(listed.compatibleRobotIds, [], 'Can run requires the entire workflow');
+    f.robots[1].skillsets = [repository];
+    listed = (await f.service.listWorkflows()).find(item => item.id === 'example');
+    assert.deepEqual(listed.compatibleRobotIds, ['worker-id']);
+    await f.service.assertRestrictedRobot(definition, 'terminal', 'worker-id');
+    await assert.rejects(f.service.assertRestrictedRobot(definition, 'terminal', 'default-id'), /can only use that robot/);
+    assert.equal((await f.service.registry.get('example')).compatibleRobotIds, undefined);
+});
+
+test('Can run respects GUI backends and default-only workflows but ignores busy and login state', () => {
+    const robot = { id: 'worker-id', name: 'worker', codingAgents: ['pi'], codingAgentLogins: {}, run: { state: 'running' } };
+    const definition = { ...graph(), tasks: [task('a'), { id: 'managed', kind: 'run-workflows' }] };
+    assert.equal(canRunWorkflow(robot, definition), true);
+    definition.tasks[0].executionType = 'browser';
+    assert.equal(canRunWorkflow(robot, definition), false);
+    robot.codingAgents = ['opencode'];
+    assert.equal(canRunWorkflow(robot, definition), true);
+    definition.kind = 'default';
+    assert.equal(canRunWorkflow(robot, definition), false);
+    robot.name = 'default'; robot.codingAgents = ['pi'];
+    assert.equal(canRunWorkflow(robot, definition), true, 'default workflow filter uses its default terminal execution');
+    assert.equal(canRunWorkflow(robot, definition, 'desktop'), false);
 });
 
 test('run snapshots survive editing and deleting their workflow', async t => {

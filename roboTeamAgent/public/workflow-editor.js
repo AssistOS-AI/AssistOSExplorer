@@ -171,7 +171,7 @@ export function taskIcon({ label, path }, className = 'task-type-icon', ownerDoc
 // A copy of the generic built-in workflow, whose mode is chosen at launch, runs its tasks in
 // the terminal; the copy can then be edited like any other workflow.
 export function workflowCopy(graph) {
-    const { id, revision, createdAt, updatedAt, source, readOnly, coverage, diagnostics, kind, ...definition } = graph;
+    const { id, revision, createdAt, updatedAt, source, readOnly, coverage, compatibleRobotIds, diagnostics, kind, ...definition } = graph;
     if (!id) return definition;
     const tasks = kind === 'default' ? definition.tasks.map(({ supportedExecutionTypes, ...task }) => ({ ...task, executionType: task.executionType || 'terminal' })) : definition.tasks;
     return { ...definition, tasks, id: `${id.slice(0, 59).replace(/-+$/, '')}-copy`, name: `${graph.name.trim().slice(0, 115)} copy` };
@@ -744,7 +744,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
         catalog = []; catalogLoaded = false;
         canAdmin = admin;
         warningTaskIds = new Set((value?.coverage?.tasks || []).filter(task => !task.matchingRobotIds.length).map(task => task.taskId));
-        graph = value ? structuredClone(value) : blank(); delete graph.coverage; delete graph.diagnostics;
+        graph = value ? structuredClone(value) : blank(); delete graph.coverage; delete graph.compatibleRobotIds; delete graph.diagnostics;
         version++; coverageRequest++; message.textContent = ''; selected = graph.entryTaskId || graph.tasks[0]?.id || null;
         updateWorkflowName(graph.name || ''); nameBeforeEditing = graph.name;
         form.elements.description.value = graph.description;

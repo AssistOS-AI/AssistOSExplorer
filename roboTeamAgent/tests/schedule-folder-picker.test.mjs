@@ -19,7 +19,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function fixture(api = async route => {
     if (route.endsWith('path=workflow-runs')) throw Object.assign(new Error('Folder not found'), { status: 404 });
     return route.endsWith('path=Reports') ? reports : rootListing;
-}) {
+}, options = {}) {
     const ids = ['cronFolderDialog', 'cronChangeFolder', 'cronFolderLabel', 'cronFolderList', 'cronFolderBreadcrumbs', 'cronFolderMessage', 'cronNewFolderForm', 'cronNewFolderName', 'cronFolderUse', 'cronDefaultFolder', 'cronFolderUp', 'cronFolderClose', 'cronFolderCancel', 'cronFolderNew', 'cronNewFolderCancel', 'cronFolderIcon'];
     const elements = Object.fromEntries(ids.map(id => [id, node(id.includes('FolderName') ? 'input' : id.includes('Dialog') ? 'dialog' : 'button')]));
     const dialog = elements.cronFolderDialog;
@@ -29,7 +29,7 @@ function fixture(api = async route => {
     elements.cronFolderIcon.content = { firstElementChild: node('svg') };
     const root = { querySelector: selector => elements[selector.slice(1)], createElement: node };
     const input = node('input'), windowRef = node();
-    const picker = initScheduleFolderPicker({ root, api, input, windowRef });
+    const picker = initScheduleFolderPicker({ root, api, input, windowRef, ...options });
     return { ...elements, input, picker, windowRef };
 }
 test('missing default folder opens workspace without creating it; selection and reset use readable labels', async () => {
@@ -146,4 +146,27 @@ test('an asynchronous selection keeps the dialog open and busy, closes on succes
 
     elements.flowFolderUse.onclick(); finish.resolve(); await settle();
     assert.equal(dialog.open, false);
+});
+
+test('workflow folder selection starts at the workspace and keeps failed launches open for retry', async () => {
+    const calls = [], selections = [];
+    let rejectLaunch = true;
+    const f = fixture(async route => {
+        calls.push(route);
+        return route.endsWith('path=Reports') ? reports : rootListing;
+    }, { startAtDefault: false, onSelect: async folder => {
+        selections.push(folder);
+        if (rejectLaunch) throw new Error('Launch failed');
+    } });
+    f.picker.open(); await settle();
+    assert.deepEqual(calls, ['api/roboflow/schedule-folders']);
+    f.cronFolderList.children[0].children[0].onclick(); await settle();
+    await f.cronFolderUse.onclick();
+    assert.equal(f.cronFolderDialog.open, true);
+    assert.equal(f.cronFolderMessage.textContent, 'Launch failed');
+    assert.equal(f.cronFolderUse.disabled, false);
+    rejectLaunch = false;
+    await f.cronFolderUse.onclick();
+    assert.equal(f.cronFolderDialog.open, false);
+    assert.deepEqual(selections, ['/workspace/Reports', '/workspace/Reports']);
 });

@@ -45,6 +45,19 @@ async function fixture(t) {
     }
     return { request, roboflow, started, base, root, launch };
 }
+test('Can run catalog and selector use the authenticated dashboard routes', async t => {
+    const f = await fixture(t);
+    await f.roboflow.createWorkflow(graph);
+    const response = await f.request('/api/roboflow/workflows', 'user');
+    assert.equal(response.status, 200);
+    const workflow = (await response.json()).workflows.find(item => item.id === graph.id);
+    const robot = await f.roboflow.robotStore.getDefault();
+    assert.deepEqual(workflow.compatibleRobotIds, [robot.id]);
+    assert.equal(workflow.codingAgentLogins, undefined);
+    assert.equal((await f.request('/workflow-filter.js', 'user')).status, 200);
+    assert.equal((await fetch(f.base + '/workflow-filter.js')).status, 401);
+});
+
 test('schedule folder HTTP picker is administrator-only, read-only on browse and creates confined folders', async t => {
     const f = await fixture(t), route = '/api/roboflow/schedule-folders';
     assert.equal((await fetch(f.base + route)).status, 401);
