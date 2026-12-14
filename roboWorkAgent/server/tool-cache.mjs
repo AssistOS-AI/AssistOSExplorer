@@ -8,6 +8,7 @@ import { DATA_DIR, TOOL_REFRESH_INTERVAL_MS, TOOL_FALLBACK_RETRY_MS, BROWSER_IMA
 import { freeBytesAt } from './free-space.mjs';
 import { RUNTIME_BUNDLE_FILES } from './runtime-bundle.mjs';
 import { collectToolCache } from './tool-cache-gc.mjs';
+import { prepareKiroAgent, requireKiroVersion } from './tool-cache-kiro.mjs';
 
 const execFileAsync = promisify(execFile);
 const CACHE_SCHEMA = 'roboteam-tool-cache-v1';
@@ -31,6 +32,7 @@ const CODING_AGENT_PACKAGES = Object.freeze({
     // Google's Antigravity CLI is a native binary published through its updater's release manifest; see
     // _prepareManifestAgent.
     agy: Object.freeze({ packageName: 'antigravity-cli', executable: 'agy', installer: 'agy-manifest' }),
+    kiro: Object.freeze({ packageName: 'kiro-cli', executable: 'kiro', aliases: ['kiro-cli'], installer: 'kiro-manifest' }),
 });
 const AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests';
 // A virtual environment records absolute paths (its interpreter, script headers), so a uv generation is installed at
@@ -88,7 +90,7 @@ function safeVersion(value, label) {
 // The executables a coding agent's generation provides under bin/: its own and those of its companions.
 function agentExecutables(nameOrDefinition) {
     const definition = typeof nameOrDefinition === 'string' ? CODING_AGENT_PACKAGES[nameOrDefinition] : nameOrDefinition;
-    return [definition.executable, ...(definition.companions || []).map(companion => companion.executable)];
+    return [definition.executable, ...(definition.aliases || []), ...(definition.companions || []).map(companion => companion.executable)];
 }
 
 function generationName(input) {
@@ -253,6 +255,10 @@ export class ToolCache {
                 if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) return null;
                 if (name === 'opencode' && (stamp.identity?.package !== '@opencode/cli'
                     || !(Number(stamp.versions?.opencode?.split('.')[0]) >= 2))) return null;
+                if (name === 'kiro') {
+                    requireKiroVersion(stamp.versions?.kiro);
+                    if (stamp.identity?.package !== 'kiro-cli') return null;
+                }
                 const pin = this.versionPins[name];
                 if (pin !== undefined && (descriptor.versions?.[name] !== pin || stamp.versions?.[name] !== pin)) return null;
                 for (const file of agentExecutables(definition)) {
@@ -545,6 +551,7 @@ export class ToolCache {
 
     async _prepareCodingAgent(name) {
         const definition = CODING_AGENT_PACKAGES[name];
+        if (definition.installer === 'kiro-manifest') return prepareKiroAgent(this);
         if (definition.installer === 'uv') return this._prepareUvAgent(name);
         if (definition.installer === 'agy-manifest') return this._prepareManifestAgent(name);
         const companions = definition.companions || [];
@@ -740,6 +747,10 @@ export class ToolCache {
             if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) throw new Error('invalid cached generation stamp');
             if (name === 'opencode' && (!(Number(stamp.versions?.opencode?.split('.')[0]) >= 2)
                 || stamp.identity?.package !== '@opencode/cli')) throw new Error('OpenCode V1 fallback is disabled after migration');
+            if (name === 'kiro') {
+                requireKiroVersion(stamp.versions?.kiro);
+                if (stamp.identity?.package !== 'kiro-cli') throw new Error('Invalid Kiro fallback package');
+            }
             const codingAgent = CODING_AGENT_PACKAGES[name];
             const pin = codingAgent ? this.versionPins[name] : undefined;
             if (pin !== undefined && (descriptor.versions?.[name] !== pin || stamp.versions?.[name] !== pin)) {

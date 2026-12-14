@@ -1799,3 +1799,13 @@ test('WebTTY output timestamps do not hide browser-created coding sessions from 
         assert.throws(() => normalizeLiveSessionsPayload(payload([row({ lastOutputAt })])), /Invalid live session row/u);
     }
 });
+
+test('terminal attachment explains an exclusive WebChat session without attempting a kill', async () => {
+    const calls = [];
+    await assert.rejects(mintLiveSessionAttach(ID, { fetchImpl: async (url, options) => {
+        calls.push([url, options.method]);
+        return new Response(JSON.stringify({ ok: false, error: 'CODING_SESSIONS_INTERFACE_CONFLICT',
+            message: 'This conversation is already open in WebChat. Stop it and reopen in Terminal.' }), { status: 409 });
+    } }), error => error.code === 'CODING_SESSIONS_INTERFACE_CONFLICT' && /already open in WebChat/.test(error.message));
+    assert.deepEqual(calls, [[`/webtty/live-sessions/${ID}/attach-tokens`, 'POST']]);
+});

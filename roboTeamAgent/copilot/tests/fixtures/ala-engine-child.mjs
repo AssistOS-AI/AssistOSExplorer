@@ -45,7 +45,7 @@ Object.assign(config, applyCodingAgentOverrides(config, { agent: backend, model:
 const recorder = createTranscriptRecorder(state, value('--turn-id'));
 await recorder.user(first.displayText || first.prompt);
 await state.save({ agent: backend, continuation: state.record.continuation
-    || (backend === 'opencode' ? { sessionId: 'fixture-opencode' } : { threadId: 'fixture-thread' }) });
+    || (['opencode', 'kiro'].includes(backend) ? { sessionId: `fixture-${backend}` } : { threadId: 'fixture-thread' }) });
 const emit = (event) => {
     recorder.observe(event);
     const line = `@@ALA_EVENT@@${JSON.stringify(event)}\n`;

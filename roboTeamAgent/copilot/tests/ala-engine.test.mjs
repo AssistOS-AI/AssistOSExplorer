@@ -43,7 +43,7 @@ function deferred() {
     return { promise, resolve };
 }
 
-async function harness(t, interactions = {}, { workspaceAtRoot = false, execution = {}, webchatLogsBase = '', skillSnapshot = {}, livePublisher = null, backgroundTasks = undefined, roboWork = undefined,
+async function harness(t, interactions = {}, { workspaceAtRoot = false, permissionMode = 'ask-for-approval', execution = {}, webchatLogsBase = '', skillSnapshot = {}, livePublisher = null, backgroundTasks = undefined, roboWork = undefined,
     // The Router's lifecycle scope: by default nothing is available, so a turn neither adds restart-agent nor reaches a real client.
     lifecycleClient = { async scope() { return { status: 200, body: { lifecycleScope: { available: false } } }; } } } = {}) {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'achilles-engine-'));
@@ -76,7 +76,7 @@ async function harness(t, interactions = {}, { workspaceAtRoot = false, executio
         robot: { config: () => installation.loadConfig(configFile), agents: () => installation.discoverCodingAgents({ env: process.env }) } });
     const engine = createAlaEngine({ workingDir, sessionStore: store, skillCatalog: catalog, installation,
         execution: { robotId, ...execution }, webchatLogsBase, livePublisher, backgroundTasks, roboWork: roboWork || standIn, lifecycleClient,
-        settings: { readAchillesSettings: () => ({}), getPermissionMode: () => 'ask-for-approval' },
+        settings: { readAchillesSettings: () => ({}), getPermissionMode: () => permissionMode },
         interactions: { cancelTurn() {}, resolve() {}, ...interactions } });
     t.after(async () => { await engine.close(); await standIn?.close(); await fs.rm(workingDir, { recursive: true, force: true }); await fs.rm(home, { recursive: true, force: true }); });
     return { workingDir, engine, store, installation, refreshCalls, roboWork: standIn, sessionId: session.sessionId, home, configFile,
@@ -787,4 +787,27 @@ test('a lifecycle probe that throws or answers without a scope omits the skill, 
         assert.equal(h.refreshCalls[0].agentLifecycle, false);
         assert.equal(events.filter(event => event.type === 'diagnostic' && event.category === 'skill-catalog' && /restart-agent is omitted/.test(event.message)).length, 1);
     }
+});
+
+
+test('Kiro turns use full access and resume their session ID through RoboWork', async t => {
+    const h = await harness(t, {}, { permissionMode: 'full-access' });
+    h.installation.discoverCodingAgents = async () => [{ name: 'kiro', binary: process.execPath, available: true }];
+    const config = await loadAlaConfigModule();
+    await config.saveConfig(h.configFile, { codingAgent: 'kiro', models: {}, efforts: {} });
+    const events = [];
+    await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'First Kiro task', onEvent: event => events.push(event) });
+    assert.ok(events.some(event => event.type === 'coding-agent-selected' && event.agent === 'kiro' && event.permissionMode === 'full-access'));
+    assert.equal(h.store.loadSession(h.sessionId).engine.backend, 'kiro');
+    const resumed = await h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Continue Kiro task' });
+    assert.equal(JSON.parse(resumed.outputText).resumed, true);
+});
+
+test('Kiro approval mode fails before a RoboWork run is started', async t => {
+    const h = await harness(t);
+    h.installation.discoverCodingAgents = async () => [{ name: 'kiro', binary: process.execPath, available: true }];
+    const config = await loadAlaConfigModule();
+    await config.saveConfig(h.configFile, { codingAgent: 'kiro', models: {}, efforts: {} });
+    await assert.rejects(h.engine.executeTurn({ sessionId: h.sessionId, prompt: 'Task' }), /Kiro CLI does not support ask-for-approval/);
+    assert.equal(h.roboWork.starts.length, 0);
 });

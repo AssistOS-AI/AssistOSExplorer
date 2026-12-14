@@ -48,7 +48,7 @@ export VIBE_ENABLE_UPDATE_CHECKS=false
 # that file is the login ALA detects and uses. The tool cache, not agy, updates it.
 export SSH_TTY="\${SSH_TTY:-roboteam-agy-file-auth}"
 export AGY_CLI_DISABLE_AUTO_UPDATE=1
-unset CODEX_BIN OPENCODE_BIN PI_BIN OMP_BIN CLAUDE_BIN VIBE_BIN AGY_BIN
+unset CODEX_BIN OPENCODE_BIN PI_BIN OMP_BIN CLAUDE_BIN VIBE_BIN AGY_BIN KIRO_BIN
 roboteam_saved_ifs=$IFS
 IFS=:
 roboteam_clean_path=
@@ -131,7 +131,7 @@ async function installUpdateShim(home) {
 export async function prepareRobotShell(home, options) {
     const stat = await fs.lstat(home);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe robot home');
-    for (const directory of ['.codex', '.config/opencode/plugins', '.cache', '.local/share', '.local/state', '.pi/agent', '.omp', '.claude', '.vibe']) {
+    for (const directory of ['.codex', '.config/opencode/plugins', '.cache', '.local/share', '.local/state', '.pi/agent', '.omp', '.claude', '.vibe', '.kiro', '.local/share/kiro-cli']) {
         let current = home;
         for (const segment of directory.split('/')) {
             current = path.join(current, segment);

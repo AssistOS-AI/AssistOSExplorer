@@ -63,7 +63,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
                 }
                 if (input.action === 'overview') {
                     if (failHistory) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false })); return; }
-                    payload.running = running.has(normal) ? [{ id: normal, title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', lastUsedBy: 'Ana Popescu', timer: timers.get(normal) || timerDefaults }] : [];
+                    payload.running = running.has(normal) ? [{ id: normal, nativeSessionId: 'running-native', title: '<img src=x> Current', status: 'detached', robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', lastUsedBy: 'Ana Popescu', timer: timers.get(normal) || timerDefaults }] : [];
                     payload.refreshing = holdHistory;
                     payload.sessions = holdHistory ? [] : [{ id: 'saved', title: 'Saved conversation' }, ...Array.from({ length: 35 }, (_, i) => ({ id: `saved-${i}`, title: `History ${i}` }))].map(entry => ({ ...entry, robotId: 'default', robotName: 'Default robot', codingAgent: 'vibe', timer: timers.get(entry.id) || timerDefaults }));
                 }
@@ -130,7 +130,8 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
         const chat = await popup;
         await chat.waitForURL('**/webchat?**');
         const fragment = new URLSearchParams(new URL(chat.url()).hash.slice(1));
-        assert.equal(fragment.get('attach'), attach);
+        assert.equal(fragment.get('attach'), null);
+        assert.equal(new URL(chat.url()).searchParams.get('sessionId'), name === 'Saved conversation' ? 'saved' : 'running-native');
         assert.equal(new URL(chat.url()).searchParams.get('dir'), 'folder with spaces');
         assert.equal(new URL(chat.url()).searchParams.get('mode'), 'coding');
         assert.equal(await chat.evaluate(() => window.opener), null);
@@ -341,8 +342,9 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
     await page.waitForFunction(() => !document.querySelector('.coding-session-running'));
     assert.equal(running.has(normal), false);
     await page.getByRole('button', { name: 'robot: Default robot · coding agent: vibe · Stopped conversation', exact: true }).waitFor();
+    const launchesBeforeResume = calls.filter(call => call.body.action === 'launch').length;
     await opened(() => click('robot: Default robot · coding agent: vibe · Stopped conversation'), 'chat');
-    assert.deepEqual(calls.filter(call => call.body.action === 'launch').at(-1).body, { action: 'launch', dir: 'folder with spaces', robot: 'default', codingAgent: 'vibe', resume: 'stopped-native' });
+    assert.equal(calls.filter(call => call.body.action === 'launch').length, launchesBeforeResume, 'WebChat performs its own interface admission after navigation');
     await click('Supervised sessions'); await click('+ New supervised session');
     await chooseAgent('Supervisor', 'vibe'); await chooseRobot('Supervisor');
     assert.equal(await page.getByRole('button', { name: 'Launch in terminal', exact: true }).isDisabled(), true);

@@ -1,9 +1,9 @@
 import path from 'node:path';
 
-export const CODING_AGENT_NAMES = Object.freeze(['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy']);
-// ALA can inject a Streamable HTTP MCP endpoint into Codex, OpenCode, Claude Code, Mistral Vibe and the Antigravity CLI.
+export const CODING_AGENT_NAMES = Object.freeze(['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
+// ALA can inject a Streamable HTTP MCP endpoint into Codex, OpenCode, Claude Code, Mistral Vibe, Antigravity and Kiro.
 // Pi and OMP have no native ALA-managed MCP support, so they cannot drive a GUI task.
-export const GUI_CODING_AGENTS = Object.freeze(['codex', 'opencode', 'claude', 'vibe', 'agy']);
+export const GUI_CODING_AGENTS = Object.freeze(['codex', 'opencode', 'claude', 'vibe', 'agy', 'kiro']);
 // An agent whose own CLI discovers authored skills from a directory inside the
 // home. Every other agent has no such convention, so a role skill cannot replace
 // a prompt for it.
@@ -18,7 +18,7 @@ export function codingAgentSkillDirectory(codingAgent) {
 
 export function normalizeCodingAgents(value = ['opencode']) {
     if (!Array.isArray(value) || !value.length || value.some(name => !CODING_AGENT_NAMES.includes(name))) {
-        throw new Error('codingAgents must contain codex, opencode, pi, omp, claude, vibe or agy');
+        throw new Error('codingAgents must contain codex, opencode, pi, omp, claude, vibe, agy or kiro');
     }
     return CODING_AGENT_NAMES.filter(name => value.includes(name));
 }

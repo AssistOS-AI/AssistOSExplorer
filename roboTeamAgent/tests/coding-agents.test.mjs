@@ -23,9 +23,9 @@ test('new robots default to OpenCode and persisted API configuration supports ev
     assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['claude']);
     await store.setCodingAgents(robot.id, ['omp']);
     assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['omp']);
-    await store.setCodingAgents(robot.id, ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy']);
-    assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy']);
-    assert.deepEqual(robotCodingAgents({}), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy']);
+    await store.setCodingAgents(robot.id, ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
+    assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
+    assert.deepEqual(robotCodingAgents({}), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
     for (const codingAgents of [[], ['unknown'], 'codex', null]) {
         await assert.rejects(store.setCodingAgents(robot.id, codingAgents), /codingAgents/);
     }
@@ -42,6 +42,7 @@ test('ALA sees only the selected agent while the shell and GUI mounts offer ever
         const prefix = path.join(cacheRoot, name, 'generation');
         await fs.mkdir(path.join(prefix, 'bin'), { recursive: true });
         await fs.writeFile(path.join(prefix, 'bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        if (name === 'kiro') await fs.symlink('kiro', path.join(prefix, 'bin/kiro-cli'));
         // OMP is a Bun program; its generation carries the Bun runtime beside it.
         if (name === 'omp') await fs.writeFile(path.join(prefix, 'bin', 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
         agents[name] = { path: prefix, binPath: path.join(prefix, 'bin') };
@@ -71,7 +72,7 @@ test('ALA sees only the selected agent while the shell and GUI mounts offer ever
             assert.ok(plan.args.includes(`${shell.path}:${path.dirname(shell.binPath)}:ro`));
         }
     }
-    assert.deepEqual((await fs.readdir(shell.binPath)).sort(), [...CODING_AGENT_NAMES, 'bun'].sort());
+    assert.deepEqual((await fs.readdir(shell.binPath)).sort(), [...CODING_AGENT_NAMES, 'bun', 'kiro-cli'].sort());
     const codex = await cache.prepareShellTools(['codex']);
     assert.deepEqual(await fs.readdir(codex.binPath), ['codex']);
     const nextPrefix = path.join(cacheRoot, 'codex', 'next-generation');
@@ -106,7 +107,7 @@ test('OMP is a terminal-only agent that keeps its login in the robot home and is
     const environment = await fs.readFile(path.join(home, '.roboteam-env.sh'), 'utf8');
     assert.match(environment, /^export OMP_DIR="\$HOME\/\.omp"$/m);
     assert.match(environment, /^export OMP_BIN='.*\/omp'$/m);
-    assert.match(environment, /^unset CODEX_BIN OPENCODE_BIN PI_BIN OMP_BIN CLAUDE_BIN VIBE_BIN AGY_BIN$/m);
+    assert.match(environment, /^unset CODEX_BIN OPENCODE_BIN PI_BIN OMP_BIN CLAUDE_BIN VIBE_BIN AGY_BIN KIRO_BIN$/m);
     assert.equal(JSON.parse(await fs.readFile(path.join(home, '.ala', 'config.json'), 'utf8')).codingAgent, 'omp');
 
     // OMP and Bun are installed together into one prefix, and --version runs with that prefix first on PATH.

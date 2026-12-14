@@ -20,7 +20,7 @@ import { codingAgentLabel } from '../webchat/webchatProgressState.mjs';
 import { createLiveTurn } from '../liveSessions/liveTurn.mjs';
 import { captureRunProducer } from './runProducer.mjs';
 
-const BACKENDS = ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy'];
+const BACKENDS = ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro'];
 const EVENT_PREFIX = '@@ALA_EVENT@@';
 const MAX_OUTPUT = 16 * 1024 * 1024;
 
@@ -136,7 +136,7 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             // unsupported optional task override must leave robot defaults intact.
         }
         if (!backend || !isInstalled(backend)) {
-            throw new Error(`ALA setup error: coding backend ${backend || 'auto'} is unavailable. Install/configure CODEX_BIN, OPENCODE_BIN, PI_BIN, OMP_BIN, CLAUDE_BIN, VIBE_BIN or AGY_BIN and authenticate it in the dedicated ALA home.`);
+            throw new Error(`ALA setup error: coding backend ${backend || 'auto'} is unavailable. Install/configure CODEX_BIN, OPENCODE_BIN, PI_BIN, OMP_BIN, CLAUDE_BIN, VIBE_BIN, AGY_BIN or KIRO_BIN and authenticate it in the dedicated ALA home.`);
         }
         return { cwd, home, workspaceRoot, session, resume: Boolean(resumeBackend), backend,
             requestedBackend: resumeBackend ? null : requestedBackend, models, efforts, permissionMode, agents, robotId, env: envSnapshot };
@@ -214,8 +214,8 @@ export function createAlaEngine({ workingDir, sessionStore, skillCatalog, settin
             const config = await configuration(sessionId, env);
             await selectTaskEffort(config, controller.signal);
             const { cwd, home, backend, api, permissionMode } = config;
-            // Pi, OMP, Mistral Vibe and the Antigravity CLI have no native ask mode. Reject before transcript or native state creation.
-            if (['pi', 'omp', 'vibe', 'agy'].includes(backend) && permissionMode === 'ask-for-approval') {
+            // Pi, OMP, Mistral Vibe, Antigravity and Kiro adapters have no ask mode. Reject before transcript or native state creation.
+            if (['pi', 'omp', 'vibe', 'agy', 'kiro'].includes(backend) && permissionMode === 'ask-for-approval') {
                 throw new Error(`${codingAgentLabel(backend)} does not support ask-for-approval; select full-access or use Codex, OpenCode or Claude Code.`);
             }
             // One scope probe per execution: the catalog resolves twice in a turn and must agree. Nothing is kept between executions.

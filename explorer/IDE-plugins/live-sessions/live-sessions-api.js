@@ -109,6 +109,12 @@ async function request(path, method, options = {}) {
         }),
     }));
     if (!response.ok) {
+        if (response.status === 409) {
+            const body = await response.json().catch(() => null);
+            if (body?.error === 'CODING_SESSIONS_INTERFACE_CONFLICT' && displayText(body.message, 1024)) {
+                throw Object.assign(new Error(body.message), { status: 409, code: body.error });
+            }
+        }
         // HTTP status is enough to show a safe error, including older routers' HTML 404s.
         throw Object.assign(new Error('The live session request failed.'), { status: response.status });
     }

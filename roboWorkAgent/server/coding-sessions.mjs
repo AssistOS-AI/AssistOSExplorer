@@ -66,3 +66,8 @@ export async function codingSessionInterrupt(alaRoot, codingAgent) {
     const input = getAgent(codingAgent)?.nativeInterrupt;
     return typeof input === 'string' && input.length <= 8 ? input : null;
 }
+
+export async function codingSessionCapabilities(alaRoot, codingAgent) {
+    const { nativeChatCapabilities } = await import(pathToFileURL(path.join(alaRoot, 'src/coding-agents/native-observation.mjs')).href);
+    return nativeChatCapabilities(codingAgent);
+}

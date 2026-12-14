@@ -396,7 +396,7 @@ function renderRobots(robots, canAdmin = false, total = robots.length) {
         });
         card.querySelector('.avatar').textContent = initials(robot.name);
         card.querySelector('h3').textContent = robot.name;
-        const codingAgents = robot.codingAgents || ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy'];
+        const codingAgents = robot.codingAgents || ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro'];
         const agentLine = card.querySelector('.active-coding-agent');
         showRobotCodingSettings(card, robot, codingAgents);
         showRobotDetails(card, robot, codingAgents);

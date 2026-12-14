@@ -49,6 +49,7 @@ async function fixture(t, options = {}) {
         prepareAla: async () => { calls.ala++; return { entry: '/opt/ala/bin/ala.mjs' }; } };
     const homeSessions = [], homeBindings = [];
     const sessionCatalogs = {
+        capabilitiesFor: async () => ({ simultaneousViews: false }),
         presetsSessionId: async (alaRoot, agent) => { calls.catalog = alaRoot; return agent === 'claude'; },
         argumentsFor: async (_alaRoot, agent, { resume, sessionId }) => resume ? [`resume-${agent}`, resume] : ['--session-id', sessionId],
     };
@@ -950,4 +951,33 @@ test('new empty sessions of all seven agents are saved immediately and reopen be
     const descriptor = JSON.parse(await fs.readFile(path.join(f.paths.dataDir, 'server-state/terminal', resumed.profile + '.json'), 'utf8'));
     assert.deepEqual(descriptor.codingAgentArgs, ['resume-omp', 'omp-native']);
     assert.equal((await f.api.indexedSessions({ directory: '' })).sessions.filter(row => row.codingAgent === 'omp').length, 1);
+});
+
+test('launch presentation is immutable, directory scoped and validated for both interfaces', async t => {
+    const f = await fixture(t);
+    f.robot.codingAgents = ['kiro'];
+    const base = { robot: f.robot.id, codingAgent: 'kiro', directory: '', resume: null };
+    for (const surface of ['terminal', 'webchat']) {
+        assert.equal(codingSessionInput('launch', { ...base, surface }).surface, surface);
+        const launched = await f.api.launch({ ...base, surface });
+        const descriptorFile = path.join(f.paths.dataDir, 'server-state/terminal', launched.profile + '.json');
+        const descriptor = JSON.parse(await fs.readFile(descriptorFile, 'utf8'));
+        assert.equal(descriptor.surface, surface);
+        assert.equal(descriptor.directory, '');
+        assert.equal((await readTerminalDescriptor(f.paths, launched.profile, f.stub, f.paths.workspaceRoot)).descriptor.surface, surface);
+        const other = path.join(f.paths.workspaceRoot, 'other');
+        await fs.mkdir(other, { recursive: true });
+        await assert.rejects(readTerminalDescriptor(f.paths, launched.profile, f.stub, other), { code: 'PROFILE_REFUSED' });
+        await prepareReady(f.api, launched.profile);
+        assert.equal(JSON.parse(await fs.readFile(descriptorFile, 'utf8')).surface, surface);
+        const res = { writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
+        const body = { robot: f.robot.id, codingAgent: 'kiro', directory: '', observationId: descriptor.observationId };
+        assert.deepEqual(codingSessionInput('presentation', body), body);
+        assert.equal(codingSessionInput('presentation', { ...body, surface: 'terminal' }), null);
+        await f.api.handle({ method: 'POST' }, res, new URL('/api/coding-sessions/presentation', 'http://fixture'),
+            { ...ADMIN, body: Buffer.from(JSON.stringify(body)) });
+        assert.equal(res.status, 200);
+        assert.deepEqual(res.body, { ok: true, surface, simultaneousViews: false });
+    }
+    assert.equal(codingSessionInput('launch', { ...base, surface: 'anything' }), null);
 });

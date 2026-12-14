@@ -448,3 +448,19 @@ test('session storage rejects a replaced session directory without following its
     assert.throws(() => store.loadSession(session.sessionId), /must not be a symbolic link/);
     assert.throws(() => store.listSessions(), /must not be a symbolic link/);
 });
+
+
+test('Kiro native binding and model selection survive reload with the robot identity intact', async t => {
+    const workingDir = workspace(t), home = path.join(workingDir, 'home');
+    fs.mkdirSync(home);
+    const store = new ConversationSessionStore({ workingDir });
+    const { sessionId } = await store.createSession();
+    await store.bindEngine(sessionId, { home, cwd: workingDir, backend: 'kiro', robotId: 'kiro-robot' });
+    await store.updateSession(sessionId, record => {
+        record.modelOverride = { backend: 'kiro', model: 'native-model', effort: 'high' };
+    });
+    const restored = await new ConversationSessionStore({ workingDir }).resumeSession(sessionId);
+    assert.equal(restored.engine.backend, 'kiro');
+    assert.equal(restored.engine.robotId, 'kiro-robot');
+    assert.deepEqual(restored.modelOverride, { backend: 'kiro', model: 'native-model', effort: 'high' });
+});

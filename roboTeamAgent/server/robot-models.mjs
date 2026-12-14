@@ -1,4 +1,4 @@
-const AGENTS = ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy'];
+const AGENTS = ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro'];
 
 export class RobotModels {
     constructor({ robotStore, runtimeManager }) {

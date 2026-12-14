@@ -46,6 +46,10 @@ export async function readTerminalDescriptor(paths, profile, selectedHome, cwd) 
         || selectedStat.dev !== stat.dev || selectedStat.ino !== stat.ino) throw fail('PROFILE_REFUSED', 'Terminal profile is unavailable');
     const directory = await fs.realpath(cwd);
     descriptor.cwd = directory === stub || directory === selectedHome ? null : await paths.interactiveCwd(directory, { allowWorkspaceRoot: true });
+    if (descriptor.directory !== undefined && (!descriptor.cwd
+        || path.relative(paths.workspaceRoot, descriptor.cwd).split(path.sep).join('/') !== descriptor.directory)) {
+        throw fail('PROFILE_REFUSED', 'This coding launch belongs to another working folder');
+    }
     descriptor.cwdIdentity = descriptor.cwd ? await paths.identity(descriptor.cwd, 'cwd') : null;
     // The service computes the view once. A terminal inside a container cannot: its `.env` is already a character device.
     descriptor.workspaceView = await paths.workspaceView(id);
@@ -103,7 +107,7 @@ export async function buildShellSandbox(descriptor, { loadSandbox = async entry 
             throw fail('PROFILE_REFUSED', 'ALA native terminal launcher is unavailable');
         }
         const nativeObservation = descriptor.observationId ? await api.prepareNativeObservation({
-            agent: descriptor.codingAgent, home, targetHome: target, id: descriptor.observationId, env,
+            agent: descriptor.codingAgent, home, targetHome: target, id: descriptor.observationId, env, cwd, surface: descriptor.surface || 'webchat',
         }) : null;
         let launch;
         try { launch = api.buildNativeSessionLaunch({

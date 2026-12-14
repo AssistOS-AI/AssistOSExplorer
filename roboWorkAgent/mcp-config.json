@@ -313,7 +313,8 @@
                 "omp",
                 "claude",
                 "vibe",
-                "agy"
+                "agy",
+                "kiro"
               ],
               "optional": true
             },

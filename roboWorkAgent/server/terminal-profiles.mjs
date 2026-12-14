@@ -8,7 +8,8 @@ import { directoryIdentity, fail, robotId } from './robot-paths.mjs';
 import { CODING_AGENT_NAMES, robotCodingAgents } from './coding-agents.mjs';
 import { SKILL_CONTENT_LIMIT, SKILL_NAME } from './coding-agent-skill.mjs';
 import { TOOL_SESSION_CHECK_MS } from './constants.mjs';
-import { NATIVE_SESSION_ID, codingSessionArguments, codingSessionInterrupt, presetsSessionId } from './coding-sessions.mjs';
+import { NATIVE_SESSION_ID, codingSessionArguments, codingSessionInterrupt, codingSessionCapabilities, presetsSessionId } from './coding-sessions.mjs';
+import { readCodingPresentation } from './coding-session-presentation.mjs';
 
 export const TERMINAL_PROFILE_ADMIN_REQUIRED = 'administrator access by a signed-in user is required';
 // RoboTeam creates this robot and never deletes it; a launch without a robot name uses it.
@@ -48,6 +49,9 @@ const validDirectory = directory => typeof directory === 'string' && directory.l
 
 // The bodies of the coding session routes: exactly these keys, robot a name, an id or null for the default robot.
 export function codingSessionInput(route, body) {
+    if (route === 'presentation') return plainBody(body, ['robot', 'codingAgent', 'directory', 'observationId'])
+        && validRobot(body.robot) && validAgent(body.codingAgent) && validDirectory(body.directory)
+        && /^[a-f0-9-]{36}$/u.test(body.observationId || '') ? body : null;
     if (route === 'index') return plainBody(body, ['directory']) && validDirectory(body.directory) ? { directory: body.directory } : null;
     if (route === 'robots' || route === 'readiness') return plainBody(body, []) ? {} : null;
     if (route === 'agents') return plainBody(body, ['robot']) && validRobot(body.robot) ? { robot: body.robot } : null;
@@ -100,7 +104,8 @@ export function codingSessionInput(route, body) {
     if (route === 'launch') {
         // Instructions configure the native session without submitting a user turn.
         if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-        const optional = ['skill', 'systemPrompt', 'controlId'];
+        const optional = ['skill', 'systemPrompt', 'controlId', 'surface'];
+        if (body.surface !== undefined && !['terminal', 'webchat'].includes(body.surface)) return null;
         if (body.controlId !== undefined && !/^[a-f0-9-]{36}$/u.test(body.controlId)) return null;
         const systemPrompt = body.systemPrompt ?? null;
         if (systemPrompt !== null && (typeof systemPrompt !== 'string' || systemPrompt.includes('\0')
@@ -112,7 +117,7 @@ export function codingSessionInput(route, body) {
         return plainBody(body, ['robot', 'codingAgent', 'directory', 'resume', ...optional].filter(key => key in body))
             && validRobot(body.robot) && validAgent(body.codingAgent) && validDirectory(body.directory)
             && (body.resume === null || (typeof body.resume === 'string' && NATIVE_SESSION_ID.test(body.resume)))
-            ? { robot: body.robot, codingAgent: body.codingAgent, directory: body.directory, resume: body.resume, skill, ...(body.controlId ? { controlId: body.controlId } : {}), ...(systemPrompt !== null ? { systemPrompt } : {}) }
+            ? { robot: body.robot, codingAgent: body.codingAgent, directory: body.directory, resume: body.resume, skill, ...(body.surface ? { surface: body.surface } : {}), ...(body.controlId ? { controlId: body.controlId } : {}), ...(systemPrompt !== null ? { systemPrompt } : {}) }
             : null;
     }
     return null;
@@ -149,7 +154,7 @@ export async function removeTerminalState(paths, id) {
 
 export function createTerminalProfiles({ workerControl = null, paths, robots, toolCache, homeOperation, environment, runtimeBundle,
     codingReadiness = { read: () => ({ ok: true, ready: false, phase: 'preparing' }) },
-    sessionCatalogs = { argumentsFor: codingSessionArguments, interruptFor: codingSessionInterrupt, presetsSessionId } }) {
+    sessionCatalogs = { argumentsFor: codingSessionArguments, interruptFor: codingSessionInterrupt, capabilitiesFor: codingSessionCapabilities, presetsSessionId } }) {
     const stateRoot = path.join(paths.dataDir, 'server-state', 'terminal');
     const stub = id => path.join(paths.robot(id), 'terminal');
     const recordPath = profile => path.join(stateRoot, profile + '.json');
@@ -329,6 +334,15 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
     // Prepares a coding session for a robot: the caller opens the returned profile like any other terminal profile,
     // in the folder of its choice. A new conversation of an agent that accepts an identifier chosen in advance
     // carries it, so the caller knows which native session the terminal holds.
+    async function presentation(input) {
+        await requireWorkingFolder(input.directory);
+        const robot = await findRobot(input.robot), agent = supportedCodingAgent(input.codingAgent);
+        const ala = await runtimeBundle.prepareAla();
+        const capabilities = await sessionCatalogs.capabilitiesFor(ala.path || path.dirname(path.dirname(ala.entry)), agent);
+        const profile = `${robot.id}.default.${agent}.p-${input.observationId}`;
+        return readCodingPresentation(recordPath(profile), { profile, directory: input.directory }, capabilities);
+    }
+
     async function launch(input, principal = null) {
         await requireWorkingFolder(input.directory);
         const systemPrompt = codingSessionInstructions({ workspaceRoot: paths.workspaceRoot,
@@ -364,7 +378,7 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
         const profile = `${robot.id}.default.${codingAgent}.p-${observationId}`;
         const controlDirectory = input.controlId ? workerControl?.claim(input.controlId, principal, profile) : null;
         if (input.controlId && !controlDirectory) throw fail('CONTROL_UNAVAILABLE', 'Worker control unavailable', 409);
-        await prepareNow(profile, { systemPrompt, controlDirectory, observationId,
+        await prepareNow(profile, { systemPrompt, controlDirectory, observationId, surface: input.surface || 'webchat', directory: input.directory,
             resume, sessionId: resume ? null : nativeSessionId });
         await sessionIndex.launched(input.directory, robot, codingAgent, {
             id: saved?.id || nativeSessionId || `pending-${observationId}`, observationId, pending: !resume,
@@ -448,7 +462,7 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
                 cacheRoot: toolCache.root, alaEntry: bundle.ala.entry || path.join(bundle.ala.path, 'bin', 'ala.mjs'), bwrap: bundle.bwrap.bin,
                 stub: { path: stub(selected.id), dev: stat.dev, ino: stat.ino },
                 ...(selected.codingAgent ? { codingAgent: selected.codingAgent, codingAgentArgs } : {}),
-                ...(instructions ? { systemPrompt: instructions.systemPrompt, observationId: instructions.observationId, ...(instructions.controlDirectory ? { controlDirectory: instructions.controlDirectory } : {}) } : {}) };
+                ...(instructions ? { systemPrompt: instructions.systemPrompt, observationId: instructions.observationId, surface: instructions.surface, directory: instructions.directory, ...(instructions.controlDirectory ? { controlDirectory: instructions.controlDirectory } : {}) } : {}) };
             const temporary = path.join(stateRoot, '.' + randomUUID());
             await fs.writeFile(temporary, JSON.stringify(descriptor), { mode: 0o600, flag: 'wx' });
             await fs.rename(temporary, recordPath(profile));
@@ -494,11 +508,11 @@ export function createTerminalProfiles({ workerControl = null, paths, robots, to
             if (operation === 'close' && plainBody(body, ['id'])) return reply(200, await workerControl.remove(body.id, access.principal));
             return reply(400, { ok: false, error: 'Invalid control request' });
         }
-        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(readiness|robots|agents|history|sync-history|launch|index|observe|chat|models|control|login)$/u);
+        const sessionRoute = pathname.match(/^\/api\/coding-sessions\/(readiness|robots|agents|history|sync-history|launch|presentation|index|observe|chat|models|control|login)$/u);
         if (sessionRoute && req.method === 'POST') {
             const input = codingSessionInput(sessionRoute[1], body);
             if (!input) return reply(400, { ok: false, error: 'Invalid coding session request' });
-            const operation = { readiness: () => codingReadiness.read(), robots: sessionRobots, agents: sessionAgents, history: sessionHistory, observe, chat, models, control, login, 'sync-history': syncHistory, launch,
+            const operation = { readiness: () => codingReadiness.read(), robots: sessionRobots, agents: sessionAgents, history: sessionHistory, observe, chat, models, control, login, 'sync-history': syncHistory, launch, presentation,
                 index: input => indexedSessions(input) }[sessionRoute[1]];
             try { return reply(200, await operation(input, access.principal)); }
             catch (error) {

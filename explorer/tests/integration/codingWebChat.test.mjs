@@ -111,7 +111,7 @@ test('native WebChat shares the conversation UI and preserves session handoff, s
         else if (url.pathname === '/webtty/coding-sessions') {
             assert.equal(body.dir, 'project');
             if (body.action === 'launch') {
-                assert.deepEqual(body, { action: 'launch', dir: 'project', robot: 'default', codingAgent: 'vibe', resume: 'saved-native-id' });
+                assert.deepEqual(body, { action: 'launch', surface: 'webchat', dir: 'project', robot: 'default', codingAgent: 'vibe', resume: 'saved-native-id' });
                 if (!running) { nativeLaunches += 1; running = true; activeSession = 'r'.repeat(32); }
                 result.attach = attach;
             } else assert.equal(body.id, activeSession);

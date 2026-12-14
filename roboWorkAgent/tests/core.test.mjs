@@ -251,6 +251,11 @@ test('ALA receives an explicit coding agent, the GUI endpoint of the run and not
     assert.deepEqual(prepared.at(-1), ['vibe']);
     assert.equal(value(vibe.args, '--ca'), 'vibe');
     assert.equal(vibe.env.VIBE_BIN, '/tools/vibe/bin/vibe');
+    const kiro = await launch('run-kiro', { ala: { sessionId: 'session-kiro', ca: 'kiro' }, gui: { mode: 'browser' } });
+    assert.deepEqual(prepared.at(-1), ['kiro']);
+    assert.equal(value(kiro.args, '--ca'), 'kiro');
+    assert.equal(kiro.env.KIRO_BIN, '/tools/kiro/bin/kiro');
+    assert.equal(value(kiro.args, '--MCPServers'), 'browser=http://127.0.0.1:8100/mcp');
     assert.deepEqual((await manager.robots.require(input.robotId)).codingAgents, ['opencode']);
 });
 
@@ -314,7 +319,9 @@ test('ploinky-runtime channel accepts the agent lifecycle path with the run toke
 });
 
 test('native environment excludes service credentials and unrelated variables', () => {
-    const env = nativeEnvironment({ PATH: '/bin', PLOINKY_AGENT_SECRET: 'forbidden', ROBOWORK_INTERNAL_TOKEN: 'forbidden', API_KEY: 'forbidden', NODE_OPTIONS: '--bad' }, '/home/aaa');
+    const env = nativeEnvironment({ KIRO_BIN: '/tools/kiro/bin/kiro', KIRO_API_KEY: 'forbidden', PATH: '/bin',
+        PLOINKY_AGENT_SECRET: 'forbidden', ROBOWORK_INTERNAL_TOKEN: 'forbidden', API_KEY: 'forbidden', NODE_OPTIONS: '--bad' }, '/home/aaa');
+    assert.equal(env.KIRO_BIN, '/tools/kiro/bin/kiro');
     assert.equal(env.HOME, '/home/aaa'); assert.equal(env.USER, 'aaa'); assert.equal(env.ALA_SANDBOX_HOME, '/home/aaa');
     assert.ok(!Object.keys(env).some(key => /SECRET|TOKEN|KEY|PLOINKY|NODE_OPTIONS/u.test(key)));
 });
@@ -434,7 +441,7 @@ test('an unavailable ALA leaves the status listing answering with every login ab
     const robots = new RobotManager({ paths, toolCache: {}, soulGateway: {},
         homeOperation: async (id, operation, input) => homeOperation(operation, input, paths.home(id)) });
     await robots.write({ id: 'aaa', name: 'a', codingAgents: ['opencode', 'pi'] });
-    const logins = { codex: false, opencode: false, pi: false, omp: false, claude: false, vibe: false, agy: false };
+    const logins = { codex: false, opencode: false, pi: false, omp: false, claude: false, vibe: false, agy: false, kiro: false };
     process.env.ROBOWORK_ALA_ENTRY = path.join(paths.dataDir, 'missing', 'bin', 'ala.mjs');
     for (let round = 0; round < 2; round++) {
         assert.deepEqual((await robots.status({ robotIds: ['aaa'], includeLogins: true })).robots,
