@@ -105,7 +105,7 @@ export class SecurityMonitorSettings {
         if (!this.retention) return;
         this.retentionInputs.clear();
         clear(this.retention, Object.entries(this.settings.retention).map(([key, value]) => {
-            const input = el('input', { type: 'number', value: String(value), attrs: { min: '1', max: String(RETENTION_MAX_DAYS), step: '1' } });
+            const input = el('input', { className: 'form-input', type: 'number', value: String(value), attrs: { min: '1', max: String(RETENTION_MAX_DAYS), step: '1' } });
             this.retentionInputs.set(key, input);
             return el('label', {}, retentionLabel(displaySafe(key, 64)), input);
         }));

@@ -299,6 +299,68 @@ test('acknowledge, dismiss and note call the update tool and add no state of the
     ]);
 });
 
+test('one finding expands across all columns directly after its row and a second click collapses it', async (t) => {
+    const env = setup(t, { findings: [finding({ id: 'a' }), finding({ id: 'b' }), finding({ id: 'c' })] });
+    await env.view.load();
+    const order = () => env.rows.children.map((row) => row.dataset.findingId || 'detail');
+    const [first, second, third] = order();
+    await env.rows.children[1].click();
+    assert.deepEqual(order(), [first, second, 'detail', third]);
+    const cell = env.rows.children[2].children[0];
+    assert.equal(cell.getAttribute('colspan'), String(env.rows.children[1].children.length));
+    assert.equal(cell.byRole('finding-detail'), env.detail);
+    await env.rows.children[3].click();
+    assert.deepEqual(order(), [first, second, third, 'detail']);
+    assert.equal(env.rows.children[1].querySelector('button').getAttribute('aria-expanded'), 'false');
+    assert.equal(env.rows.children[2].querySelector('button').getAttribute('aria-expanded'), 'true');
+    await env.rows.children[2].click();
+    assert.deepEqual(order(), [first, second, third]);
+    assert.equal(env.detail.hidden, true);
+});
+
+test('closing a finding returns to the list and keeps the note draft without leaving a disable confirmation open', async (t) => {
+    const env = setup(t);
+    await env.view.load();
+    assert.equal(env.detail.hidden, true);
+    await env.rows.children[0].click();
+    assert.equal(env.detail.hidden, false);
+    assert.equal(env.rows.querySelector('button').getAttribute('aria-expanded'), 'true');
+    const note = env.detail.querySelector('textarea');
+    note.value = 'Review the scan';
+    await note.fire('input');
+    await env.detail.byRole('stop-button').click();
+    assert.ok(env.detail.byRole('stop-confirm'));
+    await env.detail.byText('button', 'Close').click();
+    assert.equal(env.detail.hidden, true);
+    assert.equal(env.rows.querySelector('button').getAttribute('aria-expanded'), 'false');
+    await env.rows.children[0].click();
+    assert.equal(env.detail.querySelector('textarea').value, 'Review the scan');
+    assert.equal(env.detail.byRole('stop-confirm'), null);
+    assert.ok(env.detail.byRole('stop-button'));
+    assert.deepEqual(env.calls.map(([name]) => name), ['security_monitor_findings_list']);
+});
+
+test('a refresh keeps the expanded row with its finding after reordering and clears it when the finding leaves', async (t) => {
+    const item = finding({ id: 'one', severity: 'high' });
+    const other = finding({ id: 'two', severity: 'low' });
+    const env = setup(t, { findings: [item, other] });
+    await select(env, 'one');
+    const detailRow = env.rows.children[1];
+    assert.equal(detailRow.byRole('finding-detail'), env.detail);
+    env.state.findings = [finding({ id: 'new', severity: 'high', lastAt: '2026-12-13T10:00:00Z' }), item, other];
+    await env.view.load({ quiet: true });
+    assert.equal(env.rows.children[1].dataset.findingId, 'one');
+    assert.equal(env.rows.children[2], detailRow);
+    env.state.findings = [other];
+    await env.view.load({ quiet: true });
+    assert.equal(env.rows.children.length, 1);
+    assert.equal(env.detail.hidden, true);
+    env.state.findings = [item, other];
+    await env.view.load({ quiet: true });
+    assert.equal(env.rows.children.length, 2);
+    assert.equal(env.rows.querySelector('button').getAttribute('aria-expanded'), 'false');
+});
+
 test('a refresh that changes nothing leaves the detail, and a note being typed, alone', async (t) => {
     const env = setup(t);
     await select(env);

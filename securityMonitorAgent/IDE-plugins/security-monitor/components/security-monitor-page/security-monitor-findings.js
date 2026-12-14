@@ -1,7 +1,7 @@
 import {
     FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFindings,
 } from './security-monitor-contract.js';
-import { button, clear, el, factList } from './security-monitor-dom.js';
+import { agentLabel, button, clear, el, factList } from './security-monitor-dom.js';
 import {
     STOP_MESSAGES, agentDisplayName, compareFindings, describeFacts, displaySafe, formatTime,
     scanFacts, stopEligibility, stopOutcomeMessage, stopState,
@@ -19,6 +19,11 @@ const EMPTY = Object.freeze({
 
 function role(root, name) {
     return root.querySelector(`[data-role="${name}"]`);
+}
+
+function severityBadge(severity) {
+    const level = /^(high|medium|low)$/.test(severity) ? severity : 'unknown';
+    return el('span', { className: `status-badge sm-severity-${level}`, text: severity || '—' });
 }
 
 // Findings tab: the list, one selected finding in detail, its actions and its stop button.
@@ -48,6 +53,8 @@ export class SecurityMonitorFindings {
         this.rows = role(this.root, 'findings-rows');
         this.empty = role(this.root, 'findings-empty');
         this.detail = role(this.root, 'finding-detail');
+        this.detailRow = null;
+        this.signature = '';
         this.renderFilters();
     }
 
@@ -99,7 +106,7 @@ export class SecurityMonitorFindings {
     select(filter) {
         if (!FINDING_STATUSES.includes(filter) || filter === this.filter) return;
         this.filter = filter;
-        this.selectedId = null;
+        this.clearSelection();
         this.findings = [];
         this.renderFilters();
         this.renderRows();
@@ -110,7 +117,7 @@ export class SecurityMonitorFindings {
     renderFilters() {
         if (!this.filters) return;
         clear(this.filters, FINDING_STATUSES.map((status) => el('button', {
-            className: 'general-button secondary sm-filter', type: 'button', text: FILTER_LABELS[status],
+            className: `settings-tab${status === this.filter ? ' active' : ''}`, type: 'button', text: FILTER_LABELS[status],
             attrs: { 'aria-pressed': String(status === this.filter) }, data: { filter: status },
             on: { click: () => this.select(status) },
         })));
@@ -118,7 +125,28 @@ export class SecurityMonitorFindings {
 
     renderRows() {
         if (!this.rows) return;
-        clear(this.rows, this.findings.map((finding) => this.row(finding)));
+        const focusedId = this.rows.querySelector('.sm-link:focus')?.closest('tr').dataset.findingId;
+        const index = this.findings.findIndex((finding) => finding.id === this.selectedId);
+        const rows = this.findings.map((finding) => this.row(finding));
+        if (index < 0 || !this.detail) {
+            this.clearSelection();
+            clear(this.rows, rows);
+        } else {
+            // Keep the detail attached during polling so refreshing the surrounding rows preserves the note editor's focus.
+            if (!this.detailRow) {
+                this.detail.remove();
+                this.detailRow = el('tr', { className: 'sm-detail-row' },
+                    el('td', { attrs: { colspan: rows[index].children.length } }, this.detail));
+                this.rows.replaceChildren(this.detailRow);
+            } else {
+                for (const row of [...this.rows.children]) if (row !== this.detailRow) row.remove();
+            }
+            this.detailRow.before(...rows.slice(0, index + 1));
+            this.rows.append(...rows.slice(index + 1));
+        }
+        if (focusedId) {
+            rows.find((row) => row.dataset.findingId === focusedId)?.querySelector('button').focus({ preventScroll: true });
+        }
         if (this.empty) {
             this.empty.hidden = this.findings.length > 0;
             this.empty.textContent = this.loadFailed ? LOAD_FAILED : EMPTY[this.filter];
@@ -129,21 +157,44 @@ export class SecurityMonitorFindings {
         const selected = finding.id === this.selectedId;
         // A High finding is the alert: its row is marked (the badge alone is easy to miss in a long list).
         const className = [selected ? 'selected' : '', finding.severity === 'high' ? 'sm-row-high' : ''].filter(Boolean).join(' ');
-        return el('tr', { className, data: { findingId: finding.id } },
-            el('td', {}, el('span', { className: `sm-badge sm-severity-${/^(high|medium|low)$/.test(finding.severity) ? finding.severity : 'unknown'}`, text: finding.severity || '—' })),
-            el('td', { text: finding.rule || '—' }),
-            el('td', { text: agentDisplayName(finding.agent) }),
-            el('td', {}, button(finding.title || finding.program.name || 'Finding', () => this.open(finding.id), {
-                variant: 'sm-link', attrs: { 'aria-pressed': String(selected) },
-            }), el('span', { className: 'sm-sub', text: finding.program.name })),
+        const toggle = () => {
+            if (selected) this.close();
+            else this.open(finding.id);
+        };
+        return el('tr', { className, data: { findingId: finding.id }, on: { click: toggle } },
+            el('td', {}, severityBadge(finding.severity)),
+            el('td', {}, el('button', {
+                type: 'button', className: 'sm-link', text: finding.title || finding.program.name || 'Finding',
+                attrs: { 'aria-expanded': String(selected) },
+            }), el('span', { className: 'sm-meta' },
+                finding.rule || '—', finding.program.name ? ' · ' : '', el('span', { className: 'sm-sub', text: finding.program.name }))),
+            el('td', {}, agentLabel(finding.agent)),
             el('td', { text: String(finding.count) }),
             el('td', { text: formatTime(finding.lastAt) }));
     }
 
     open(id) {
+        this.clearSelection();
         this.selectedId = id;
         this.renderRows();
         this.renderDetail();
+        const trigger = this.rows?.querySelector('.selected .sm-link');
+        trigger?.focus({ preventScroll: true });
+        trigger?.scrollIntoView({ block: 'nearest' });
+    }
+
+    clearSelection() {
+        if (this.flows.get(this.selectedId)?.state === 'confirm') this.flows.delete(this.selectedId);
+        this.selectedId = null;
+        this.detailRow = null;
+    }
+
+    close() {
+        const index = this.findings.findIndex((finding) => finding.id === this.selectedId);
+        this.clearSelection();
+        this.renderRows();
+        this.renderDetail();
+        this.rows?.children[index]?.querySelector('button')?.focus?.();
     }
 
     selected() {
@@ -153,9 +204,10 @@ export class SecurityMonitorFindings {
     renderDetail() {
         if (!this.detail) return;
         const finding = this.selected();
+        this.detail.hidden = !finding;
         if (!finding) {
             this.signature = '';
-            clear(this.detail, el('p', { className: 'sm-hint', text: this.findings.length ? 'Select a finding to see its program, files and actions.' : '' }));
+            clear(this.detail);
             return;
         }
         const flow = this.flows.get(finding.id);
@@ -163,27 +215,36 @@ export class SecurityMonitorFindings {
         // A refresh that changed nothing leaves the detail, and a note being typed, alone.
         if (signature === this.signature) return;
         this.signature = signature;
+        const editing = this.detail.querySelector('textarea:focus');
         clear(this.detail,
             this.header(finding),
             this.overview(finding),
             this.programSection(finding),
+            this.commandSection(finding.program.cmd),
             this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanFacts),
             this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. The AI second opinion is off until a model is chosen in Settings, and it only covers unclear findings.'),
             this.notesSection(finding),
-            this.actions(finding),
             this.stopSection(finding));
+        if (editing) {
+            const note = this.detail.querySelector('textarea');
+            note.focus({ preventScroll: true });
+            note.setSelectionRange(editing.selectionStart, editing.selectionEnd, editing.selectionDirection);
+            note.scrollTop = editing.scrollTop;
+        }
     }
 
     header(finding) {
-        return el('header', { className: 'sm-detail-head' },
-            el('h2', { text: finding.title || 'Finding' }),
-            el('span', { className: `sm-badge sm-severity-${/^(high|medium|low)$/.test(finding.severity) ? finding.severity : 'unknown'}`, text: finding.severity || '—' }),
-            el('span', { className: 'sm-badge', text: finding.status || '—' }));
+        return el('section', { className: 'sm-detail-head' },
+            el('h2', { className: 'sm-visually-hidden', text: finding.title || 'Finding' }),
+            el('span', { className: 'status-badge', text: finding.status || '—' }),
+            this.actions(finding),
+            button('Close', () => this.close(), { attrs: { 'aria-label': 'Close finding details' } }));
     }
 
     overview(finding) {
         const { owner } = finding;
         return el('section', { className: 'sm-section', data: { section: 'overview' } },
+            el('h3', { text: 'Overview' }),
             factList([
                 ['Rule', finding.rule],
                 ['Agent', agentDisplayName(finding.agent)],
@@ -211,7 +272,6 @@ export class SecurityMonitorFindings {
             ];
         };
         const files = [file('Executable', program.exe), file('Script', program.script)].filter(Boolean).flat();
-        const cmd = program.cmd;
         return el('section', { className: 'sm-section', data: { section: 'program' } },
             el('h3', { text: 'Program' }),
             factList([
@@ -219,12 +279,16 @@ export class SecurityMonitorFindings {
                 ['Process', program.pid === null ? '' : `pid ${program.pid}${program.uid ? `, uid ${program.uid}` : ''}`],
                 ['Started from', [program.origin, program.nested ? 'nested container' : ''].filter(Boolean).join(', ')],
                 ...files,
-            ]),
-            el('h4', { text: 'Command line' }),
-            el('pre', { className: 'sm-code', text: cmd.text || '(not available)', data: { role: 'command-line' } }),
+            ]));
+    }
+
+    commandSection(cmd) {
+        return el('section', { className: 'sm-section sm-command', data: { section: 'command' } },
+            el('h3', { text: 'Command line' }),
             cmd.truncated || cmd.rawLength !== null
                 ? el('p', { className: 'sm-hint', text: `${cmd.truncated ? 'Shortened by Ploinky. ' : ''}${cmd.rawLength !== null ? `Original length ${cmd.rawLength} characters.` : ''}${cmd.args !== null ? ` ${cmd.args} words.` : ''}` })
-                : null);
+                : null,
+            el('pre', { className: 'sm-code', text: cmd.text || '(not available)', data: { role: 'command-line' } }));
     }
 
     resultSection(title, key, value, emptyText, describe = describeFacts) {
@@ -237,7 +301,7 @@ export class SecurityMonitorFindings {
     notesSection(finding) {
         const draft = this.drafts.get(finding.id) || '';
         const area = el('textarea', {
-            className: 'sm-note-input', value: draft, rows: 3, attrs: { 'aria-label': 'New note', maxlength: NOTE_MAX_LENGTH },
+            className: 'form-input sm-note-input', value: draft, rows: 3, attrs: { 'aria-label': 'New note', maxlength: NOTE_MAX_LENGTH },
             on: { input: () => this.drafts.set(finding.id, area.value) },
         });
         return el('section', { className: 'sm-section', data: { section: 'notes' } },
@@ -253,7 +317,7 @@ export class SecurityMonitorFindings {
 
     actions(finding) {
         const busy = this.busy.has(finding.id);
-        return el('section', { className: 'sm-section sm-actions', data: { section: 'actions' } },
+        return el('section', { className: 'sm-actions', data: { section: 'actions' } },
             finding.status !== 'acknowledged' ? button('Acknowledge', () => this.update(finding, 'acknowledge'), { disabled: busy }) : null,
             finding.status !== 'dismissed' ? button('Dismiss', () => this.update(finding, 'dismiss'), { disabled: busy }) : null);
     }

@@ -38,6 +38,12 @@ export class Element {
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
     append(...nodes) { for (const node of nodes) if (node && typeof node === 'object') elementParents.set(node, this); this.children.push(...nodes); this.ownText = ''; }
+    before(...nodes) {
+        const parent = elementParents.get(this);
+        if (!parent) return;
+        for (const node of nodes) elementParents.set(node, parent);
+        parent.children.splice(parent.children.indexOf(this), 0, ...nodes);
+    }
     replaceChildren(...nodes) { for (const child of this.children) if (child && typeof child === 'object') elementParents.delete(child); this.children = []; this.ownText = ''; this.append(...nodes); }
     remove() {
         const parent = elementParents.get(this);

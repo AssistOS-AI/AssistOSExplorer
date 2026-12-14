@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { scopeCssToComponent } from '../../explorer/utils/pluginUtils.core.js';
 import { normalizeAgents, normalizeFinding, normalizeFindings, normalizePrograms, normalizeStatus } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-contract.js';
 import {
     STREAM_STALE_AFTER_MS, describeFacts, displaySafe, errorCodeOf, healthConditions, isAdminProjection, parseFingerprints,
@@ -92,6 +93,14 @@ const ids = (conditions) => conditions.map((condition) => condition.id);
 
 test('health banner: a healthy monitor shows nothing', () => {
     assert.deepEqual(healthConditions(status(), { now: 1_000, fetchedAt: 1_000 }), []);
+});
+
+test('a coverage gap within one displayed second shows the time once and keeps the reason', () => {
+    const coverage = { gaps: [{ from: 1_000, to: 1_250, reason: 'degraded' }] };
+    const [gap] = healthConditions(status({ coverage }), { now: 2_000, fetchedAt: 2_000 });
+    assert.equal(gap.id, 'coverage');
+    assert.deepEqual(gap.text.match(/1970-01-01 00:00:01 UTC/g), ['1970-01-01 00:00:01 UTC']);
+    assert.match(gap.text, /degraded/);
 });
 
 test('health banner: the stream is stale only when older than 15 seconds, and keeps ageing between polls', () => {
@@ -224,6 +233,15 @@ test('no plugin source can write markup, run code from text or navigate to agent
         const source = fs.readFileSync(file, 'utf8');
         assert.doesNotMatch(source, /\{\{|\$\{|<script|\son[a-z]+=/i, `${path.basename(file)} is a static template`);
     }
+});
+
+test('Explorer scopes the tab row and health banner to a single monitor host', () => {
+    const css = fs.readFileSync(path.join(pluginDir, 'components', 'security-monitor-page', 'security-monitor-page.css'), 'utf8');
+    // Explorer prefixes selectors before the browser discards CSS comments.
+    const scoped = scopeCssToComponent(css, 'security-monitor-page').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(scoped, /security-monitor-page\s+security-monitor-page\b/);
+    assert.match(scoped, /security-monitor-page \.security-monitor-tabs\s*\{[^}]*display:\s*flex/);
+    assert.match(scoped, /security-monitor-page \.sm-health-banner\s*\{/);
 });
 
 test('the template has no data-local-action that carries agent text, and no textarea can resize', () => {

@@ -2,7 +2,7 @@
 // admin names) only ever enters the page through `textContent` or a text node: this module has no way to
 // set markup, and it refuses attributes that could carry script or an address.
 
-import { displaySafe } from './security-monitor-model.js';
+import { agentDisplayName, displaySafe } from './security-monitor-model.js';
 
 const FORBIDDEN_ATTRIBUTE = /^(on|href$|src$|srcdoc$|style$|formaction$|xlink:href$)/i;
 
@@ -42,6 +42,13 @@ export function clear(node, ...children) {
     node.replaceChildren();
     appendChildren(node, children);
     return node;
+}
+
+// Break a qualified name after the repository when a table column is narrow.
+export function agentLabel(ref) {
+    const name = agentDisplayName(ref);
+    const split = name.indexOf('/') + 1;
+    return el('span', {}, name.slice(0, split), el('span', { className: 'sm-agent-name', text: name.slice(split) }));
 }
 
 // A label/value list for one record. Values are plain text; an empty value shows a dash.

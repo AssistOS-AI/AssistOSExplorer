@@ -279,8 +279,12 @@ export function healthConditions(status, { now, fetchedAt, fetchError = null } =
     const gaps = status.coverage?.gaps || [];
     if (status.coverage?.degraded || gaps.length) {
         const latest = latestGap(gaps);
-        const detail = latest ? ` Latest gap: ${formatTime(latest.from)} to ${formatTime(latest.to)}${latest.reason ? ` (${displaySafe(latest.reason, 64)})` : ''}.` : '';
-        conditions.push({ id: 'coverage', level: 'warn', text: `Coverage gap: for some time programs were not seen.${detail}` });
+        const from = formatTime(latest?.from);
+        const to = formatTime(latest?.to);
+        const interval = from === to ? `at ${from}` : `from ${from} to ${to}`;
+        const reason = latest?.reason ? ` (${displaySafe(latest.reason, 64)})` : '';
+        const gap = latest ? `Latest coverage gap ${interval}${reason}.` : 'Coverage gap.';
+        conditions.push({ id: 'coverage', level: 'warn', text: `${gap} Some program activity may be missing.` });
     }
     if (status.scanner?.coverage?.degraded === true || status.banners?.some((banner) => banner.code === 'scan-coverage-degraded')) {
         const reasons = (status.scanner?.coverage?.reasons || []).map((reason) => displaySafe(reason, 64)).filter(Boolean);

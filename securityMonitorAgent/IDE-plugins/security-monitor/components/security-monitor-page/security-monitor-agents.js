@@ -1,5 +1,5 @@
 import { MODES, RULE_IDS, TOOLS, args, normalizeAgents, policySaveMessage } from './security-monitor-contract.js';
-import { button, clear, el } from './security-monitor-dom.js';
+import { agentLabel, button, clear, el } from './security-monitor-dom.js';
 import { agentDisplayName, displaySafe, formatTime, learningText } from './security-monitor-model.js';
 
 const LOAD_FAILED = 'Agents could not be loaded. Use Reload to try again.';
@@ -91,12 +91,12 @@ export class SecurityMonitorAgents {
         const edit = this.edits.get(agent.agent) || { mode: agent.mode };
         let modeSelect = null;
         const { boxes, exceptions } = this.exceptionEditor(agent, busy, () => modeSelect.value);
-        modeSelect = el('select', { attrs: { 'aria-label': `Mode of ${displaySafe(agent.agent, 120)}` }, disabled: busy || !agent.monitoringEnabled,
+        modeSelect = el('select', { className: 'form-input', attrs: { 'aria-label': `Mode of ${displaySafe(agent.agent, 120)}` }, disabled: busy || !agent.monitoringEnabled,
             on: { change: () => { this.edits.set(agent.agent, { mode: modeSelect.value, exceptions: [...exceptions] }); } } },
         MODES.map((mode) => el('option', { value: mode, text: mode === 'strict' ? 'Strict' : 'Relaxed' })));
         modeSelect.value = edit.mode;
         return el('tr', { data: { agent: agent.agent, kind: 'agent' } },
-            el('td', {}, el('strong', { text: agentDisplayName(agent.agent) }),
+            el('td', {}, el('strong', {}, agentLabel(agent.agent)),
                 agent.monitoringEnabled ? null
                     : el('span', { className: 'sm-warn sm-block', data: { role: 'off-since' }, text: `Monitoring off since ${formatTime(agent.offSince)}${agent.offBy ? `, by ${agent.offBy}` : ''}` })),
             el('td', {}, this.switchControl(agent, busy)),

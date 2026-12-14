@@ -1,9 +1,15 @@
 <div class="security-monitor-page">
-    <header>
-        <h1>Security monitor</h1>
-        <p>Programs running in your agents and in Ploinky, checked against fixed rules, what is normal for each agent, and file scans.</p>
+    <header class="sm-heading">
+        <h1>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/>
+                <path d="M9 12l2 2 4-4" stroke-linecap="round"/>
+            </svg>
+            Security monitor
+        </h1>
+        <button type="button" class="general-button secondary" data-local-action="reload" title="Reload the current tab">Reload</button>
     </header>
-    <div class="sm-health-banner" data-role="health-banner" hidden></div>
+    <div class="sm-health-banner" data-role="health-banner" role="region" aria-label="Monitoring health" tabindex="0" hidden></div>
     <p class="sm-visually-hidden" data-role="health-announcer" role="status" aria-live="polite"></p>
     <main class="security-monitor-content">
         <section class="panel security-monitor-panel">
@@ -31,36 +37,29 @@
             </nav>
 
             <section class="monitor-panel active" data-panel="findings" id="sm-panel-findings" role="tabpanel" aria-labelledby="sm-tab-findings">
-                <div class="sm-toolbar">
-                    <div class="sm-filters" data-role="findings-filters" role="group" aria-label="Finding status"></div>
-                    <button type="button" class="general-button secondary" data-local-action="reload">Reload</button>
-                </div>
+                <div class="sm-filters" data-role="findings-filters" role="group" aria-label="Finding status"></div>
                 <div class="sm-findings">
                     <div class="table-wrap">
-                        <table>
+                        <table aria-label="Findings">
                             <thead>
                             <tr>
                                 <th>Severity</th>
-                                <th>Rule</th>
-                                <th>Agent</th>
                                 <th>Finding</th>
+                                <th>Agent</th>
                                 <th>Seen</th>
                                 <th>Last seen</th>
                             </tr>
                             </thead>
                             <tbody data-role="findings-rows"></tbody>
                         </table>
-                        <p class="sm-hint" data-role="findings-empty" hidden></p>
+                        <p class="settings-empty-state" data-role="findings-empty" hidden></p>
                     </div>
-                    <article class="sm-detail" data-role="finding-detail" aria-live="polite"></article>
+                    <article class="sm-detail" data-role="finding-detail" aria-label="Finding details" hidden></article>
                 </div>
             </section>
 
             <section class="monitor-panel" data-panel="agents" id="sm-panel-agents" role="tabpanel" aria-labelledby="sm-tab-agents" hidden>
-                <div class="sm-toolbar">
-                    <p class="sm-hint">Every agent is watched unless an administrator switches it off. After a deploy, use "Learn again" for each updated agent so its new programs are treated as normal.</p>
-                    <button type="button" class="general-button secondary" data-local-action="reload">Reload</button>
-                </div>
+                <p class="sm-hint">Monitoring is on by default. After a deployment, use “Learn again” for each updated agent to treat its new programs as normal.</p>
                 <div class="table-wrap">
                     <table>
                         <thead>
@@ -77,18 +76,15 @@
                         </thead>
                         <tbody data-role="agents-rows"></tbody>
                     </table>
-                    <p class="sm-hint" data-role="agents-empty" hidden></p>
+                    <p class="settings-empty-state" data-role="agents-empty" hidden></p>
                 </div>
             </section>
 
             <section class="monitor-panel" data-panel="programs" id="sm-panel-programs" role="tabpanel" aria-labelledby="sm-tab-programs" hidden>
-                <div class="sm-toolbar">
-                    <label class="sm-inline">Agent
-                        <select data-role="programs-agent" aria-label="Agent"></select>
-                    </label>
-                    <button type="button" class="general-button secondary" data-local-action="reload">Reload</button>
-                </div>
-                <p class="sm-hint">Automatic learning treats everything seen during a learning window as normal. Remove an entry here and that program alerts the next time it appears.</p>
+                <label class="sm-inline">Agent
+                    <select class="form-input" data-role="programs-agent" aria-label="Agent"></select>
+                </label>
+                <p class="sm-hint">The monitor treats programs it sees during learning as normal. Remove a program to get an alert the next time it runs.</p>
                 <div class="table-wrap">
                     <table>
                         <thead>
@@ -105,46 +101,45 @@
                         </thead>
                         <tbody data-role="programs-rows"></tbody>
                     </table>
-                    <p class="sm-hint" data-role="programs-empty" hidden></p>
-                    <div class="sm-toolbar sm-pager" data-role="programs-pager" hidden></div>
+                    <p class="settings-empty-state" data-role="programs-empty" hidden></p>
                 </div>
+                <div class="sm-pager" data-role="programs-pager" hidden></div>
             </section>
 
             <section class="monitor-panel" data-panel="settings" id="sm-panel-settings" role="tabpanel" aria-labelledby="sm-tab-settings" hidden>
                 <div class="sm-settings">
                     <section class="sm-settings-group">
-                        <h2>AI second opinion</h2>
+                        <h2 class="settings-section-title">AI second opinion</h2>
                         <label>Model
-                            <select data-role="settings-ai-model"></select>
+                            <select class="form-input" data-role="settings-ai-model"></select>
                         </label>
                         <p class="sm-hint" data-role="settings-ai-hint"></p>
                     </section>
                     <section class="sm-settings-group">
-                        <h2>Learning and retention</h2>
-                        <label>Learning window (minutes, at least 1)
-                            <input type="number" min="1" max="43200" step="1" data-role="settings-learning-minutes">
+                        <h2 class="settings-section-title">Known-bad fingerprints</h2>
+                        <label>Enter one SHA-256 hash per line. A match raises a High finding.
+                            <textarea class="form-input sm-mono" rows="5" data-role="settings-known-bad" aria-label="Known-bad fingerprints"></textarea>
+                        </label>
+                    </section>
+                    <section class="sm-settings-group">
+                        <h2 class="settings-section-title">Learning and retention</h2>
+                        <label>Learning window (minutes)
+                            <input class="form-input" type="number" min="1" max="43200" step="1" data-role="settings-learning-minutes">
                         </label>
                         <div class="sm-retention" data-role="settings-retention"></div>
                     </section>
                     <section class="sm-settings-group">
-                        <h2>Known-bad fingerprints</h2>
-                        <label>SHA-256, one per line. A program with one of these raises a High finding.
-                            <textarea rows="5" data-role="settings-known-bad" aria-label="Known-bad fingerprints"></textarea>
-                        </label>
-                    </section>
-                    <section class="sm-settings-group">
-                        <h2>Scan scripts in an agent's private home</h2>
-                        <p class="sm-hint">Off by default: a script path comes from a command line the program controls, so it can name private data. Switch it on only for an agent whose private home you trust to hold scripts.</p>
+                        <h2 class="settings-section-title">Scan scripts in an agent’s private home</h2>
+                        <p class="sm-hint">This is off by default. Programs control their command line and can point to private data. Enable scanning only for agents whose private homes you trust to hold scripts.</p>
                         <div class="sm-check-grid" data-role="settings-private-home"></div>
                     </section>
                     <div class="sm-actions">
                         <button type="button" class="general-button primary" data-role="settings-save">Save settings</button>
-                        <button type="button" class="general-button secondary" data-local-action="reload">Reload</button>
                     </div>
                     <p class="sm-hint" data-role="settings-message" role="status"></p>
                 </div>
             </section>
-            <div class="status visible" data-role="status" role="status" aria-live="polite">Ready</div>
+            <div class="settings-status sm-status" data-role="status" role="status" aria-live="polite"></div>
         </section>
     </main>
 </div>

@@ -29,6 +29,17 @@ export class SecurityMonitorPage {
     afterRender() {
         if (!this.element.isConnected || this.unloaded) return;
         this.status = this.element.querySelector('[data-role="status"]');
+        const tabs = [...this.element.querySelectorAll('[data-tab]')];
+        tabs.forEach((button, index) => {
+            button.addEventListener('keydown', (event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                // Move focus only. Enter or Space loads the tab, so looking around keeps form edits intact.
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                tabs[next].focus();
+            });
+        });
         for (const part of [this.health, this.findings, this.agents, this.programs, this.settings]) part.initialize();
         this.health.start();
         void this.showTab('findings');
@@ -53,9 +64,11 @@ export class SecurityMonitorPage {
     }
 
     async showTab(tab) {
+        if (tab !== this.activeTab) this.setStatus('');
         this.activeTab = tab;
         this.element.querySelectorAll('[data-tab]').forEach((button) => {
             const active = button.dataset.tab === tab;
+            button.tabIndex = active ? 0 : -1;
             button.classList.toggle('active', active);
             button.setAttribute('aria-selected', String(active));
         });
