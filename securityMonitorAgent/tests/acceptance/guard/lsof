@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test guard. Some host-side Ploinky code finds listeners with "lsof -t" and stops them,
+# which on this machine would take down the local deployment. Refuse every "-t" lookup
+# and pass everything else to the real lsof.
+for a in "$@"; do [ "$a" = "-t" ] && exit 1; done
+exec /usr/sbin/lsof "$@"

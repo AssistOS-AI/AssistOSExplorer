@@ -109,17 +109,35 @@ export class FileExpEntries {
         return this.element.closest('file-exp')?.webSkelPresenter || null;
     }
 
+    resolveState(host = this.getHostPresenter(), explicitSnapshot = null) {
+        if (explicitSnapshot && typeof explicitSnapshot === 'object') {
+            return explicitSnapshot;
+        }
+        const liveState = typeof host?.stateStore?.getState === 'function'
+            ? host.stateStore.getState()
+            : host?.state;
+        if (liveState && typeof liveState === 'object') {
+            this.snapshot = liveState;
+            return liveState;
+        }
+        return this.snapshot || {};
+    }
+
     syncFromHost() {
         const host = this.getHostPresenter();
         if (!host) return;
-        this.renderEntries(host.state);
+        const liveState = typeof host.stateStore?.getState === 'function'
+            ? host.stateStore.getState()
+            : host.state;
+        this.renderEntries(liveState);
     }
 
     renderEntries(snapshot) {
-        this.snapshot = snapshot || null;
-        this.syncTreeContext();
-        this.patchRows();
-        this.applyColumnVisibility(this.snapshot || this.getHostPresenter()?.state || {});
+        const state = this.resolveState(this.getHostPresenter(), snapshot || null);
+        this.snapshot = state;
+        this.syncTreeContext(state);
+        this.patchRows(state);
+        this.applyColumnVisibility(state);
     }
 
     getTreeViewState() {
@@ -143,8 +161,8 @@ export class FileExpEntries {
         return host.treeViewState;
     }
 
-    syncTreeContext() {
-        const state = this.snapshot || this.getHostPresenter()?.state || {};
+    syncTreeContext(explicitState = null) {
+        const state = explicitState || this.resolveState();
         const treeViewState = this.getTreeViewState();
         const contextKey = [
             String(state?.workspaceVersion || 0),
@@ -454,11 +472,11 @@ export class FileExpEntries {
         return target;
     }
 
-    patchRows() {
+    patchRows(explicitState = null) {
         if (!this.tbody) return;
         const host = this.getHostPresenter();
         if (!host) return;
-        const state = this.snapshot || host.state || {};
+        const state = explicitState || this.resolveState(host);
         const isTreeView = state.directoryViewMode === 'tree';
         const entries = Array.isArray(state.entries) ? state.entries : [];
         const items = isTreeView
@@ -607,6 +625,9 @@ export class FileExpEntries {
         }
         this.applyColumnVisibility(state);
         this.updateMeasuredRowHeight();
+        if (openMenuPath && !explicitState && typeof host.positionOpenActionMenu === 'function') {
+            host.positionOpenActionMenu();
+        }
     }
 
     delegateAction(methodName, ...args) {
@@ -759,7 +780,7 @@ export class FileExpEntries {
     async toggleTreeDirectory(element) {
         const host = this.getHostPresenter();
         if (!host) return;
-        const state = this.snapshot || host.state || {};
+        const state = this.resolveState(host);
         if (state.directoryViewMode !== 'tree') {
             return this.selectEntry(element);
         }

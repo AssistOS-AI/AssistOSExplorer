@@ -1,0 +1,381 @@
+security-monitor-page {
+  display: block;
+  width: 100%;
+  height: 100vh;
+  min-height: 0;
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--bg);
+}
+
+security-monitor-page .security-monitor-page {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+security-monitor-page header {
+  padding: var(--space-lg) var(--space-lg) 0;
+}
+
+security-monitor-page header h1,
+security-monitor-page header p {
+  margin: 0 0 var(--space-sm);
+}
+
+security-monitor-page .security-monitor-content,
+security-monitor-page .security-monitor-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* A plain tab row with an underline on the selected tab (lighter than Workspace Monitor's folder-style tabs). */
+security-monitor-page .security-monitor-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 0 var(--space-lg);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+security-monitor-page .security-monitor-tab {
+  min-width: 96px;
+  padding: 9px 14px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+security-monitor-page .security-monitor-tab:hover,
+security-monitor-page .security-monitor-tab[aria-selected="true"] {
+  color: var(--text);
+}
+
+security-monitor-page .security-monitor-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+security-monitor-page .security-monitor-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+security-monitor-page .monitor-panel {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-lg);
+  overflow: auto;
+}
+
+security-monitor-page .monitor-panel[hidden] {
+  display: none;
+}
+
+/* Health banner: the state colours come from the Explorer tokens, so light and dark themes stay in step. */
+security-monitor-page .sm-health-banner {
+  margin: var(--space-md) var(--space-lg) 0;
+}
+
+security-monitor-page .sm-health-banner[hidden] {
+  display: none;
+}
+
+security-monitor-page .sm-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+security-monitor-page .sm-health {
+  margin: 0 0 var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md, 6px);
+  background: var(--surface);
+}
+
+security-monitor-page .sm-health-error {
+  border-left-color: var(--danger);
+}
+
+security-monitor-page .sm-health-warn {
+  border-left-color: var(--warning);
+}
+
+security-monitor-page .sm-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin-bottom: var(--space-md);
+}
+
+security-monitor-page .sm-toolbar .sm-hint {
+  margin: 0;
+}
+
+security-monitor-page .sm-filters {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+security-monitor-page .sm-filter[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+security-monitor-page .sm-findings {
+  display: grid;
+  grid-template-columns: minmax(360px, 1fr) minmax(360px, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+security-monitor-page .table-wrap {
+  overflow: auto;
+}
+
+security-monitor-page table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+security-monitor-page th,
+security-monitor-page td {
+  text-align: left;
+  vertical-align: top;
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page th {
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+  text-transform: uppercase;
+}
+
+security-monitor-page tr.sm-row-high {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+security-monitor-page tr.sm-row-high td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+security-monitor-page tr.selected {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+security-monitor-page .sm-sub,
+security-monitor-page .sm-block {
+  display: block;
+  color: var(--text-soft);
+  font-size: var(--font-sm);
+}
+
+security-monitor-page .sm-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--font-semibold);
+  text-align: left;
+}
+
+security-monitor-page .sm-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--font-sm);
+}
+
+security-monitor-page .sm-severity-high {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: var(--font-semibold);
+}
+
+security-monitor-page .sm-severity-medium {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+security-monitor-page .sm-detail {
+  min-width: 0;
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+security-monitor-page .sm-detail:empty {
+  display: none;
+}
+
+security-monitor-page .sm-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+security-monitor-page .sm-detail-head h2,
+security-monitor-page .sm-section h3,
+security-monitor-page .sm-section h4 {
+  margin: 0;
+}
+
+security-monitor-page .sm-section {
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+security-monitor-page .sm-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-xs, 4px) var(--space-md);
+  margin: 0;
+}
+
+security-monitor-page .sm-facts dt {
+  color: var(--text-soft);
+}
+
+security-monitor-page .sm-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Agent text: preserved as typed, wrapped, never interpreted. */
+security-monitor-page .sm-code,
+security-monitor-page .sm-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--font-sm);
+}
+
+security-monitor-page .sm-code {
+  margin: var(--space-sm) 0;
+  padding: var(--space-sm);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+}
+
+security-monitor-page .sm-hint {
+  color: var(--text-soft);
+}
+
+security-monitor-page .sm-warn {
+  color: var(--warning);
+}
+
+security-monitor-page .sm-ok {
+  color: var(--success);
+}
+
+security-monitor-page .sm-notes {
+  margin: 0 0 var(--space-sm);
+  padding: 0;
+  list-style: none;
+}
+
+security-monitor-page .sm-notes li {
+  padding: var(--space-xs, 4px) 0;
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: var(--space-sm);
+  resize: none;
+  font: inherit;
+}
+
+security-monitor-page .sm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+security-monitor-page .general-button.danger {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+  color: var(--danger);
+}
+
+security-monitor-page .sm-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+security-monitor-page .sm-settings-group label {
+  display: block;
+  margin-bottom: var(--space-sm);
+}
+
+security-monitor-page .sm-settings-group select,
+security-monitor-page .sm-settings-group input[type="number"] {
+  display: block;
+  max-width: 320px;
+  width: 100%;
+}
+
+security-monitor-page .sm-settings .sm-actions,
+security-monitor-page .sm-settings > .sm-hint {
+  grid-column: 1 / -1;
+}
+
+security-monitor-page .sm-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+security-monitor-page .sm-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--space-xs, 4px) var(--space-md);
+}
+
+security-monitor-page .sm-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+@media (max-width: 900px) {
+  security-monitor-page .sm-findings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

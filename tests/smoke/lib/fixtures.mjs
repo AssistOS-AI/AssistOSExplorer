@@ -404,7 +404,7 @@ export const test = base.extend({
     if (modelTest) requireFreeCopilotSetup();
     const finishRoutes = modelTest ? await observeFreeCopilotRoutes(context, testInfo) : null;
     try { await use(context); }
-    finally { await finishRoutes?.(); }
+    finally { await finishRoutes?.({ requireProof: testInfo.status === testInfo.expectedStatus }); }
   },
 
   page: async ({ page }, use, testInfo) => {
