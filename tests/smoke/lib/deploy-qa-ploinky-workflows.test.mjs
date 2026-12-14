@@ -730,7 +730,7 @@ function runRecreate(t, { recreate, registry, tree }) {
     const from = body.indexOf('BOX_STATE=present\n');
     const callText = 'qa_registry_check "Bizanso was not copied; the Box may have been started." need_box || exit 1\n';
     const slice = body.slice(from, body.indexOf(callText) + callText.length);
-    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'local-llm'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
+    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'local-llm'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
     const prelude = `LOG="$CALLS"; ROUTER_PORT=8097
 prune_images() { :; }
 require_free_disk() { :; }
@@ -1211,7 +1211,11 @@ test('deploy: every installed repository except the private copy moves on its ow
     assert.match(body, /if \[ "\$repo" != bizanso \] && \[ "\$repo" != PromotionScoutV2 \] && \[ "\$repo" != simpleCSVMailSend \] && \[ "\$repo" != deep-proof \]; then\n\s+ploinky_locked update repo "\$repo"\n/);
     assert.doesNotMatch(body, /ploinky_locked update\n/);
     // The loop lives only in update_kept_repos, called once, after the workspace repositories are placed.
-    assert.equal(body.split('ploinky_locked update repo').length - 1, 1);
+    // The only additional call is the first-start refresh of the public Explorer manifest.
+    assert.deepEqual(body.match(/ploinky_locked update repo.*/g), [
+        'ploinky_locked update repo "$repo"',
+        'ploinky_locked update repo AchillesIDE',
+    ]);
     assert.equal(body.split(/\n\s+update_kept_repos\n/).length - 1, 1);
 });
 
@@ -1369,7 +1373,7 @@ function runSlice(t, { from, to, env }) {
     const script = `set -euo pipefail
 LOG='${log}'; ROUTER_PORT=8097
 qa_publication_locked() { ploinky_locked "$@"; }
-ploinky_locked() { echo "locked $*" >> "$LOG"; }
+ploinky_locked() { echo "locked $*" >> "$LOG"; if [ "$*" = "update repo AchillesIDE" ]; then return "$UPDATE_STATUS"; fi; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
 prune_images() { echo "prune $*" >> "$LOG"; }
 require_free_disk() { echo 'disk' >> "$LOG"; }
@@ -1415,11 +1419,31 @@ test('deploy: the reset guard lets every other combination through', (t) => {
 
 const FIRST_START = { from: '          if [ "$GRAPH_UP" = false ]; then\n', to: '\n            wait_ready\n          fi\n' };
 
+test('deploy: refresh a running Explorer without the monitor before the first start waits for it', (t) => {
+    const start = ['locked --port 8097 start explorer --profile qa', 'wait_ready', 'done'];
+    const update = 'locked update repo AchillesIDE';
+    for (const [box, states, updateStatus, expected] of [
+        ['present', 'explorer running', 0, [update, ...start]],
+        ['present', 'explorer running', 1, [update]],
+        ['present', 'explorer running\nsecurityMonitorAgent stopped', 0, start],
+        ['present', '', 0, start],
+        ['absent', 'explorer running', 0, start],
+    ]) {
+        const env = {
+            BOX_STATE: box, GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'false',
+            STATUS_STATES: states, UPDATE_STATUS: String(updateStatus),
+        };
+        const run = runSlice(t, { ...FIRST_START, env });
+        assert.equal(run.status, updateStatus, run.stderr);
+        assert.deepEqual(run.calls, expected);
+    }
+});
+
 test('deploy: only a requested reset adds the AchillesIDE reset to the first start', (t) => {
-    const reset = runSlice(t, { ...FIRST_START, env: { GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'true' } });
+    const reset = runSlice(t, { ...FIRST_START, env: { BOX_STATE: 'absent', STATUS_STATES: '', GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'true' } });
     assert.equal(reset.status, 0);
     assert.deepEqual(reset.calls, ['locked --port 8097 start explorer --profile qa --repo-branch AchillesIDE=main --reset-repos', 'wait_ready', 'done']);
-    const plain = runSlice(t, { ...FIRST_START, env: { GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'false' } });
+    const plain = runSlice(t, { ...FIRST_START, env: { BOX_STATE: 'absent', STATUS_STATES: '', GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'false' } });
     assert.equal(plain.status, 0);
     assert.deepEqual(plain.calls, ['locked --port 8097 start explorer --profile qa', 'wait_ready', 'done']);
     const up = runSlice(t, { ...FIRST_START, env: { GRAPH_UP: 'true', RESET_EXPLORER_CHECKOUT: 'true' } });
@@ -2140,7 +2164,7 @@ test('deploy: the image prune removes only listed, validated IDs with `podman im
     // The host lists only dangling images; the Box lists every image and keeps tagged ones (see the Box prune test).
     assert.match(prune, /filter='--filter dangling=true'\n\s+\[ "\$scope" = host \] \|\| filter=''\n/);
     assert.match(prune, /image ls \$filter --format "'\{\{\.ID\}\} \{\{\.Containers\}\} \{\{\.Dangling\}\} \{\{\.Names\}\}'"/);
-    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent docker\.io\/assistos\/deep-proof-agent'\n/);
+    assert.match(prune, /PRUNE_DIGEST_REPOS='docker\.io\/assistos\/scriptahub-agent docker\.io\/assistos\/roboteam-agent docker\.io\/assistos\/bizanso-agent docker\.io\/assistos\/security-monitor docker\.io\/assistos\/deep-proof-agent'\n/);
     assert.match(prune, /if \[\[ ! "\$ref" =~ \^\(\[a-z0-9\.\/_-\]\+\)@sha256:\[a-f0-9\]\{64\}\$ \]\]; then/);
     assert.match(prune, /\^\[a-f0-9\]\{12,64\}\$/);
     assert.match(prune, /\[ "\$containers" != 0 \]/);

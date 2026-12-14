@@ -214,3 +214,27 @@ test('folder launchers group Terminal, Copilot and Coding Sessions and protect b
         assert.equal(await FileExp.prototype.openCodingSessionsHere.call(host, element), false);
     } finally { globalThis.window = previous; }
 });
+
+test('coding session launch rechecks authorization, connection and disposal after readiness', async () => {
+    const previousWindow = globalThis.window;
+    const previousAssistOS = globalThis.assistOS;
+    let opened = 0;
+    globalThis.window = { assistOS: { user: { roles: ['admin'] } } };
+    globalThis.assistOS = { UI: { showModal: async () => { opened++; } } };
+    try {
+        for (const revoke of [host => { window.assistOS.user = { roles: ['user'] }; },
+            host => { host.element.isConnected = false; }, host => { host.codingReadinessDisposed = true; },
+            host => { host.denied = true; }]) {
+            window.assistOS.user = { roles: ['admin'] };
+            let resolve;
+            const host = { element: { isConnected: true }, state: {}, codingReadinessMonitor: {
+                read: () => new Promise(done => { resolve = done; }),
+            } };
+            const result = FileExp.prototype.openCodingSessionsHere.call(host, { dataset: { entryPath: '/project' } });
+            revoke(host);
+            resolve({ ready: true, denied: host.denied });
+            assert.equal(await result, false);
+        }
+        assert.equal(opened, 0);
+    } finally { globalThis.window = previousWindow; globalThis.assistOS = previousAssistOS; }
+});

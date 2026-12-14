@@ -127,6 +127,7 @@ test.describe('Copilot launch from Explorer', () => {
     await page.context().tracing.start({ screenshots: true, snapshots: true, sources: true });
     let traceStarted = true;
     const terminalDiagnostics = createCopilotDiagnostics();
+    let primaryError;
     try {
       await withFailureArtifact(async () => {
       copilotPage = await openCopilotForDirectory(page, directoryPath);
@@ -259,6 +260,8 @@ test.describe('Copilot launch from Explorer', () => {
         body,
         contentType: 'application/json',
       }), terminalDiagnostics.evidence);
+    } catch (error) {
+      primaryError = error;
     } finally {
       page.context().off('request', captureInputRequest);
       page.context().off('response', captureInputResponse);
@@ -268,17 +271,32 @@ test.describe('Copilot launch from Explorer', () => {
         observedPage.off('console', captureConsoleError);
         observedPage.off('pageerror', capturePageError);
       }
-      // Cleanup stays inside the trace, and a failed cleanup must not discard the trace of the failure itself.
+      const saveTrace = async () => {
+        if (!traceStarted) return;
+        traceStarted = false;
+        await stopAndAttachRedactedTrace(page.context(), testInfo, 'copilot-421');
+      };
+      // A failure trace must be saved before cleanup can outlive the browser context.
+      if (primaryError) {
+        try { await saveTrace(); } catch {
+          console.error('Could not save redacted Copilot trace after the primary failure.');
+        }
+      }
       try {
         await copilotPage?.close().catch(() => {});
         await waitForStableEdge(page);
         await deleteDirectoryIfPresent(page, directoryPath);
+      } catch (error) {
+        if (!primaryError) primaryError = error;
+        else console.error('Copilot cleanup failed after the primary failure.');
       } finally {
-        if (traceStarted) {
-          traceStarted = false;
-          await stopAndAttachRedactedTrace(page.context(), testInfo, 'copilot-421');
+        // Successful launches include cleanup in the trace, including cleanup failures.
+        try { await saveTrace(); } catch (error) {
+          if (!primaryError) primaryError = error;
+          else console.error('Could not save redacted Copilot trace after the primary failure.');
         }
       }
     }
+    if (primaryError) throw primaryError;
   });
 });

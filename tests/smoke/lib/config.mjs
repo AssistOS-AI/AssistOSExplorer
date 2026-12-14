@@ -98,6 +98,7 @@ export const smokeConfig = Object.freeze({
     gptResearcher: readBool('SMOKE_GPT_RESEARCHER', false),
     hardwareLimits: readBool('SMOKE_HARDWARE_LIMITS', false),
     agentLogs: readBool('SMOKE_AGENT_LOGS', false),
+    securityMonitor: readBool('SMOKE_SECURITY_MONITOR', false),
     onlyoffice: readBool('SMOKE_ONLYOFFICE', false),
     openInterpreter: readBool('SMOKE_OPEN_INTERPRETER', false),
     qaAcceptance,

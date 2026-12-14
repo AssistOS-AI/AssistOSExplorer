@@ -21,6 +21,7 @@
         "roboTeamAgent global no-wait",
         "soul-gateway no-wait",
         "workspaceMonitorAgent no-wait",
+        "securityMonitorAgent no-wait",
         "local-llms/local-llm no-wait"
     ],
     "repos": {
@@ -33,6 +34,7 @@
         "git": true,
         "dpu-runtime-support": true,
         "workspace-monitor": true,
+        "security-monitor": true,
         "live-sessions": true,
         "help": true,
         "webmeet": true,

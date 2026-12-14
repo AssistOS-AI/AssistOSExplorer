@@ -59,11 +59,13 @@ test('an item loading spinner occupies the icon position until the item resolves
 test('menu item updates do not rebuild the host menu', () => {
     const previousDocument = globalThis.document;
     let invalidations = 0;
-    let replacements = 0;
+    let insertions = 0;
     const root = { classList: { toggle() {} } };
     const list = {
-        replaceChildren() {
-            replacements += 1;
+        children: [],
+        firstElementChild: null,
+        insertBefore() {
+            insertions += 1;
         },
         closest() {
             return root;
@@ -77,7 +79,7 @@ test('menu item updates do not rebuild the host menu', () => {
     };
     globalThis.document = {
         createElement() {
-            return { innerHTML: '', content: {} };
+            return { innerHTML: '', content: { children: [{ dataset: {}, nextElementSibling: null }] } };
         }
     };
     const menu = new AppMenu(element, () => {
@@ -101,7 +103,7 @@ test('menu item updates do not rebuild the host menu', () => {
         assert.deepEqual(menu.items.map((item) => item.id), ['ready', 'git:commit']);
         assert.equal(menu.loading, false);
         assert.equal(invalidations, 1);
-        assert.equal(replacements, 1);
+        assert.equal(insertions, 1);
     } finally {
         globalThis.document = previousDocument;
     }

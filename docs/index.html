@@ -39,6 +39,7 @@
 </section>
 
 <h2>Workspace copilot</h2>
+        <p>Directory menu readiness updates preserve unchanged actions, including a press in progress, while applying the latest enabled state.</p>
         <p>Open Copilot here in a directory context menu opens the selected directory in RoboTeam's ordinary robot named <code>default</code>. <a href="wiki.html#definition-explorer">Explorer</a> enables <code>roboTeamAgent global no-wait</code>, an agent of this repository (Ploinky identity <code>AchillesIDE/roboTeamAgent</code>); there is no separate AchillesCLI agent. Other robots have their own Open Chat action in RoboTeam. Independent CLI conversations can run concurrently, while Desktop and Browser retain one shared GUI container per robot.</p>
         <p>Robot skills and skillsets are managed in RoboTeam. <a href="wiki.html#definition-explorer">Explorer</a> Settings does not provide Copilot skill controls.</p>
         <h2>How the workspace fits together</h2>
@@ -97,6 +98,7 @@
             <h2>Agents and Plugins</h2>
             <p><a href="wiki.html#definition-explorer">Explorer</a> provides the shared workspace shell. The integrations below are declared by <code>explorer/manifest.json</code> or discovered from verified <code>IDE-plugins</code> manifests. Each owning agent remains responsible for its domain behavior, authorization, and protected state. Runtime-owned workspace data volumes live below <code>.data/</code>; <code>.ploinky/repos</code> is the single named source-state volume exception.</p>
             <p>Fresh deployments require an <code>AdvancedLanguageAgent</code> checkout at the workspace root with its dependency-free CLI supporting <code>--home</code>, <code>--cwd</code>, and <code>--MCPServers</code>. <a href="wiki.html#definition-explorer">Explorer</a> enables RoboTeam globally so its default robot can use that workspace checkout for Copilot.</p>
+            <p>When a running QA Explorer has no Security Monitor runtime entry, the <a href="deploy-explorer-qa.md">full QA deployment</a> updates the Explorer manifest before starting the monitor and checking readiness.</p>
             <p>ALA must be a dependency-free package with an executable CLI that accepts the help options RoboTeam requires. The removed non-Ploinky QA workflow installed it from its default branch and verified its exact clean revision before starting the <a href="wiki.html#definition-explorer">Explorer</a> runtime graph; in the Ploinky-command QA workflows RoboTeam's <code>link-install</code> entry brings it in during <code>ploinky start</code>, and nothing verifies those properties.</p>
 
             <p>In production mode, the Router restricts repository installation and removal and skills-manifest editing. Explorer hides the corresponding controls while keeping read-only views available.</p>
@@ -117,6 +119,9 @@
                 <a class="agent-card" href="../workspaceMonitorAgent/docs/index.html"><span class="agent-card__key">workspace-monitor</span>
                     <h3>Workspace Monitor</h3>
                     <p>Administrator-only live metrics, history, thresholds, and log access.</p></a>
+                <a class="agent-card" href="../securityMonitorAgent/docs/index.html"><span class="agent-card__key">security-monitor</span>
+                    <h3>Security Monitor</h3>
+                    <p>Administrator-only watch over the programs that run in Ploinky and in every agent, with findings, alerts, and a switch-off for the affected agent.</p></a>
                 <a class="agent-card" href="../roboTeamAgent/docs/index.html"><span class="agent-card__key">roboteam-tool-button</span>
                     <h3>RoboTeam</h3>
                     <p>Workspace robots, Copilot, Browser and Desktop workstations, workflows, proxies, and robot emails.</p></a>

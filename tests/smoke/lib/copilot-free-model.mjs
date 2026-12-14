@@ -129,7 +129,7 @@ export async function observeFreeCopilotRoutes(context, testInfo, { attempts = [
     };
     context.on('page', observe);
     for (const page of context.pages()) observe(page);
-    return async () => {
+    return async ({ requireProof = true } = {}) => {
         context.off('page', observe);
         try {
             // Submissions can append response settlements while page hooks run.
@@ -137,7 +137,7 @@ export async function observeFreeCopilotRoutes(context, testInfo, { attempts = [
             await testInfo.attach('copilot-model-route.json', { body: Buffer.from(JSON.stringify({ model: FREE_COPILOT_MODEL, attempts })),
                 contentType: 'application/json' });
             if (failures.length) throw failures[0];
-            assert.ok(attempts.some(attempt => attempt.accepted), 'Model tests require at least one accepted Copilot input and its actual route proof.');
+            if (requireProof) assert.ok(attempts.some(attempt => attempt.accepted), 'Model tests require at least one accepted Copilot input and its actual route proof.');
             for (const attempt of attempts) {
                 assert.equal(attempt.accepted, true);
                 assert.ok(attempt.routes.length > 0, 'Accepted Copilot input has no actual post-submission model-route event.');

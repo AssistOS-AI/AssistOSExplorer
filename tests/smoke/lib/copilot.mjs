@@ -1,5 +1,6 @@
 import { expect } from './fixtures.mjs';
 import { smokeConfig } from './config.mjs';
+import { clickAndWaitForPopup } from './copilot-popup.mjs';
 
 export function directoryRow(page, directoryPath) {
   return page.locator(`tr[data-entry-path="${directoryPath}"]`);
@@ -39,11 +40,7 @@ export async function openCopilotForDirectory(page, directoryPath) {
   });
   await expect(openCopilot).toBeVisible({ timeout: smokeConfig.timeouts.navigation });
 
-  const popupPromise = page.waitForEvent('popup', {
-    timeout: smokeConfig.timeouts.navigation,
-  });
-  await openCopilot.click();
-  const copilotPage = await popupPromise;
+  const copilotPage = await clickAndWaitForPopup(page, openCopilot, smokeConfig.timeouts.navigation);
   await copilotPage.waitForLoadState('domcontentloaded');
 
   const launchUrl = new URL(copilotPage.url());
