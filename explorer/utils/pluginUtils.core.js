@@ -509,6 +509,26 @@ export async function fetchOptionalText(url) {
     return response.text();
 }
 
+// Quoted strings and unquoted url() values are matched whole, so a comment
+// marker inside them is kept; only real comments reach the replacement.
+const CSS_COMMENTS_AND_LITERALS = /"(?:[^"\\\n\r\f]|\\[\s\S])*"?|'(?:[^'\\\n\r\f]|\\[\s\S])*'?|\burl\(\s*[^\s"'()][^)]*\)?|\/\*[\s\S]*?(?:\*\/|$)/gi;
+const CSS_NAME_CHARACTER = /[\w\-\u0080-￿]/;
+
+// Removes comments before selectors are scoped: a comment left in a selector
+// would hide a leading tag or :host and could carry commas or braces into it.
+// A comment between two name characters becomes a space, which keeps the
+// tokens on either side apart as the browser's tokenizer does.
+function stripCssComments(cssText) {
+    return cssText.replace(CSS_COMMENTS_AND_LITERALS, (match, offset, source) => {
+        if (!match.startsWith('/*')) {
+            return match;
+        }
+        const before = source[offset - 1] || '';
+        const after = source[offset + match.length] || '';
+        return CSS_NAME_CHARACTER.test(before) && CSS_NAME_CHARACTER.test(after) ? ' ' : '';
+    });
+}
+
 export function scopeCssToComponent(cssText, componentName) {
     if (!isNonEmptyString(cssText) || !isNonEmptyString(componentName)) {
         return cssText || '';
@@ -526,7 +546,7 @@ export function scopeCssToComponent(cssText, componentName) {
         return `${tag} ${scoped}`;
     };
 
-    return cssText.replace(/(^|})\s*([^{}@][^{}]*)\{/g, (match, prefix, selectorGroup) => {
+    return stripCssComments(cssText).replace(/(^|})\s*([^{}@][^{}]*)\{/g, (match, prefix, selectorGroup) => {
         const scopedSelectors = selectorGroup
             .split(',')
             .map(scopeSelector)

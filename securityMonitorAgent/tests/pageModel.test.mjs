@@ -237,8 +237,8 @@ test('no plugin source can write markup, run code from text or navigate to agent
 
 test('Explorer scopes the tab row and health banner to a single monitor host', () => {
     const css = fs.readFileSync(path.join(pluginDir, 'components', 'security-monitor-page', 'security-monitor-page.css'), 'utf8');
-    // Explorer prefixes selectors before the browser discards CSS comments.
-    const scoped = scopeCssToComponent(css, 'security-monitor-page').replace(/\/\*[\s\S]*?\*\//g, '');
+    // Explorer removes CSS comments before it prefixes selectors.
+    const scoped = scopeCssToComponent(css, 'security-monitor-page');
     assert.doesNotMatch(scoped, /security-monitor-page\s+security-monitor-page\b/);
     assert.match(scoped, /security-monitor-page \.security-monitor-tabs\s*\{[^}]*display:\s*flex/);
     assert.match(scoped, /security-monitor-page \.sm-health-banner\s*\{/);
