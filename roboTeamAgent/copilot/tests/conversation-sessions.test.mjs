@@ -464,3 +464,18 @@ test('Kiro native binding and model selection survive reload with the robot iden
     assert.equal(restored.engine.robotId, 'kiro-robot');
     assert.deepEqual(restored.modelOverride, { backend: 'kiro', model: 'native-model', effort: 'high' });
 });
+
+test('Devin native binding and model selection survive reload with the robot identity intact', async t => {
+    const workingDir = workspace(t), home = path.join(workingDir, 'home');
+    fs.mkdirSync(home);
+    const store = new ConversationSessionStore({ workingDir });
+    const { sessionId } = await store.createSession();
+    await store.bindEngine(sessionId, { home, cwd: workingDir, backend: 'devin', robotId: 'devin-robot' });
+    await store.updateSession(sessionId, record => {
+        record.modelOverride = { backend: 'devin', model: 'native-model', effort: null };
+    });
+    const restored = await new ConversationSessionStore({ workingDir }).resumeSession(sessionId);
+    assert.equal(restored.engine.backend, 'devin');
+    assert.equal(restored.engine.robotId, 'devin-robot');
+    assert.deepEqual(restored.modelOverride, { backend: 'devin', model: 'native-model', effort: null });
+});

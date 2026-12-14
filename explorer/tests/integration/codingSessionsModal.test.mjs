@@ -130,7 +130,7 @@ test('folder coding chooser drives both modes, opens Live Sessions handoffs and 
         const chat = await popup;
         await chat.waitForURL('**/webchat?**');
         const fragment = new URLSearchParams(new URL(chat.url()).hash.slice(1));
-        assert.equal(fragment.get('attach'), null);
+        assert.equal(fragment.get('attach'), attach);
         assert.equal(new URL(chat.url()).searchParams.get('sessionId'), name === 'Saved conversation' ? 'saved' : 'running-native');
         assert.equal(new URL(chat.url()).searchParams.get('dir'), 'folder with spaces');
         assert.equal(new URL(chat.url()).searchParams.get('mode'), 'coding');

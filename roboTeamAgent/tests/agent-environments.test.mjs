@@ -212,15 +212,17 @@ test('cached executables and PATH keep their cached path while executable symlin
     await fs.mkdir(path.join(source, 'generation/bin'), { recursive: true });
     await fs.writeFile(path.join(source, 'generation/bin/codex'), '');
     await fs.writeFile(path.join(source, 'generation/bin/kiro-cli'), '');
+    await fs.writeFile(path.join(source, 'generation/bin/devin'), '');
     await fs.symlink('kiro-cli', path.join(source, 'generation/bin/kiro'));
     await fs.symlink('generation', path.join(source, 'selected'));
     await fs.symlink('/usr/bin/env', path.join(source, 'escape'));
     const { manager } = fixture();
     const configured = { ...options, toolCache: source,
-        env: { CODEX_BIN: path.join(source, 'selected/bin/codex'), KIRO_BIN: path.join(source, 'selected/bin/kiro'), PATH: `/usr/bin:${source}/selected/bin`, ALA_EVENT_STREAM: '1' } };
+        env: { CODEX_BIN: path.join(source, 'selected/bin/codex'), KIRO_BIN: path.join(source, 'selected/bin/kiro'), DEVIN_BIN: path.join(source, 'selected/bin/devin'), PATH: `/usr/bin:${source}/selected/bin`, ALA_EVENT_STREAM: '1' } };
     const launch = await manager.buildLaunch(configured);
     assert.ok(launch.args.includes(`CODEX_BIN=${source}/generation/bin/codex`));
     assert.ok(launch.args.includes(`KIRO_BIN=${source}/generation/bin/kiro-cli`));
+    assert.ok(launch.args.includes(`DEVIN_BIN=${source}/generation/bin/devin`));
     assert.ok(launch.args.includes(`PATH=/image/bin:/usr/bin:${source}/generation/bin`));
     assert.ok(launch.args.includes('ALA_SANDBOX_HOME=/home/robot-one'));
     assert.ok(launch.args.includes('ALA_EVENT_STREAM=1'));

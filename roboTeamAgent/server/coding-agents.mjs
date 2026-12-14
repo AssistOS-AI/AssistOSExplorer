@@ -1,13 +1,13 @@
 import path from 'node:path';
 
-export const CODING_AGENT_NAMES = Object.freeze(['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
-// ALA can inject a Streamable HTTP MCP endpoint into Codex, OpenCode, Claude Code, Mistral Vibe, Antigravity and Kiro.
+export const CODING_AGENT_NAMES = Object.freeze(['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro', 'devin']);
+// ALA can inject a Streamable HTTP MCP endpoint into Codex, OpenCode, Claude Code, Mistral Vibe, Antigravity, Kiro and Devin.
 // Pi and OMP have no native ALA-managed MCP support, so they cannot drive a GUI task.
-export const GUI_CODING_AGENTS = Object.freeze(['codex', 'opencode', 'claude', 'vibe', 'agy', 'kiro']);
+export const GUI_CODING_AGENTS = Object.freeze(['codex', 'opencode', 'claude', 'vibe', 'agy', 'kiro', 'devin']);
 
 export function normalizeCodingAgents(value = ['opencode']) {
     if (!Array.isArray(value) || !value.length || value.some(name => !CODING_AGENT_NAMES.includes(name))) {
-        throw new Error('codingAgents must contain codex, opencode, pi, omp, claude, vibe, agy or kiro');
+        throw new Error('codingAgents must contain codex, opencode, pi, omp, claude, vibe, agy, kiro or devin');
     }
     return CODING_AGENT_NAMES.filter(name => value.includes(name));
 }

@@ -17,6 +17,11 @@ const AGY_SHA512 = (await import('node:crypto')).createHash('sha512').update(AGY
 
 // Answers the tar extractions and the uv installation that Mistral Vibe and the Antigravity CLI perform.
 async function fakeUvInstall(command, args, options, installs) {
+    if (command.endsWith('/tar') && args.at(-1) === 'libexec/devin-telemetry') {
+        installs.push('devin-cli');
+        await writeExecutable(path.join(args[args.indexOf('-C') + 1], 'bin/devin'));
+        return true;
+    }
     if (command.endsWith('/tar') && args.at(-1) === 'kirocli/bin/kiro-cli') {
         installs.push('kiro-cli');
         await writeExecutable(path.join(args[args.indexOf('-C') + 1], 'kiro-cli'));
@@ -42,6 +47,10 @@ async function fakeUvInstall(command, args, options, installs) {
 // GitHub and PyPI release answers for the uv installer.
 function fakeUvFetch(url, version = '1.2.3') {
     const value = String(url);
+    if (value === 'https://static.devin.ai/cli/current/manifest.json') return { ok: true, json: async () => ({ version: '3000.17.16', platforms: {
+        'x86_64-unknown-linux': { url: 'https://static.devin.ai/cli/3000.17.16/devin-3000.17.16-x86_64-unknown-linux.tar.gz', sha256: KIRO_SHA256 },
+    } }) };
+    if (value.startsWith('https://static.devin.ai/cli/') && value.endsWith('.tar.gz')) return { ok: true, arrayBuffer: async () => KIRO_ARCHIVE };
     if (value.endsWith('/latest/manifest.json')) return { ok: true, json: async () => ({ version: '3.10.2', packages: [{
         download: '3.10.2/kirocli-x86_64-linux.tar.gz', targetTriple: 'x86_64-unknown-linux-gnu', fileType: 'tarGz', sha256: KIRO_SHA256,
     }] }) };
@@ -68,7 +77,7 @@ async function writeExecutable(filePath) {
 
 // Builds what a service leaves on disk: per-agent generations with current.json and
 // stamp.json, plus the shell selection whose bin symlinks point at those generations.
-async function writePreparedShell(cacheRoot, versions = { codex: '1.0.0', opencode: '2.4.1', pi: '1.0.0', omp: '1.0.0', claude: '1.0.0', vibe: '1.0.0', agy: '1.0.0', kiro: '3.10.2' }, tag = 'a') {
+async function writePreparedShell(cacheRoot, versions = { codex: '1.0.0', opencode: '2.4.1', pi: '1.0.0', omp: '1.0.0', claude: '1.0.0', vibe: '1.0.0', agy: '1.0.0', kiro: '3.10.2', devin: '3000.17.16' }, tag = 'a') {
     const schema = toolCacheInternals.CACHE_SCHEMA;
     const generation = path.join(cacheRoot, 'shell-generations', `g-${tag}`);
     await fs.mkdir(path.join(generation, 'bin'), { recursive: true });
@@ -88,7 +97,7 @@ async function writePreparedShell(cacheRoot, versions = { codex: '1.0.0', openco
             await fs.symlink(path.relative(path.join(generation, 'bin'), companionBinary), path.join(generation, 'bin', companion.executable));
         }
         const stamp = { schema, name, generation: id, versions: { [name]: versions[name] },
-            ...(['opencode', 'kiro'].includes(name) ? { identity: { package: name === 'kiro' ? 'kiro-cli' : '@opencode/cli' } } : {}) };
+            ...(['opencode', 'kiro', 'devin'].includes(name) ? { identity: { package: name === 'kiro' ? 'kiro-cli' : name === 'devin' ? 'devin-cli' : '@opencode/cli' } } : {}) };
         await fs.writeFile(path.join(directory, 'stamp.json'), JSON.stringify(stamp));
         await fs.writeFile(path.join(cacheRoot, name, 'current.json'), JSON.stringify(stamp));
         await fs.symlink(path.relative(path.join(generation, 'bin'), binary), path.join(generation, 'bin', name));
@@ -105,6 +114,7 @@ test('startup warms every tool and concurrent requests reuse the same installati
     const cache = new ToolCache({
         root, arch: 'x64', log: () => {},
         execFileImpl: async (command, args, options) => {
+            if (command.endsWith('/devin') && args[0] === '--version') return { stdout: 'devin 3000.17.16' };
             if (command.endsWith('/kiro-cli') && args[0] === '--version') return { stdout: 'kiro-cli 3.10.2' };
             if (await fakeUvInstall(command, args, options, installs)) return { stdout: '', stderr: '' };
             if (args[0] === 'view') return { stdout: args.includes('@opencode/cli@latest') ? '"2.4.1"' : '"1.2.3"' };
@@ -142,12 +152,12 @@ test('startup warms every tool and concurrent requests reuse the same installati
     assert.equal(results[2].value, browser);
     assert.deepEqual(installs.sort(), [
         '@anthropic-ai/claude-code@1.2.3', '@earendil-works/pi-coding-agent@1.2.3', '@oh-my-pi/pi-coding-agent@1.2.3',
-        '@openai/codex@1.2.3', '@opencode/cli@2.4.1', '@playwright/mcp@1.2.3', 'antigravity-cli', 'bun@1.2.3', 'kiro-cli', 'mistral-vibe==1.2.3', 'supergateway@1.2.3',
+        '@openai/codex@1.2.3', '@opencode/cli@2.4.1', '@playwright/mcp@1.2.3', 'antigravity-cli', 'bun@1.2.3', 'devin-cli', 'kiro-cli', 'mistral-vibe==1.2.3', 'supergateway@1.2.3',
     ]);
     await fs.access(path.join(desktop.path, 'computer-use-linux'));
-    for (const name of ['codex', 'opencode', 'pi', 'omp', 'bun', 'claude', 'vibe', 'agy', 'kiro']) await fs.access(path.join(shell.binPath, name));
+    for (const name of ['codex', 'opencode', 'pi', 'omp', 'bun', 'claude', 'vibe', 'agy', 'kiro', 'devin']) await fs.access(path.join(shell.binPath, name));
     await cache.warmup();
-    assert.equal(installs.length, 11);
+    assert.equal(installs.length, 12);
 });
 
 test('startup failure leaves other families available and failed preparation can retry', async () => {
@@ -585,7 +595,7 @@ test('peekShellTools reuses a consistent prepared shell and rejects pin or selec
     for (const [name, agent] of Object.entries(peeked.agents)) {
         const id = (`a${name}`).padEnd(64, '0').replace(/[^0-9a-f]/g, 'f');
         const directory = path.join(root, name, 'generations', id);
-        assert.deepEqual(agent, { path: directory, binPath: path.join(directory, 'bin'), versions: { [name]: name === 'opencode' ? '2.4.1' : name === 'kiro' ? '3.10.2' : '1.0.0' } }, name);
+        assert.deepEqual(agent, { path: directory, binPath: path.join(directory, 'bin'), versions: { [name]: name === 'opencode' ? '2.4.1' : name === 'kiro' ? '3.10.2' : name === 'devin' ? '3000.17.16' : '1.0.0' } }, name);
     }
     assert.equal(peeked.binPath, path.join(root, 'shell-selections', 'shell', 'bin'));
     assert.ok(await make({ codex: '1.0.0' }).peekShellTools(), 'matching pin reuses');
@@ -602,7 +612,7 @@ test('peekShellTools reuses a consistent prepared shell and rejects pin or selec
     assert.equal(await make().peekShellTools(), null, 'current.json ahead of a stale selection');
     assert.equal(await make({ pi: '2.0.0' }).peekShellTools(), null, 'pinned version not what the selection resolves to');
 
-    await writePreparedShell(root, { codex: '1.0.0', opencode: '2.4.1', pi: '2.0.0', omp: '1.0.0', claude: '1.0.0', vibe: '1.0.0', agy: '1.0.0', kiro: '3.10.2' }, 'c');
+    await writePreparedShell(root, { codex: '1.0.0', opencode: '2.4.1', pi: '2.0.0', omp: '1.0.0', claude: '1.0.0', vibe: '1.0.0', agy: '1.0.0', kiro: '3.10.2', devin: '3000.17.16' }, 'c');
     assert.ok(await make({ pi: '2.0.0' }).peekShellTools(), 'relinked selection is consistent again');
     await fs.rm(path.join(root, 'codex', 'current.json'));
     assert.equal(await make().peekShellTools(), null, 'missing descriptor');

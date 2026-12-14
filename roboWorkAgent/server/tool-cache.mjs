@@ -9,6 +9,7 @@ import { freeBytesAt } from './free-space.mjs';
 import { RUNTIME_BUNDLE_FILES } from './runtime-bundle.mjs';
 import { collectToolCache } from './tool-cache-gc.mjs';
 import { prepareKiroAgent, requireKiroVersion } from './tool-cache-kiro.mjs';
+import { prepareDevinAgent, requireDevinVersion } from './tool-cache-devin.mjs';
 
 const execFileAsync = promisify(execFile);
 const CACHE_SCHEMA = 'roboteam-tool-cache-v1';
@@ -33,6 +34,7 @@ const CODING_AGENT_PACKAGES = Object.freeze({
     // _prepareManifestAgent.
     agy: Object.freeze({ packageName: 'antigravity-cli', executable: 'agy', installer: 'agy-manifest' }),
     kiro: Object.freeze({ packageName: 'kiro-cli', executable: 'kiro', aliases: ['kiro-cli'], installer: 'kiro-manifest' }),
+    devin: Object.freeze({ packageName: 'devin-cli', executable: 'devin', installer: 'devin-manifest' }),
 });
 const AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests';
 // A virtual environment records absolute paths (its interpreter, script headers), so a uv generation is installed at
@@ -255,6 +257,10 @@ export class ToolCache {
                 if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) return null;
                 if (name === 'opencode' && (stamp.identity?.package !== '@opencode/cli'
                     || !(Number(stamp.versions?.opencode?.split('.')[0]) >= 2))) return null;
+                if (name === 'devin') {
+                    requireDevinVersion(stamp.versions?.devin);
+                    if (stamp.identity?.package !== 'devin-cli') return null;
+                }
                 if (name === 'kiro') {
                     requireKiroVersion(stamp.versions?.kiro);
                     if (stamp.identity?.package !== 'kiro-cli') return null;
@@ -551,6 +557,7 @@ export class ToolCache {
 
     async _prepareCodingAgent(name) {
         const definition = CODING_AGENT_PACKAGES[name];
+        if (definition.installer === 'devin-manifest') return prepareDevinAgent(this);
         if (definition.installer === 'kiro-manifest') return prepareKiroAgent(this);
         if (definition.installer === 'uv') return this._prepareUvAgent(name);
         if (definition.installer === 'agy-manifest') return this._prepareManifestAgent(name);
@@ -747,6 +754,10 @@ export class ToolCache {
             if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) throw new Error('invalid cached generation stamp');
             if (name === 'opencode' && (!(Number(stamp.versions?.opencode?.split('.')[0]) >= 2)
                 || stamp.identity?.package !== '@opencode/cli')) throw new Error('OpenCode V1 fallback is disabled after migration');
+            if (name === 'devin') {
+                requireDevinVersion(stamp.versions?.devin);
+                if (stamp.identity?.package !== 'devin-cli') throw new Error('Invalid Devin fallback package');
+            }
             if (name === 'kiro') {
                 requireKiroVersion(stamp.versions?.kiro);
                 if (stamp.identity?.package !== 'kiro-cli') throw new Error('Invalid Kiro fallback package');

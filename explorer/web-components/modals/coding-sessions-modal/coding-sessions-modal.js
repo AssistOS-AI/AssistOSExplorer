@@ -3,7 +3,7 @@ import { sessionAge, sessionTitle } from './session-age.js';
 import { createSessionForm } from './coding-session-form.js';
 import { isAdminUser } from '../../../services/auth/adminUser.js';
 import { codingSessionsRequest } from './coding-sessions-api.js';
-import { reserveTerminalWindow, navigateTerminalWindow } from '../terminal-target-modal/terminal-target-modal.js';
+import { reserveTerminalWindow, navigateTerminalWindow, buildTerminalLaunchUrl } from '../terminal-target-modal/terminal-target-modal.js';
 import { mintLiveSessionAttach } from '../../../IDE-plugins/live-sessions/live-sessions-api.js';
 
 // Session creation lives on the Router. The modal holds only navigation state, never credentials
@@ -39,27 +39,77 @@ export class CodingSessionsModal {
             this.element.querySelector(`#${modes[index]}Tab`).focus();
         };
         this.element.querySelector('[role="tablist"]').addEventListener('keydown', this.onTabKey);
+        const eventRoot = this.element.ownerDocument.defaultView;
+        const openMenus = () => this.element.querySelectorAll('.coding-session-row > details[open]');
+        const dismissOutside = event => {
+            for (const menu of openMenus()) {
+                if (!menu.contains(event.target)) menu.open = false;
+            }
+        };
+        // Capture at the window before page-level handlers. Keyboard/DOM activation can emit
+        // a click without pointerdown, and tabbing away should dismiss the same open menu.
+        for (const type of ['pointerdown', 'click', 'focusin']) {
+            eventRoot.addEventListener(type, dismissOutside, { capture: true, signal: this.controller.signal });
+        }
+        eventRoot.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            const menus = openMenus();
+            if (!menus.length) return;
+            event.preventDefault();
+            event.stopPropagation();
+            for (const menu of menus) menu.open = false;
+            menus[0].querySelector('summary').focus();
+        }, { capture: true, signal: this.controller.signal });
         void this.refresh();
     }
     afterUnload() { this.form?.dispose?.(); this.element.querySelector('[role="tablist"]')?.removeEventListener('keydown', this.onTabKey); this.closed = true; this.controller.abort(); }
     closeModal() { this.afterUnload(); assistOS.UI.closeModal(this.element); }
     api(action, values = {}) { return codingSessionsRequest(action, this.directory, values, { signal: this.controller.signal }); }
-    async run(operation) {
+    clearSessionMessage() {
+        if (!this.sessionMessage) return;
+        this.sessionMessage.row.classList.remove('has-message');
+        this.sessionMessage.panel.remove();
+        this.sessionMessage = null;
+    }
+    showSessionMessage(row, message, action) {
+        this.clearSessionMessage();
+        if (!row?.isConnected) { this.status.textContent = message; return; }
+        this.status.textContent = '';
+        const panel = document.createElement('div'); panel.className = 'coding-session-message';
+        const text = document.createElement('p'); text.setAttribute('role', 'status'); text.textContent = message;
+        if (action) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'coding-session-message-action';
+            button.textContent = action.label;
+            button.addEventListener('click', () => { if (!this.busy && !this.closed) action.run(); });
+            text.append(document.createTextNode(' '), button);
+        }
+        const close = document.createElement('button'); close.type = 'button'; close.className = 'coding-session-message-close';
+        close.textContent = '×'; close.title = 'Dismiss message'; close.setAttribute('aria-label', 'Dismiss session message');
+        close.addEventListener('click', () => {
+            this.clearSessionMessage();
+            row.querySelector('.coding-session-choice')?.focus();
+        });
+        panel.append(text, close);
+        row.querySelectorAll('details[open]').forEach(menu => { menu.open = false; });
+        row.classList.add('has-message'); row.append(panel);
+        this.sessionMessage = { row, panel };
+    }
+    async run(operation, messageRow, { showLoading = true } = {}) {
         if (this.busy || this.closed) return;
         if (!isAdminUser(globalThis.window?.assistOS?.user)) { this.status.textContent = 'Administrator access is required.'; return; }
         this.busy = true;
-        this.form?.update();
-        this.list.setAttribute('aria-busy', 'true');
         this.notice = '';
-        this.status.textContent = 'Loading…';
-        this.element.querySelectorAll('button').forEach(button => { button.disabled = true; });
-        try { await operation(); if (!this.closed) this.status.textContent = this.notice || ''; }
-        catch (error) { if (!this.closed) this.status.textContent = error.message; }
+        if (showLoading) {
+            this.form?.update();
+            this.list.setAttribute('aria-busy', 'true');
+        }
+        try { await operation(); if (!this.closed && showLoading) this.status.textContent = this.notice || ''; }
+        catch (error) { if (!this.closed) this.showSessionMessage(messageRow, error.message); }
         finally {
             this.busy = false;
-            if (!this.closed) {
+            if (!this.closed && showLoading) {
                 this.list.setAttribute('aria-busy', 'false');
-                this.element.querySelectorAll('button').forEach(button => { button.disabled = false; });
                 this.element.querySelector('[data-local-action="goBack"]').disabled = this.stack.length === 0;
                 this.form?.update();
             }
@@ -129,7 +179,9 @@ export class CodingSessionsModal {
         button.setAttribute('aria-label', `${archived ? 'Restore ' : ''}${label}${running ? ' · running' : ''}`);
         const description = [content?.querySelector('time')?.textContent, content?.querySelector('.coding-session-timer')?.title].filter(Boolean).join(' · ');
         if (description) button.setAttribute('aria-description', description);
-        button.addEventListener('click', () => { if (!this.busy) action(); }); row.append(button);
+        button.addEventListener('click', () => {
+            if (!this.busy) { this.clearSessionMessage(); action(row); }
+        }); row.append(button);
         if (timer || archived) {
             const menu = document.createElement('details');
             const summary = document.createElement('summary'); summary.textContent = '⋮'; summary.setAttribute('aria-label', `Actions for ${label}`);
@@ -142,10 +194,22 @@ export class CodingSessionsModal {
                     chatLink: { sessionId: pair.id, role: role.role },
                 }))) : [{ label: 'Open in terminal', surface: 'terminal', open: attachAction || (terminalId
                     ? () => mintLiveSessionAttach(terminalId)
-                    : timer?.robot ? async () => (await this.api('launch', { robot: timer.robot, codingAgent: timer.codingAgent, resume: timer.id })).attach : null) }];
+                    : timer?.robot ? async () => (await this.api('launch', { robot: timer.robot, codingAgent: timer.codingAgent, resume: timer.id })).attach : null),
+                    reopen: terminalId && !attachAction ? conflict => {
+                        const saved = conflict.link;
+                        if (!saved || saved.dir !== this.directory || !['conversation', 'robot', 'agent'].every(key => typeof saved[key] === 'string' && saved[key])) return null;
+                        // A stopped process cannot mint attachment tokens. Resume its saved
+                        // conversation using the identity returned by Router admission.
+                        return async () => (await this.api('launch', { robot: saved.robot, codingAgent: saved.agent,
+                            resume: saved.conversation, surface: 'terminal' })).attach;
+                    } : undefined,
+                }];
                 for (const option of openOptions.filter(option => option.open)) {
                     const open = document.createElement('button'); open.type = 'button'; open.className = 'gray-button'; open.textContent = option.label;
-                    open.addEventListener('click', () => { if (!this.busy) option.surface === 'chat' ? this.openChat(option.chatLink) : this.open(option.open, option.surface); });
+                    open.addEventListener('click', () => {
+                        if (!this.busy) option.surface === 'chat' ? this.openChat(option.chatLink, row)
+                            : this.openExisting(option.open, option.surface, option.chatLink, row, option.reopen);
+                    });
                     actions.append(open);
                 }
                 const timerButton = document.createElement('button'); timerButton.type = 'button'; timerButton.className = 'gray-button coding-timer-action'; timerButton.textContent = 'Configure timer';
@@ -200,26 +264,97 @@ export class CodingSessionsModal {
     codingMode() { if (this.busy) return; this.stack = []; this.state = { step: 'sessions', mode: 'coding', role: 'supervisor' }; return this.refresh(); }
     supervisedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'pairs', mode: 'supervised', role: 'supervisor' }; return this.refresh(); }
     archivedMode() { if (this.busy) return; this.stack = []; this.state = { step: 'archived', mode: 'archived' }; return this.refresh(); }
-    async refresh() { await this.run(() => this.render()); }
-    openChat(link) {
-        const popup = reserveTerminalWindow();
-        if (!popup) { this.status.textContent = 'Allow popups to open the session in a new tab.'; return; }
-        popup.opener = null;
-        popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory, ...link })}`);
+    async refresh() { this.clearSessionMessage(); await this.run(() => this.render()); }
+    openChat(link, row) {
+        return this.openExisting(async () => (await (link.role
+            ? this.api('open-role', { id: link.sessionId, role: link.role, surface: 'webchat' })
+            : this.api('launch', { robot: link.robot, codingAgent: link.codingAgent, resume: link.sessionId, surface: 'webchat' }))).attach,
+        'chat', link, row);
     }
-    openLiveChat(entry) {
+    openLiveChat(entry, row) {
         const suffix = entry.profileId?.split('.').at(-1);
         const sessionId = entry.nativeSessionId || (/^[rn]-/u.test(suffix || '') ? suffix.slice(2)
             : /^p-[a-f0-9-]{36}$/u.test(suffix || '') ? `pending-${suffix.slice(2)}` : null);
-        if (!sessionId) { this.status.textContent = 'This older terminal has no saved conversation ID. Stop it and reopen its saved session to use WebChat.'; return; }
-        this.openChat({ sessionId, robot: entry.robotId, codingAgent: entry.codingAgent });
+        if (!sessionId) {
+            const message = 'This older terminal has no saved conversation ID. Stop it and reopen its saved session to use WebChat.';
+            if (row) this.showSessionMessage(row, message); else this.status.textContent = message;
+            return;
+        }
+        return this.openChat({ sessionId, robot: entry.robotId, codingAgent: entry.codingAgent }, row);
     }
-    navigateSession(popup, attach, surface) {
-        if (surface !== 'chat') return navigateTerminalWindow(popup, { attach });
+    sessionUrl(attach, surface, link = {}) {
+        if (surface !== 'chat') return buildTerminalLaunchUrl({ attach });
         if (!/^[A-Za-z0-9_-]{32}$/u.test(attach || '')) throw new Error('Invalid session handoff.');
+        return `/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory, ...link })}#${new URLSearchParams({ attach })}`;
+    }
+    navigateSession(popup, attach, surface, link) {
+        if (surface !== 'chat') return navigateTerminalWindow(popup, { attach });
         popup.opener = null;
-        popup.location.replace(`/webchat?${new URLSearchParams({ mode: 'coding', dir: this.directory })}#${new URLSearchParams({ attach })}`);
+        popup.location.replace(this.sessionUrl(attach, surface, link));
         return true;
+    }
+    async openExisting(action, surface = 'terminal', link, row, reopen) {
+        if (this.busy || this.closed) return;
+        this.clearSessionMessage();
+        let readyUrl;
+        await this.run(async () => {
+            // Resolve the requested interface before opening a tab. A conflict stays in this
+            // modal, without changing focus, navigating Explorer or rebuilding its session list.
+            let attach;
+            try { attach = await action(); }
+            catch (error) {
+                if (!this.closed && row?.isConnected
+                    && error.code === 'CODING_SESSIONS_INTERFACE_CONFLICT'
+                    && error.conflict?.surface === (surface === 'chat' ? 'terminal' : 'webchat')
+                    && /^[A-Za-z0-9_-]{32}$/u.test(error.conflict?.terminalId || '')) {
+                    const resume = reopen ? reopen(error.conflict) : action;
+                    if (resume) {
+                        const source = surface === 'chat' ? 'Terminal' : 'WebChat';
+                        const destination = surface === 'chat' ? 'WebChat' : 'Terminal';
+                        this.showSessionMessage(row, `This conversation is already open in ${source}.`, {
+                            label: `Kill current session and open in ${destination}`,
+                            run: () => this.switchInterface(error.conflict.terminalId, resume, surface, link, row),
+                        });
+                        return;
+                    }
+                }
+                throw error;
+            }
+            if (this.closed) return;
+            const url = this.sessionUrl(attach, surface, link);
+            const popup = reserveTerminalWindow();
+            if (!popup) { readyUrl = url; return; }
+            if (!this.navigateSession(popup, attach, surface, link)) {
+                throw new Error('Could not open the session tab. The session remains in Live Sessions.');
+            }
+        }, row, { showLoading: false });
+        if (readyUrl && !this.closed) {
+            // Browsers may require a fresh click after the asynchronous handoff. Reuse the
+            // single-use token instead of launching again or navigating the current page.
+            const open = document.createElement('a');
+            open.href = readyUrl; open.target = '_blank'; open.rel = 'noopener noreferrer';
+            open.referrerPolicy = 'no-referrer';
+            open.textContent = surface === 'chat' ? 'Open in WebChat' : 'Open in terminal';
+            this.status.replaceChildren(document.createTextNode('Session ready. '), open);
+        }
+    }
+    async switchInterface(terminalId, action, surface, link, row) {
+        if (this.busy || this.closed) return;
+        // Reserve the destination during the explicit click so popup blocking cannot
+        // leave a stopped conversation without its requested tab.
+        const popup = reserveTerminalWindow();
+        if (!popup) { this.showSessionMessage(row, 'Allow popups, then reopen the conversation to switch interfaces.'); return; }
+        this.clearSessionMessage();
+        await this.run(async () => {
+            let navigated = false;
+            try {
+                await this.api('kill', { id: terminalId });
+                if (this.closed || popup.closed) return;
+                const attach = await action();
+                if (this.closed || popup.closed) return;
+                navigated = this.navigateSession(popup, attach, surface, link);
+            } finally { if (!navigated) popup.close(); }
+        }, row, { showLoading: false });
     }
     open(action, surface = 'terminal') {
         // Reserve synchronously during the click, before awaiting network requests.
@@ -276,11 +411,11 @@ export class CodingSessionsModal {
     }
     savedRow(entry) {
         this.row(`robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent} · ${sessionTitle(entry)}`,
-            () => this.openChat({ sessionId: entry.id, robot: entry.robotId, codingAgent: entry.codingAgent }), null, false, this.sessionBadges([entry], { title: sessionTitle(entry), timestamp: entry.updatedAt || entry.createdAt, timer: entry.timer }), null,
+            row => this.openChat({ sessionId: entry.id, robot: entry.robotId, codingAgent: entry.codingAgent }, row), null, false, this.sessionBadges([entry], { title: sessionTitle(entry), timestamp: entry.updatedAt || entry.createdAt, timer: entry.timer }), null,
             { id: entry.id, robot: entry.robotId, codingAgent: entry.codingAgent });
     }
     async render() {
-
+        this.clearSessionMessage();
         this.form?.dispose?.(); this.form = null;
         const { step, mode } = this.state;
         const key = JSON.stringify(this.state);
@@ -329,7 +464,7 @@ export class CodingSessionsModal {
             this.heading.textContent = 'Coding sessions';
             this.row('+ New coding session', () => { this.draft = {}; this.move({ step: 'new' }); });
             const result = await this.api('overview');
-            for (const entry of result.running || []) this.row(`● robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}${` · ${sessionTitle(entry)}`}`, () => this.openLiveChat(entry), entry.id, true, this.sessionBadges([entry], { title: sessionTitle(entry), running: true, timestamp: entry.lastActivityAt || entry.createdAt, timer: entry.timer }));
+            for (const entry of result.running || []) this.row(`● robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}${` · ${sessionTitle(entry)}`}`, row => this.openLiveChat(entry, row), entry.id, true, this.sessionBadges([entry], { title: sessionTitle(entry), running: true, timestamp: entry.lastActivityAt || entry.createdAt, timer: entry.timer }));
             for (const entry of result.sessions || []) this.savedRow(entry);
             this.notice = result.errors?.length ? `Some histories could not be updated: ${result.errors.join(', ')}. Previously saved sessions are still shown.` : '';
         } else if (step === 'pairs' || step === 'roles') {
@@ -344,7 +479,7 @@ export class CodingSessionsModal {
                 const pair = pairs.find(entry => entry.id === this.state.pairId);
                 if (!pair) throw new Error('This supervised session is no longer available. Go back and refresh.');
                 for (const entry of pair.roles) this.row(`${entry.running ? '● ' : ''}${entry.role === 'worker' ? 'Worker' : 'Supervisor'} · robot: ${entry.robotName || entry.robotId} · coding agent: ${entry.codingAgent}`,
-                    () => this.openChat({ sessionId: pair.id, role: entry.role }), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
+                    row => this.openChat({ sessionId: pair.id, role: entry.role }, row), entry.running ? entry.terminalId : null, entry.running, this.sessionBadges([entry], { title: sessionTitle({ ...entry, createdAt: entry.createdAt || pair.createdAt }), roles: true, running: entry.running, timestamp: entry.lastActivityAt || pair.updatedAt || pair.createdAt, timer: pair.timer }), null, { id: pair.id }, null, async () => (await this.api('open-role', { id: pair.id, role: entry.role })).attach);
             }
         }
         this.list.scrollTop = scrollTop;

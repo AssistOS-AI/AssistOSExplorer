@@ -333,7 +333,7 @@ export function openSkillsDialog(robot, { api, onChanged, canAdmin }) {
     return dialog;
 }
 
-const CODING_AGENT_LABELS = { codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', omp: 'OMP', claude: 'Claude Code', vibe: 'Mistral Vibe', agy: 'Antigravity CLI', kiro: 'Kiro CLI' };
+const CODING_AGENT_LABELS = { codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', omp: 'OMP', claude: 'Claude Code', vibe: 'Mistral Vibe', agy: 'Antigravity CLI', kiro: 'Kiro CLI', devin: 'Devin CLI' };
 
 export function codingAgentLabel(names) {
     return names.map(name => CODING_AGENT_LABELS[name] || name).join(', ');
@@ -359,6 +359,7 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
                 <label><input type="radio" name="codingAgent" value="vibe"> Mistral Vibe</label>
                 <label><input type="radio" name="codingAgent" value="agy"> Antigravity CLI</label>
                 <label><input type="radio" name="codingAgent" value="kiro"> Kiro CLI</label>
+                <label><input type="radio" name="codingAgent" value="devin"> Devin CLI</label>
             </fieldset>
             <section class="coding-model-field" aria-label="Default model">
                 <label id="coding-model-label">Default model</label>
@@ -390,7 +391,7 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
     const lifetime = new AbortController();
     const catalogs = new Map(), drafts = new Map();
     let saved = {}, savedEfforts = {}, defaults = {}, pendingModel = null, stage = 'models', ready = false, saving = false, request = null, activeIndex = -1;
-    const names = robot.codingAgents || ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro'];
+    const names = robot.codingAgents || ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro', 'devin'];
     const settingsPath = `api/robots/${robot.id}/coding-agents`;
     const status = dialog.querySelector('.coding-agent-status');
     let blockedBy = 'checking', statusTimer, statusRequest;

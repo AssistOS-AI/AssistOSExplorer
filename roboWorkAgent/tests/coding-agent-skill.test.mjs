@@ -17,6 +17,7 @@ test('a role skill lands in the agent skill directory and replaces its earlier t
     const directory = await home(t);
     assert.equal(codingAgentSkillDirectory('claude'), '.claude/skills');
     assert.equal(codingAgentSkillDirectory('vibe'), '.vibe/skills');
+    assert.equal(codingAgentSkillDirectory('devin'), '.config/devin/skills');
     // An agent without that convention installs nothing and reports it.
     assert.deepEqual(await installCodingAgentSkill(directory, { codingAgent: 'codex', name: 'supervised-session', text: '# Worker\n' }),
         { installed: false });
@@ -30,6 +31,8 @@ test('a role skill lands in the agent skill directory and replaces its earlier t
     await installCodingAgentSkill(directory, { codingAgent: 'claude', name: 'supervised-session', text: '# Supervisor\nrevised\n' });
     assert.equal(await fs.readFile(file, 'utf8'), '# Supervisor\nrevised\n');
     assert.deepEqual((await fs.readdir(path.dirname(file))).filter(name => name.endsWith('.tmp')), []);
+    assert.deepEqual(await installCodingAgentSkill(directory, { codingAgent: 'devin', name: 'supervised-session', text: '# Devin worker\n' }), { installed: true });
+    assert.equal(await fs.readFile(path.join(directory, '.config/devin/skills/supervised-session/SKILL.md'), 'utf8'), '# Devin worker\n');
 });
 
 test('an invalid skill request is refused before anything is written', async t => {

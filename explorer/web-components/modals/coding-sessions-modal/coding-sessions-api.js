@@ -9,8 +9,15 @@ export async function codingSessionsRequest(action, dir, values = {}, { signal, 
     }));
     const body = await response.json().catch(() => ({}));
     if (!response.ok || body.ok !== true) {
-        throw new Error(response.status === 403 ? 'Administrator access is required.'
+        const error = new Error(response.status === 403 ? 'Administrator access is required.'
             : body.message || 'Coding sessions are unavailable. Refresh and try again.');
+        if (response.status === 409 && body.error === 'CODING_SESSIONS_INTERFACE_CONFLICT'
+            && /^[A-Za-z0-9_-]{32}$/u.test(body.conflict?.terminalId || '')
+            && ['terminal', 'webchat'].includes(body.conflict?.surface)) {
+            error.code = body.error;
+            error.conflict = { terminalId: body.conflict.terminalId, surface: body.conflict.surface };
+        }
+        throw error;
     }
     return body;
 }

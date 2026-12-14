@@ -112,7 +112,11 @@ async function request(path, method, options = {}) {
         if (response.status === 409) {
             const body = await response.json().catch(() => null);
             if (body?.error === 'CODING_SESSIONS_INTERFACE_CONFLICT' && displayText(body.message, 1024)) {
-                throw Object.assign(new Error(body.message), { status: 409, code: body.error });
+                const conflict = body.conflict;
+                throw Object.assign(new Error(body.message), { status: 409, code: body.error,
+                    ...(/^[A-Za-z0-9_-]{32}$/u.test(conflict?.terminalId || '')
+                        && ['terminal', 'webchat'].includes(conflict?.surface) ? { conflict } : {}),
+                });
             }
         }
         // HTTP status is enough to show a safe error, including older routers' HTML 404s.

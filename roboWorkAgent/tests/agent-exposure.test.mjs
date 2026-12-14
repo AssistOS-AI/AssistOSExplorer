@@ -42,25 +42,27 @@ test('model listing prepares only the chosen coding agent and starts the listing
 test('the Antigravity CLI model list is refused with a clear reason while the robot has no login', async t => {
     const { paths, dataDir } = await workspace(t);
     let launched = 0;
-    let logins = { agy: false, kiro: false };
+    let logins = { agy: false, kiro: false, devin: false };
     let alaUnavailable = false;
     const robots = new RobotManager({ paths, alaEntry: '/unused',
         toolCache: { root: path.join(dataDir, 'tool-cache'), prepareCodingAgents: async names => prepared(names) },
         soulGateway: { prepare: async () => {} }, homeOperation: async () => {},
         readStatus: async () => ({ activeAgent: 'agy', logins, alaUnavailable }),
         captureLaunch: async () => { launched++; return { stdout: '[{"id":"gemini-3.8-flash-low","efforts":[]}]' }; } });
-    robots.require = async id => ({ id, codingAgents: ['agy', 'kiro'] });
+    robots.require = async id => ({ id, codingAgents: ['agy', 'kiro', 'devin'] });
     await fs.mkdir(paths.robot('robot-abc'), { recursive: true });
     await assert.rejects(robots.models({ robotId: 'robot-abc', agent: 'agy' }),
         error => error.statusCode === 409 && error.code === 'CODING_AGENT_NOT_LOGGED_IN'
             && error.message === 'Antigravity CLI is not logged in on this robot. Log in to list its models.');
     await assert.rejects(robots.models({ robotId: 'robot-abc', agent: 'kiro' }),
         error => error.code === 'CODING_AGENT_NOT_LOGGED_IN' && /Kiro CLI is not logged in/.test(error.message));
+    await assert.rejects(robots.models({ robotId: 'robot-abc', agent: 'devin' }),
+        error => error.code === 'CODING_AGENT_NOT_LOGGED_IN' && /Devin CLI is not logged in/.test(error.message));
     assert.equal(launched, 0, 'no discovery runs without a login');
     logins = { agy: true };
     assert.deepEqual((await robots.models({ robotId: 'robot-abc', agent: 'agy' })).models, [{ id: 'gemini-3.8-flash-low', efforts: [] }]);
     // While ALA cannot report logins, the listing runs and reports its own result.
-    logins = { agy: false, kiro: false }; alaUnavailable = true;
+    logins = { agy: false, kiro: false, devin: false }; alaUnavailable = true;
     await robots.models({ robotId: 'robot-abc', agent: 'agy' });
     assert.equal(launched, 2);
 });

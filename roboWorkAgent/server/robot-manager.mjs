@@ -21,7 +21,7 @@ async function realDirectory(directory) {
 const present = file => fs.lstat(file).then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false; });
 
 // Coding agents whose model list comes from the signed-in account, with the name a refusal shows.
-const MODELS_NEED_LOGIN = Object.freeze({ agy: 'Antigravity CLI', kiro: 'Kiro CLI' });
+const MODELS_NEED_LOGIN = Object.freeze({ agy: 'Antigravity CLI', kiro: 'Kiro CLI', devin: 'Devin CLI' });
 
 export class RobotManager {
     constructor({ paths, toolCache, homeOperation, soulGateway, alaEntry, captureLaunch = capturePrivateLaunch, readStatus = null,

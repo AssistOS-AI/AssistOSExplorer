@@ -23,9 +23,9 @@ test('new robots default to OpenCode and persisted API configuration supports ev
     assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['claude']);
     await store.setCodingAgents(robot.id, ['omp']);
     assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['omp']);
-    await store.setCodingAgents(robot.id, ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
-    assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
-    assert.deepEqual(robotCodingAgents({}), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro']);
+    await store.setCodingAgents(robot.id, ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro', 'devin']);
+    assert.deepEqual(robotCodingAgents(await store.get(robot.id)), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro', 'devin']);
+    assert.deepEqual(robotCodingAgents({}), ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro', 'devin']);
     for (const codingAgents of [[], ['unknown'], 'codex', null]) {
         await assert.rejects(store.setCodingAgents(robot.id, codingAgents), /codingAgents/);
     }
