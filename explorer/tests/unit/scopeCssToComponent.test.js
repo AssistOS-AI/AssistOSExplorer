@@ -66,6 +66,11 @@ test('scopeCssToComponent keeps declarations around a comment inside a declarati
     );
 });
 
+test('scopeCssToComponent keeps an escaped identifier separate from the value before a comment', () => {
+    const css = String.raw`.panel { margin: 0/**/\61uto; }`;
+    assert.equal(scope(css), String.raw`sm-page .panel { margin: 0 \61uto; }`);
+});
+
 test('scopeCssToComponent output for a comment-free stylesheet with escapes is unchanged by comment removal', () => {
     const css = [
         ".it\\'s { content: '/*'; }",

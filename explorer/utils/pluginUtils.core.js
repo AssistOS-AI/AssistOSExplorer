@@ -526,7 +526,7 @@ function stripCssComments(cssText) {
         }
         const before = source[offset - 1] || '';
         const after = source[offset + match.length] || '';
-        return CSS_NAME_CHARACTER.test(before) && CSS_NAME_CHARACTER.test(after) ? ' ' : '';
+        return CSS_NAME_CHARACTER.test(before) && (after === '\\' || CSS_NAME_CHARACTER.test(after)) ? ' ' : '';
     });
 }
 
