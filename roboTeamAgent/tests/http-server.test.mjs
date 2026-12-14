@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRoboTeamServer } from '../server/http-server.mjs';
 import { RobotStore } from '../server/robot-store.mjs';
+import { RuntimeManager } from '../server/runtime-manager.mjs';
+import { homeRoboWork } from './helpers/robowork-home.mjs';
 import { authHeader, routerFetch as fetch } from './helpers/router-signed.mjs';
 
 async function startFixture(options = {}) {
@@ -15,11 +17,15 @@ async function startFixture(options = {}) {
     // The server builds its skillsets service from the configured Ploinky workspace.
     const previousWorkspaceRoot = process.env.PLOINKY_WORKSPACE_ROOT;
     process.env.PLOINKY_WORKSPACE_ROOT = workspaceRoot;
-    const robotStore = new RobotStore({ dataDir });
+    const robotStore = new RobotStore({ dataDir, roboWork: homeRoboWork(root) });
     await robotStore.initialize();
     const runs = new Map();
     const runtimeManager = {
         workspaceRoot,
+        roboWork: { call: async (method, { robotIds }) => {
+            assert.equal(method, 'robot_status');
+            return { robots: robotIds.map(id => ({ id })) };
+        } },
         ...(process.env.LIVE_SKILLS_ALA_ROOT ? { alaCommand: path.join(process.env.LIVE_SKILLS_ALA_ROOT, 'bin/ala.mjs') } : {}),
         status: (id) => runs.get(id) || { state: 'stopped' },
         start: async (robot, mode) => {
@@ -281,7 +287,7 @@ test('robot model settings load lazily, enforce administrator access and save th
     assert.deepEqual(calls.at(-1), ['list', robot.id, 'opencode']);
     const patch = body => fetch(`${base}/coding-agents`, { method: 'PATCH', headers, body: JSON.stringify(body) });
     assert.equal((await patch({ codingAgents: ['opencode'], model: 'provider/model' })).status, 200);
-    const config = JSON.parse(await fs.readFile(path.join(fixture.robotStore.robotPath(robot.id), 'home/.ala/config.json')));
+    const config = JSON.parse(await fs.readFile(path.join(fixture.robotStore.roboWork.home(robot.id), '.ala/config.json')));
     assert.equal(config.models.opencode, 'provider/model');
     assert.equal((await patch({ codingAgents: ['opencode'], model: 123 })).status, 400);
     assert.equal((await patch({ codingAgents: ['opencode', 'pi'], model: 'invalid' })).status, 400);
@@ -289,6 +295,55 @@ test('robot model settings load lazily, enforce administrator access and save th
     assert.equal((await patch({ codingAgents: ['opencode'], model: null })).status, 409);
 });
 
+
+test('coding-agent availability follows all tasks and the workstation without reading models on status checks', async t => {
+    let reads = 0;
+    const fixture = await startFixture({ robotModels: {
+        config: async () => { reads++; return { codingAgent: 'codex' }; },
+    } });
+    t.after(fixture.close);
+    const robot = await fixture.robotStore.create({ name: 'Availability' });
+    const url = `${fixture.baseUrl}/api/robots/${robot.id}/coding-agents`;
+    const headers = { 'x-ploinky-auth-info': authHeader('admin', ['admin']) };
+    const status = async () => {
+        const res = await fetch(url + '?view=status', { headers });
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        return res.json();
+    };
+    const write = () => fetch(url, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ codingAgents: ['codex'] }) });
+    const member = { 'x-ploinky-auth-info': authHeader('reader') };
+    assert.equal((await fetch(url + '?view=status', { headers: member })).status, 403);
+    const runtime = new RuntimeManager({ workspaceRoot: fixture.workspaceRoot });
+    const earlier = { robotId: robot.id, state: 'running' };
+    const latest = { robotId: robot.id, state: 'completed' };
+    runtime.tasks.set('earlier', earlier);
+    runtime.tasks.set('latest', latest);
+    runtime.tasks.set('unrelated', { robotId: 'other-robot', state: 'running' });
+    fixture.runtimeManager.hasUnfinishedTasks = id => runtime.hasUnfinishedTasks(id);
+    const config = await (await fetch(url, { headers })).json();
+    assert.equal(config.blockedBy, 'task');
+    assert.equal((await write()).status, 409);
+    const originalHydrate = fixture.robotStore.hydrate;
+    fixture.robotStore.hydrate = () => { throw new Error('status must not load the skills catalog'); };
+    for (const state of ['queued', 'starting', 'running', 'pausing']) {
+        earlier.state = state;
+        assert.deepEqual(await status(), { ok: true, blockedBy: 'task' });
+    }
+    earlier.state = 'cancelled';
+    assert.deepEqual(await status(), { ok: true, blockedBy: null });
+    fixture.robotStore.hydrate = originalHydrate;
+    earlier.state = 'completed';
+    assert.deepEqual(await status(), { ok: true, blockedBy: null });
+    await fixture.runtimeManager.start(robot, 'desktop');
+    assert.deepEqual(await status(), { ok: true, blockedBy: 'workstation' });
+    assert.equal((await write()).status, 409);
+    await fixture.runtimeManager.stop(robot.id);
+    assert.deepEqual(await status(), { ok: true, blockedBy: null });
+    assert.equal(reads, 1);
+    assert.equal((await write()).status, 200);
+});
 
 test('robot default effort is validated and saved with its model', async t => {
     const fixture = await startFixture({ robotModels: {
@@ -305,7 +360,7 @@ test('robot default effort is validated and saved with its model', async t => {
     const patch = body => fetch(url, { method: 'PATCH', headers, body: JSON.stringify(body) });
     const body = { codingAgents: ['opencode'], model: 'provider/model', effort: 'high' };
     assert.equal((await patch(body)).status, 200);
-    const read = async () => JSON.parse(await fs.readFile(path.join(fixture.robotStore.robotPath(robot.id), 'home/.ala/config.json')));
+    const read = async () => JSON.parse(await fs.readFile(path.join(fixture.robotStore.roboWork.home(robot.id), '.ala/config.json')));
     assert.equal((await read()).efforts.opencode, 'high');
     assert.equal((await patch({ ...body, effort: 'invalid' })).status, 400);
     assert.equal((await read()).efforts.opencode, 'high');

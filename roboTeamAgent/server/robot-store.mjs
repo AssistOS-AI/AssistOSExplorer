@@ -227,8 +227,9 @@ export class RobotStore {
         }
     }
 
-    async get(robotId) {
+    async get(robotId, { includeSkills = true } = {}) {
         const robot = await this._saved(robotId);
+        if (!includeSkills) return robot;
         return robot && (await this._view([robot]))[0];
     }
 

@@ -377,7 +377,7 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
                 <button type="button" class="button secondary coding-agent-login-open"></button>
                 <button type="button" class="button secondary coding-agent-login-check">Check again</button>
             </div>
-            <p class="coding-agent-status"></p>
+            <p class="coding-agent-status" role="status"></p>
             <p class="message" role="status" aria-live="polite"></p>
             <button class="button primary coding-agent-save" type="submit">Save</button>
         </form>`;
@@ -391,7 +391,9 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
     const catalogs = new Map(), drafts = new Map();
     let saved = {}, savedEfforts = {}, defaults = {}, pendingModel = null, stage = 'models', ready = false, saving = false, request = null, activeIndex = -1;
     const names = robot.codingAgents || ['codex', 'opencode', 'pi', 'omp', 'claude', 'vibe', 'agy', 'kiro'];
-    const busy = robot.run.state !== 'stopped' || ['queued', 'starting', 'running', 'pausing'].includes(robot.run.task?.state);
+    const settingsPath = `api/robots/${robot.id}/coding-agents`;
+    const status = dialog.querySelector('.coding-agent-status');
+    let blockedBy = 'checking', statusTimer, statusRequest;
     const agent = () => form.querySelector('input[name="codingAgent"]:checked')?.value;
     const selection = () => drafts.has(agent()) ? drafts.get(agent()) : { model: saved[agent()] || null, effort: savedEfforts[agent()] || null };
     const isDefault = value => !value || value === defaults[agent()];
@@ -435,13 +437,14 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
         } finally { checking = false; if (!lifetime.signal.aborted) updateLogin(); }
     });
     function update() {
+        const busy = blockedBy !== null;
         dialog.querySelector('.coding-agent-warning').hidden = !['pi', 'omp'].includes(agent());
         updateLogin();
         const { model, effort } = selection();
         trigger.textContent = `${isDefault(model) ? 'Default model' : model} · ${effort || 'Default effort'}`;
         trigger.disabled = busy || saving || !ready || !agent();
         save.disabled = busy || saving || !ready || !agent() || stage === 'efforts';
-        for (const radio of form.querySelectorAll('[name="codingAgent"]')) radio.disabled = busy || saving;
+        for (const radio of form.querySelectorAll('[name="codingAgent"]')) radio.disabled = busy || saving || !ready;
     }
     function highlight(index) {
         const options = [...list.children];
@@ -536,21 +539,62 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
         if (event.key === 'Escape' && !picker.hidden) { event.preventDefault(); event.stopPropagation(); closePicker(); trigger.focus(); }
     });
     retry.addEventListener('click', () => void loadModels());
-    dialog.querySelector('.coding-agent-status').textContent = busy
-        ? 'Stop the workstation and tasks before changing the coding agent.'
-        : 'Defaults apply to workflows and chats without a session model override. Existing conversations keep their coding agent.';
+    function setAvailability(reason) {
+        const next = [null, 'task', 'workstation', 'checking'].includes(reason) ? reason : 'unavailable';
+        if (next === blockedBy) return;
+        blockedBy = next;
+        if (next === 'task') status.textContent = 'Settings will unlock automatically when all tasks finish or are cancelled.';
+        else if (next === 'workstation') status.textContent = 'Stop the Browser or Desktop workstation to change these settings.';
+        else if (next === 'checking') status.textContent = 'Checking robot activity…';
+        else if (next === 'unavailable') status.textContent = 'Could not check robot activity. Will retry automatically.';
+        else status.textContent = 'Defaults apply to workflows and chats without a session model override. Existing conversations keep their coding agent.';
+        if (next && !picker.hidden) closePicker();
+        else update();
+    }
+
+    // Only the selected robot's activity is refreshed. Keep drafts and lazy model catalogs local to this dialog.
+    function pauseChecks() {
+        clearTimeout(statusTimer);
+        statusRequest?.abort();
+    }
+    function scheduleCheck() {
+        if (!document.hidden && !lifetime.signal.aborted && !saving) statusTimer = setTimeout(checkAvailability, 1000);
+    }
+    async function checkAvailability() {
+        pauseChecks();
+        if (document.hidden || lifetime.signal.aborted || saving || !ready) return;
+        const controller = new AbortController();
+        statusRequest = controller;
+        try {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+            const result = await api(`${settingsPath}?view=status`, { signal });
+            if (!controller.signal.aborted) setAvailability(result.blockedBy);
+        } catch {
+            if (!controller.signal.aborted) setAvailability('unavailable');
+        } finally {
+            if (!controller.signal.aborted) scheduleCheck();
+        }
+    }
+    lifetime.signal.addEventListener('abort', pauseChecks, { once: true });
+    document.addEventListener('visibilitychange', checkAvailability, { signal: lifetime.signal });
     form.addEventListener('submit', async event => {
         event.preventDefault();
         const selected = agent();
-        if (!selected || busy || saving || !ready || stage === 'efforts') return;
+        if (!selected || blockedBy !== null || saving || !ready || stage === 'efforts') return;
+        pauseChecks();
         saving = true; closePicker(); update(); message.textContent = ''; message.className = 'message';
         try {
             const body = { codingAgents: [selected], ...(drafts.has(selected) ? drafts.get(selected) : {}) };
-            await api(`api/robots/${robot.id}/coding-agents`, { method: 'PATCH', body });
+            await api(settingsPath, { method: 'PATCH', body });
             close(); await onChanged();
         } catch (error) {
             if (lifetime.signal.aborted) return;
-            message.textContent = error.message; message.className = 'message error'; saving = false; update();
+            saving = false;
+            message.textContent = error.status === 409 ? 'The robot became busy. Your changes are unsaved. Try Save again when it is idle.' : error.message;
+            message.className = 'message error';
+            if (error.status === 409) setAvailability('checking');
+            update();
+            void checkAvailability();
         }
     });
     dialog.querySelector('.close-dialog').addEventListener('click', close);
@@ -559,11 +603,12 @@ export function openCodingAgentsDialog(robot, { api, onChanged }) {
     document.body.append(dialog); dialog.showModal(); update();
     // Only local configuration is read now. The native catalog is fetched when
     // the user first opens the model selector for a particular agent.
-    void api(`api/robots/${robot.id}/coding-agents`, { signal: lifetime.signal }).then(config => {
+    void api(settingsPath, { signal: lifetime.signal }).then(config => {
         if (lifetime.signal.aborted) return;
         saved = config.models || {}; savedEfforts = config.efforts || {}; defaults = config.defaultModels || {}; ready = true;
         if (!agent() && names.includes(config.codingAgent)) form.querySelector(`[value="${config.codingAgent}"]`).checked = true;
-        update();
+        setAvailability(config.blockedBy);
+        scheduleCheck();
     }).catch(error => {
         if (lifetime.signal.aborted) return;
         message.textContent = `Could not load settings: ${error.message}. Close and reopen to retry.`; message.className = 'message error';

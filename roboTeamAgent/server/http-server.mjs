@@ -628,6 +628,10 @@ export function createRoboTeamServer(options) {
     const runtimeManager = options.runtimeManager;
     const roboflow = options.roboflow || null;
     const robotModels = options.robotModels || new RobotModels({ robotStore, runtimeManager });
+    const codingAgentBlocker = id => {
+        if (runtimeManager.status(id).state !== 'stopped') return 'workstation';
+        return runtimeManager.hasUnfinishedTasks?.(id) ? 'task' : null;
+    };
     const skillsets = options.skillsets || runtimeManager.skillsets || new RobotSkillsets({ robotStore,
         workspaceRoot: runtimeManager.workspaceRoot, alaCommand: runtimeManager.alaCommand });
     runtimeManager.skillsets = skillsets;
@@ -862,14 +866,16 @@ export function createRoboTeamServer(options) {
             const codingAgentsId = matchRobotPath(pathname, '/coding-agents');
             if (codingAgentsId && req.method === 'GET') {
                 if (!isAdminActor(actor)) return sendError(res, 403, 'administrator role is required');
-                const robot = await robotStore.get(codingAgentsId);
+                const statusOnly = url.searchParams.get('view') === 'status';
+                const robot = await robotStore.get(codingAgentsId, { includeSkills: !statusOnly });
                 if (!robot) return sendError(res, 404, 'robot not found');
-                return sendJson(res, 200, { ok: true, ...await robotModels.config(robot) });
+                const config = statusOnly ? {} : await robotModels.config(robot);
+                return sendJson(res, 200, { ok: true, ...config, blockedBy: codingAgentBlocker(codingAgentsId) });
             }
             if (codingAgentsId && req.method === 'PATCH') {
                 if (!isAdminActor(actor)) return sendError(res, 403, 'administrator role is required');
                 if (!await robotStore.get(codingAgentsId)) return sendError(res, 404, 'robot not found');
-                if (runtimeManager.status(codingAgentsId).state !== 'stopped' || runtimeManager.hasUnfinishedTasks?.(codingAgentsId)) {
+                if (codingAgentBlocker(codingAgentsId)) {
                     return sendError(res, 409, 'stop the robot workstation and tasks before changing coding agents');
                 }
                 const body = await readJsonBody(req);
