@@ -509,10 +509,11 @@ export async function fetchOptionalText(url) {
     return response.text();
 }
 
-// Quoted strings and unquoted url() values are matched whole, so a comment
-// marker inside them is kept; only real comments reach the replacement.
-const CSS_COMMENTS_AND_LITERALS = /"(?:[^"\\\n\r\f]|\\[\s\S])*"?|'(?:[^'\\\n\r\f]|\\[\s\S])*'?|\burl\(\s*[^\s"'()][^)]*\)?|\/\*[\s\S]*?(?:\*\/|$)/gi;
-const CSS_NAME_CHARACTER = /[\w\-\u0080-￿]/;
+// Escapes, quoted strings and unquoted url() values are matched whole, so a
+// comment marker inside them is kept; only real comments reach the
+// replacement. Comments written back to back form a single match.
+const CSS_COMMENTS_AND_LITERALS = /\\[\s\S]|"(?:[^"\\\n\r\f]|\\[\s\S])*"?|'(?:[^'\\\n\r\f]|\\[\s\S])*'?|\burl\(\s*(?:[^\s"'()\\]|\\[\s\S])(?:[^)\\]|\\[\s\S])*\)?|(?:\/\*[\s\S]*?(?:\*\/|$))+/gi;
+const CSS_NAME_CHARACTER = /[\w-]|[^\x00-\x7f]/;
 
 // Removes comments before selectors are scoped: a comment left in a selector
 // would hide a leading tag or :host and could carry commas or braces into it.

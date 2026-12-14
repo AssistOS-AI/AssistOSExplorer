@@ -54,6 +54,7 @@ test('scopeCssToComponent keeps declarations around a comment inside a declarati
         ':host .tabs {',
         '    display: flex; /* was: block } .tabs { */',
         '    margin: 0/* no top margin */auto;',
+        '    padding: 0/* top *//* bottom */4px;',
         '    gap: 8px;',
         '}',
         ':host .tab { padding: 4px; }',
@@ -61,7 +62,23 @@ test('scopeCssToComponent keeps declarations around a comment inside a declarati
 
     assert.equal(
         scope(css),
-        'sm-page .tabs { display: flex; margin: 0 auto; gap: 8px; } sm-page .tab { padding: 4px; }',
+        'sm-page .tabs { display: flex; margin: 0 auto; padding: 0 4px; gap: 8px; } sm-page .tab { padding: 4px; }',
+    );
+});
+
+test('scopeCssToComponent output for a comment-free stylesheet with escapes is unchanged by comment removal', () => {
+    const css = [
+        ".it\\'s { content: '/*'; }",
+        '.w\\/* { color: red; }',
+        '.icon { background: url(a\\)/*b*/c.png); }',
+        '.c\\"d { color: blue; }',
+    ].join('\n');
+
+    // The exact output of the scoper before it removed comments (1b156ab4).
+    assert.equal(
+        scopeCssToComponent(css, TAG),
+        " sm-page .it\\'s { content: '/*'; } sm-page .w\\/* { color: red; }"
+            + ' sm-page .icon { background: url(a\\)/*b*/c.png); } sm-page .c\\"d { color: blue; }',
     );
 });
 
