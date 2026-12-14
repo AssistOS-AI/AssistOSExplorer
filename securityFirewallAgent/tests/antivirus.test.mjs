@@ -18,6 +18,7 @@ test('one antivirus invocation attributes findings to each attachment', async ()
         ].join('\n') };
     });
     assert.equal(calls, 1);
+    assert.equal(findings.get(files[4]).detail, 'antivirus-limit');
     assert.deepEqual(files.map(file => findings.get(file)?.reason),
         [undefined, 'macros', 'password-protected', 'malware', 'inspection-incomplete']);
     assert.equal((await inspectAntivirus([], () => assert.fail('Unexpected scan'))).size, 0);

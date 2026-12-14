@@ -8,7 +8,7 @@ const exec = promisify(execFile);
 const checkOptions = { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
 const result = (state, reason) => ({ state, reason });
 const rejected = reason => result('rejected', reason);
-const review = reason => result('review', reason);
+const review = (reason, detail) => ({ state: 'review', reason, ...(detail && { detail }) });
 
 // Reports contain only codes. Parser diagnostics can contain user-controlled data.
 async function command(program, args) {
@@ -22,7 +22,7 @@ async function command(program, args) {
 function antivirusFinding(signature) {
     if (/^Heuristics\.Encrypted\./i.test(signature)) return rejected('password-protected');
     if (/^Heuristics\.OLE2\.ContainsMacros/i.test(signature)) return rejected('macros');
-    if (/^Heuristics\.Limits\.Exceeded/i.test(signature)) return review('inspection-incomplete');
+    if (/^Heuristics\.Limits\.Exceeded/i.test(signature)) return review('inspection-incomplete', 'antivirus-limit');
     return rejected('malware');
 }
 
@@ -90,9 +90,9 @@ export async function inspectFile(file, format) {
     if (security) return [security];
     if (format === 'pdf') {
         const text = await readPdfText(file, checkOptions.maxBuffer);
-        return text === null ? [review('inspection-incomplete')] : editorialSignals(text);
+        return text === null ? [review('inspection-incomplete', 'pdf-text-unavailable')] : editorialSignals(text);
     }
     if (format !== 'docx') return [];
     const text = await readOfficeText(file, checkOptions.maxBuffer);
-    return text === null ? [review('inspection-incomplete')] : editorialSignals(text);
+    return text === null ? [review('inspection-incomplete', 'word-text-unavailable')] : editorialSignals(text);
 }

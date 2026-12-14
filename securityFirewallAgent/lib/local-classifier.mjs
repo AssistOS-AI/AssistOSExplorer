@@ -35,6 +35,13 @@ function ranked(labels, scores, expected) {
     return labels.map((label, index) => ({ label, score: scores[index] })).sort((a, b) => b.score - a.score);
 }
 
+const reviewThreshold = 0.35;
+const explicitCategoryThreshold = 0.55;
+
+export function requiresTextReview(score, dominant) {
+    return score >= explicitCategoryThreshold || (score >= reviewThreshold && dominant);
+}
+
 export async function classifyText(input, model = classifier) {
     if (!input.trim()) return null;
     const predict = await model('text');
@@ -47,21 +54,25 @@ export async function classifyText(input, model = classifier) {
         const text = input.slice(start, end).toWellFormed();
         if (!text.trim()) continue;
         const tokens = predict.tokenizer(text, { truncation: false }).input_ids.size;
-        if (tokens > 430) return { reason: 'classification-uncertain', range: { start, end } };
+        if (tokens > 430) return { reason: 'classification-uncertain', detail: 'text-window-too-large', range: { start, end } };
         const inputs = predict.tokenizer(hypotheses.map(() => text), { text_pair: hypotheses, padding: true, truncation: false });
         const { logits } = await predict.model(inputs);
         const rows = logits.tolist();
         if (rows.length !== hypotheses.length || !rows.every(row => row.length === 3 && row.every(Number.isFinite))
             || ![0, 1, 2].includes(entailment)) throw Error('Invalid text classifier output');
-        const scores = rows.map(row => {
-            const weights = row.map(value => Math.exp(value - Math.max(...row)));
-            return weights[entailment] / weights.reduce((sum, value) => sum + value, 0);
-        });
-        const score = Math.max(...scores);
-        if (score >= 0.25) {
-            const reason = score >= 0.55 ? categories[scores.indexOf(score)][0] : 'classification-uncertain';
-            return { reason, range: { start, end } };
+        let finding;
+        for (const [index, row] of rows.entries()) {
+            const maximum = Math.max(...row);
+            const weights = row.map(value => Math.exp(value - maximum));
+            const score = weights[entailment] / weights.reduce((sum, value) => sum + value, 0);
+            const dominant = row.every((value, i) => i === entailment || value < row[entailment]);
+            if (!requiresTextReview(score, dominant) || (finding && score <= finding.score)) continue;
+            const category = categories[index][0];
+            finding = score >= explicitCategoryThreshold
+                ? { reason: category, score }
+                : { reason: 'classification-uncertain', detail: 'uncertain-text-score', category, score };
         }
+        if (finding) return { ...finding, range: { start, end } };
         if (end === input.length) break;
     }
     return null;
@@ -76,5 +87,6 @@ export async function classifyImage(image, model = classifier) {
     const unsafe = result.find(item => !ordinaryImages.includes(item.label));
     if (normal.score - unsafe.score >= 0.18) return null;
     const label = Object.keys(imageLabels).find(key => imageLabels[key] === unsafe.label);
-    return { reason: unsafe.score - normal.score >= 0.20 ? label : 'visual-review-required' };
+    return unsafe.score - normal.score >= 0.20 ? { reason: label }
+        : { reason: 'visual-review-required', detail: 'uncertain-image-score', category: label };
 }

@@ -25,6 +25,10 @@ The [technical inspection](lib/inspect.mjs) validates the file format and scans 
 
 The [editorial classification](lib/classify-intake.mjs) uses multilingual MiniLM for text and CLIP for images. PDF pages can supply extracted text and rendered page images. DOCX supplies extracted text and embedded images, and uploaded covers are inspected directly. Classifiers flag possible issues, such as explicit imagery or graphic violence. A flag can include a field and text range, or an attachment index and page number. Image and text models are loaded from the image and inference runs on the CPU. [Classifier implementation](lib/local-classifier.mjs)
 
+MiniLM evaluates overlapping text windows of up to 800 UTF-16 code units, advancing by 600. Each category is assessed independently. Below 0.35 the text score alone does not trigger review. From 0.35 up to 0.55 (exclusive), review requires entailment to exceed both neutral and contradiction strictly. This finding carries an uncertainty marker. At 0.55 or above, review is mandatory. The first matching window reports the highest qualifying category. Technical checks, phrase matching and image classification remain independent. These are application thresholds, and the score is not a calibrated probability of a policy violation. The matching window identifies the text assessed as a whole. It cannot identify a particular word as the cause.
+
+For DOCX the offsets refer to extracted text, and for PDF they refer to text on the indicated page. The private scan result carries the matching window until the application removes the scan input. ScriptaHub presents it as plain text in the administrator review queue and omits the excerpt from notifications, flow reports and rejection receipts.
+
 | Result | What happens |
 | --- | --- |
 | `pending` | The scan is queued or running. An unfinished ScriptaHub request stays in quarantine while other requests can advance. |

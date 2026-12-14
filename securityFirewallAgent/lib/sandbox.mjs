@@ -36,12 +36,12 @@ export async function scanInSandbox(directory, { expectedDigest } = {}) {
         const { fields, files } = JSON.parse(await fs.readFile(path.join(directory, 'input.json'), 'utf8'));
         const findings = [
             ...Object.keys(fields).filter(field => fields[field].trim())
-                .map(field => ({ field, state: 'review', reason: 'classification-uncertain' })),
-            ...files.map((_, index) => ({ index, state: 'review', reason: 'visual-review-required' })),
+                .map(field => ({ field, state: 'review', reason: 'classification-uncertain', detail: 'classifier-unavailable' })),
+            ...files.map((_, index) => ({ index, state: 'review', reason: 'visual-review-required', detail: 'classifier-unavailable' })),
         ];
         editorial = { findings, state: findings.length ? 'review' : 'passed' };
     }
-    const findings = [...new Map([...editorial.findings, ...technical.findings]
+    const findings = [...new Map([...technical.findings, ...editorial.findings]
         .map(finding => [JSON.stringify([finding.field, finding.index, finding.reason]), finding])).values()];
     return { state: findings.length ? 'review' : 'passed', findings, pendingChecks: [] };
 }
