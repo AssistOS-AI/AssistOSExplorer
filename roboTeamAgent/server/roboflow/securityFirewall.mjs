@@ -78,6 +78,8 @@ export class WorkflowSecurityFirewall {
             if (result.state !== 'passed') return result;
         }
         let deferred = 0;
+        let awaitingReview = 0;
+        const reviewItems = [];
         if (flow.securityFirewallInput) {
             let after;
             do {
@@ -86,13 +88,32 @@ export class WorkflowSecurityFirewall {
                 if (response.state !== 'passed' || (response.cursor && (!quarantineId.test(response.cursor) || after && response.cursor <= after))) {
                     return { state: 'unavailable' };
                 }
-                const count = response.deferred ?? 0;
-                if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(deferred + count)) return { state: 'unavailable' };
-                deferred += count;
+                const pending = response.deferred ?? 0;
+                const review = response.awaitingReview ?? 0;
+                if (![pending, review, deferred + pending, awaitingReview + review].every(
+                    count => Number.isSafeInteger(count) && count >= 0
+                )) return { state: 'unavailable' };
+                deferred += pending;
+                awaitingReview += review;
+                if (Array.isArray(response.reviewItems)) {
+                    for (const item of response.reviewItems) {
+                        if (!quarantineId.test(item?.submissionId) || !Array.isArray(item.findings)) continue;
+                        const findings = item.findings.flatMap(finding => typeof finding?.message === 'string' ? [{
+                            message: finding.message,
+                            ...(typeof finding.field === 'string' && { field: finding.field }),
+                            ...(Number.isSafeInteger(finding.index) && { index: finding.index }),
+                            ...(Number.isSafeInteger(finding.page) && { page: finding.page })
+                        }] : []);
+                        if (!findings.length) continue;
+                        reviewItems.push({ submissionId: item.submissionId, createdAt: item.createdAt,
+                            state: item.state === 'rejected' ? 'rejected' : 'review', kind: item.kind, findings });
+                    }
+                }
                 after = response.cursor;
             } while (after);
         }
-        return { state: 'passed', ...(deferred > 0 && { deferred }) };
+        return { state: 'passed', ...(deferred > 0 && { deferred }), ...(awaitingReview > 0 && { awaitingReview }),
+            ...(reviewItems.length && { reviewItems }) };
     }
 
     async inspectObjective(quarantine) {

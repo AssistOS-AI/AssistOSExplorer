@@ -757,7 +757,7 @@ export function createRoboTeamServer(options) {
                 const flow = url.searchParams.get('flow');
                 const instance = url.searchParams.get('instance');
                 if (!roboflow || !/^flow_[a-f0-9]{24}$/.test(flow || '') || !/^inv_[a-f0-9]{24}$/.test(instance || '')) return sendError(res, 400, 'Invalid summary context');
-                return sendJson(res, 200, await workflowSummaries(roboflow, flow, instance));
+                return sendJson(res, 200, await workflowSummaries(roboflow, flow, instance, req[ACCESS]?.canAdmin === true));
             }
             if (pathname === '/api/required-skills' && req.method === 'GET') {
                 const skill = await requiredHumanReportSkill(skillsets);

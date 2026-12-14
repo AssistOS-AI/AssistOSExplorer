@@ -431,7 +431,7 @@ export class RoboFlowService {
         }
         if (result.state === 'passed') {
             const edge = flow.graph.edges.find(edge => edge.sourceTaskId === securityFirewallNodeId);
-            return this._advance(flow.id, instance.id, edge, null, { deferred: result.deferred });
+            return this._advance(flow.id, instance.id, edge, null, result);
         }
         if (result.state === 'review') {
             await this.store.update(flow.id, current => {
@@ -735,11 +735,16 @@ export class RoboFlowService {
         }
         await this._advance(flow.id, instance.id, edge, plan);
     }
-    async _advance(id, instanceId, edge, plan = null, { deferred = 0 } = {}) {
+    async _advance(id, instanceId, edge, plan = null, { deferred = 0, awaitingReview = 0, reviewItems = [] } = {}) {
         await this.store.update(id, current => {
             const visit = current.instances.find(item => item.id === instanceId);
             visit.state = 'completed'; visit.endedAt = new Date().toISOString(); visit.nextEdgeId = edge?.id || null;
             if (deferred > 0) visit.securityFirewallDeferred = deferred;
+            if (awaitingReview > 0) visit.securityFirewallAwaitingReview = awaitingReview;
+            if (reviewItems.length) {
+                visit.securityFirewallRejected = reviewItems.filter(item => item.state === 'rejected').length;
+                current.securityFirewallIntakeReviewItems = reviewItems.map(item => ({ ...item, instanceId }));
+            }
             delete visit.systemRecovery;
             if (edge) {
                 const next = this._instance(edge.targetTaskId, current.instances.length);
@@ -804,7 +809,7 @@ export class RoboFlowService {
     }
     async listFlows({ folder } = {}) {
         return (await this.store.list()).filter(flow => !folder || flow.folder === folder)
-            .map(({ quarantine, securityFirewallReviewRanges, ...flow }) => flow);
+            .map(({ quarantine, securityFirewallReviewRanges, securityFirewallIntakeReviewItems, ...flow }) => flow);
     }
     async requestHumanInput(runtimeTaskId, input) {
         const binding = this.bindings.get(runtimeTaskId);
@@ -882,6 +887,7 @@ export class RoboFlowService {
         }
         delete flow.quarantine;
         delete flow.securityFirewallReviewRanges;
+        delete flow.securityFirewallIntakeReviewItems;
         return flow;
     }
     subscribeFlow(id, listener) {

@@ -1617,7 +1617,12 @@ test('securityFirewall records deferred queue items across cursors and still dis
         assert.equal(agent, 'scriptahubAgent');
         assert.equal(tool, 'workflow_intake_admit');
         const index = calls.push(input.after) - 1;
-        return { state: 'passed', cursor: cursors[index], deferred: [1, 2, 0][index] };
+        return { state: 'passed', cursor: cursors[index], deferred: [1, 2, 0][index], awaitingReview: [0, 1, 2][index],
+            reviewItems: index === 0 ? [{ submissionId: cursors[0], state: 'rejected', kind: 'manuscript',
+                findings: [{ index: 0, fileName: 'one.pdf', message: 'Password protected' },
+                    { index: 1, fileName: '<two>.pdf', message: 'Embedded files' }] }]
+                : index === 1 ? [{ submissionId: cursors[1], state: 'review', title: 'Review title',
+                    findings: [{ field: 'titles', message: 'Inconclusive classification' }] }] : [] };
     } });
     const securityFirewallInput = { agent: 'scriptahubAgent', queue: 'add-books' };
     const created = await f.service.createWorkflow({ ...graph(), securityFirewallInput });
@@ -1630,6 +1635,18 @@ test('securityFirewall records deferred queue items across cursors and still dis
     const { instances } = await f.service.getFlow(flow.id);
     assert.equal(instances[0].state, 'completed');
     assert.equal(instances[0].securityFirewallDeferred, 3);
+    assert.equal(instances[0].securityFirewallAwaitingReview, 3);
+    assert.equal(instances[0].securityFirewallRejected, 1);
+    const { firewallSummaries } = await import('../server/roboflow/securityFirewall-report.mjs');
+    const stored = await f.service.store.get(flow.id);
+    assert.doesNotMatch(JSON.stringify(stored.securityFirewallIntakeReviewItems), /one[.]pdf|two[.]pdf|Review title/);
+    const report = admin => firewallSummaries(stored, instances[0], admin);
+    assert.doesNotMatch(JSON.stringify(await report(false)), /one.pdf|Review title/);
+    const { summaries } = await report(true);
+    assert.ok(summaries.every(item => item.plainText));
+    assert.match(summaries.at(-2).text, /Rejected.*Manuscript.*Attachment 1 · Password protected.*Attachment 2 · Embedded files/s);
+    assert.match(summaries.at(-1).text, /Needs review · Submission.*22222222-2222-4222-8222-222222222222.*titles · Inconclusive classification/s);
+    assert.doesNotMatch(JSON.stringify(await f.service.getFlow(flow.id)), /one.pdf|Review title/);
     assert.equal(f.started.length, 1);
 });
 

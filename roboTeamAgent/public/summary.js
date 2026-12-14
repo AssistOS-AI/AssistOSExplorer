@@ -16,10 +16,13 @@ async function load() {
         const { summaries, active } = await response.json();
         const signature = JSON.stringify(summaries);
         if (signature !== last) {
-            list.replaceChildren(...summaries.map(({ text }) => {
+            list.replaceChildren(...summaries.map(({ text, plainText }) => {
                 const item = document.createElement('li');
                 item.className = 'wa-log-markdown';
-                renderLogMarkdown(item, text);
+                if (plainText) {
+                    item.style.whiteSpace = 'pre-wrap';
+                    item.textContent = text;
+                } else renderLogMarkdown(item, text);
                 return item;
             }));
             last = signature;

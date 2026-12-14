@@ -1,3 +1,5 @@
+import { firewallSummaries } from './roboflow/securityFirewall-report.mjs';
+import { securityFirewallNodeId } from './roboflow/securityFirewall-state.mjs';
 import { withLock } from './roboflow/storage.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -55,12 +57,16 @@ export async function conversationSummaries(robotStore, workspaceRoot, sessionId
     return { summaries, active: session.messages.some(message => message.status === 'pending') };
 }
 
-export async function workflowSummaries(service, flowId, instanceId) {
+export async function workflowSummaries(service, flowId, instanceId, canAdmin = false) {
     // Share the runtime event queue so migration cannot race with output appends.
     return service._serialize(flowId, () => withLock(`summary-output:${flowId}:${instanceId}`, async () => {
         let flow = await service.store.get(flowId);
         let instance = flow?.instances.find(entry => entry.id === instanceId);
         if (!instance) throw missing();
+        if (instance.taskId === securityFirewallNodeId && (instance.securityFirewallDeferred ||
+            instance.securityFirewallAwaitingReview || instance.securityFirewallRejected)) {
+            return firewallSummaries(flow, instance, canAdmin);
+        }
         if (!instance.summaryOutputs?.result) {
             const outputs = { ...instance.summaryOutputs, result: { version: 1, ranges: [], state: {} } };
             // Historical raw logs do not distinguish assistant text from tool output.

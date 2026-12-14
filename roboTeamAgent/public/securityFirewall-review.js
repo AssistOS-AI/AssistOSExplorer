@@ -53,18 +53,28 @@ export function showSecurityFirewallReview(flow, anchor, element, request, refre
 }
 
 export function showSecurityFirewallDeferred(flow, anchor, element) {
-    const count = flow.instances.find(instance => instance.securityFirewallDeferred)?.securityFirewallDeferred;
+    const step = flow.instances.find(instance => instance.securityFirewallDeferred || instance.securityFirewallAwaitingReview || instance.securityFirewallRejected);
+    const count = step?.securityFirewallDeferred ?? 0;
+    const review = step?.securityFirewallAwaitingReview ?? 0;
+    const rejected = step?.securityFirewallRejected ?? 0;
     let notice = anchor.parentElement.querySelector('[data-security-firewall-deferred]');
-    if (!count) { notice?.remove(); return; }
+    if (!count && !review && !rejected) { notice?.remove(); return; }
     if (!notice) {
-        notice = element('p');
+        notice = element('div');
         notice.className = 'message';
         notice.dataset.securityFirewallDeferred = '';
         notice.setAttribute('role', 'status');
         anchor.after(notice);
     }
-    const text = count === 1
+    const messages = [];
+    if (count) messages.push(count === 1
         ? 'One submission is still waiting for a security check. It can be checked on the next run.'
-        : `${count} submissions are still waiting for a security check. They can be checked on the next run.`;
+        : `${count} submissions are still waiting for a security check. They can be checked on the next run.`);
+    if (review) messages.push(review === 1
+        ? 'One submission needs an administrator’s review in the source application before a workflow can process it.'
+        : `${review} submissions need an administrator’s review in the source application before a workflow can process them.`);
+    if (rejected) messages.push(rejected === 1 ? 'One submission was rejected.' : `${rejected} submissions were rejected.`);
+    if ((review || rejected) && flow.canReviewSecurityFirewall) messages.push('See the securityFirewall human-report for details.');
+    const text = messages.join(' ');
     if (notice.textContent !== text) notice.textContent = text;
 }
