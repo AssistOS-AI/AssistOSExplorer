@@ -1554,6 +1554,11 @@ jobs:
             ploinky_locked profile qa
           fi
           if [ "$GRAPH_UP" = false ]; then
+            # An older running Explorer can lack the manifest entry that enables the monitor.
+            # Start keeps existing checkouts, so refresh that manifest before waiting for the new agent.
+            if [ "$BOX_STATE" = present ] && grep -qx 'explorer running' <<< "$STATUS_STATES" && ! grep -q '^securityMonitorAgent ' <<< "$STATUS_STATES"; then
+              ploinky_locked update repo AchillesIDE
+            fi
             # `ploinky var` needs a Box, and only `start` accepts the port; a Box created by `var` would take
             # 8080, which Soul Gateway owns on this host. So the first start runs before the values are set.
             # A fresh workspace has no publication yet; kept data republishes its kept tunnel.
