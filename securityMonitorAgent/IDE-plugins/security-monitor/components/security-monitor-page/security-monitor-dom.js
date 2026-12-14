@@ -51,11 +51,13 @@ export function agentLabel(ref) {
     return el('span', {}, name.slice(0, split), el('span', { className: 'sm-agent-name', text: name.slice(split) }));
 }
 
-// A label/value list for one record. Values are plain text; an empty value shows a dash.
+// A label/value list for one record. Values are plain text; an empty value shows a dash. An entry marked `{ id: true }`
+// (a path, fingerprint or container name) is drawn in monospace and shown whole. Agent text never goes into an attribute.
 export function factList(entries, className = 'sm-facts') {
     const list = el('dl', { className });
-    for (const [label, value] of entries) {
-        list.append(el('dt', { text: label }), el('dd', { text: value === '' || value === null || value === undefined ? '—' : value }));
+    for (const [label, value, { id = false } = {}] of entries) {
+        const empty = value === '' || value === null || value === undefined;
+        list.append(el('dt', { text: label }), el('dd', { className: id && !empty ? 'sm-id' : undefined, text: empty ? '—' : value }));
     }
     return list;
 }

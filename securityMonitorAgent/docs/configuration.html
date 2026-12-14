@@ -32,7 +32,7 @@
 <tr><td><code>ai.dailyBudget</code></td><td>200</td><td>Integer from 0 to 100,000.</td></tr>
 <tr><td><code>privateHomeScan</code></td><td>Off for every agent</td><td>A map of agent reference to true or false. It patches only the agents it names, and the resulting list is sent to Ploinky. At most 512 entries.</td></tr>
 </tbody></table></div>
-      <p>Per agent, an administrator sets the monitoring switch, the mode (strict or relaxed), the rule exceptions (R1 to R10, <code>memory-executable</code>, <code>cmdline-over-limit</code>, <code>arguments-rewritten</code>) and the R6 switch.</p>
+      <p>Per agent, an administrator sets the monitoring switch, the mode (strict or relaxed), the rule exceptions (R1 to R10, <code>memory-executable</code>, <code>cmdline-over-limit</code>, <code>arguments-rewritten</code>) and the R6 switch. On the Agents tab, switching monitoring off asks for confirmation first; a change of mode or exceptions is sent with the row's Save changes button, which appears once the row has been edited.</p>
       <h2>Retention and size limits</h2>
       <div class="table-wrap"><table><thead><tr><th>Data</th><th>Retention</th></tr></thead><tbody>
 <tr><td>Per-agent switch, mode, exceptions and learning state</td><td>Permanent.</td></tr>

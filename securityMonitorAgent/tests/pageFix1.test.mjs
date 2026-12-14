@@ -187,13 +187,13 @@ test('M3: the Ploinky row offers exceptions and "Learn again", and still has no 
     const ploinky = env.row('ploinky');
     assert.equal(ploinky.byRole('switch'), null);
     assert.equal(ploinky.find((element) => element.tagName === 'select'), null, 'no mode');
-    assert.deepEqual(ploinky.querySelectorAll('button').map((button) => button.textContent).sort(), ['Learn again', 'Save exceptions']);
+    assert.deepEqual(ploinky.querySelectorAll('button').map((button) => button.textContent).sort(), ['Learn again', 'Save changes']);
     const boxes = ploinky.querySelectorAll('input');
     assert.equal(boxes.length, 13);
     assert.equal(boxes[1].checked, true, 'R2 is shown as the exception it is');
     boxes[3].checked = true;
     await boxes[3].fire('change');
-    await ploinky.byText('button', 'Save exceptions').click();
+    await ploinky.byText('button', 'Save changes').click();
     await flush();
     await env.row('ploinky').byText('button', 'Learn again').click();
     await flush();
@@ -213,7 +213,7 @@ test('M4: an R6 box the administrator unticked stays unticked when the row is dr
     env.view.render();
     assert.equal(r6().checked, false, 'a redraw does not undo the unsaved choice');
     git = env.row('AchillesIDE/gitAgent');
-    await git.byText('button', 'Save mode and exceptions').click();
+    await git.byText('button', 'Save changes').click();
     await flush();
     const sent = env.calls.find(([name]) => name === 'security_monitor_agent_mode_set')[1];
     assert.deepEqual([sent.exceptions.includes('R6'), sent.r6Enabled], [false, true]);

@@ -21,6 +21,12 @@ function role(root, name) {
     return root.querySelector(`[data-role="${name}"]`);
 }
 
+// Scan facts with the fingerprint and rule set drawn as identifiers.
+const SCAN_ID_LABELS = new Set(['SHA-256', 'Rule set']);
+function scanIdFacts(scan) {
+    return scanFacts(scan).map(([label, value]) => (SCAN_ID_LABELS.has(label) ? [label, value, { id: true }] : [label, value]));
+}
+
 function severityBadge(severity) {
     const level = /^(high|medium|low)$/.test(severity) ? severity : 'unknown';
     return el('span', { className: `status-badge sm-severity-${level}`, text: severity || '—' });
@@ -141,6 +147,7 @@ export class SecurityMonitorFindings {
             } else {
                 for (const row of [...this.rows.children]) if (row !== this.detailRow) row.remove();
             }
+            this.detailRow.className = `sm-detail-row${this.findings[index].severity === 'high' ? ' sm-detail-high' : ''}`;
             this.detailRow.before(...rows.slice(0, index + 1));
             this.rows.append(...rows.slice(index + 1));
         }
@@ -219,9 +226,10 @@ export class SecurityMonitorFindings {
         clear(this.detail,
             this.header(finding),
             this.overview(finding),
-            this.programSection(finding),
             this.commandSection(finding.program.cmd),
-            this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanFacts),
+            this.programSection(finding),
+            this.runtimeSection(finding),
+            this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanIdFacts),
             this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. The AI second opinion is off until a model is chosen in Settings, and it only covers unclear findings.'),
             this.notesSection(finding),
             this.stopSection(finding));
@@ -233,38 +241,39 @@ export class SecurityMonitorFindings {
         }
     }
 
+    // The toolbar of the expanded finding: its actions, then Close. The state is in the summary below.
     header(finding) {
         return el('section', { className: 'sm-detail-head' },
             el('h2', { className: 'sm-visually-hidden', text: finding.title || 'Finding' }),
-            el('span', { className: 'status-badge', text: finding.status || '—' }),
             this.actions(finding),
             button('Close', () => this.close(), { attrs: { 'aria-label': 'Close finding details' } }));
     }
 
+    // One line of the facts an administrator reads first, drawn as a strip of label-over-value cells.
     overview(finding) {
-        const { owner } = finding;
-        return el('section', { className: 'sm-section', data: { section: 'overview' } },
-            el('h3', { text: 'Overview' }),
+        return el('section', { className: 'sm-section sm-overview', data: { section: 'overview' } },
+            el('h3', { className: 'sm-visually-hidden', text: 'Overview' }),
             factList([
+                ['Status', FILTER_LABELS[finding.status] || finding.status],
                 ['Rule', finding.rule],
-                ['Agent', agentDisplayName(finding.agent)],
+                ['Times seen', String(finding.count)],
                 ['First seen', formatTime(finding.firstAt)],
                 ['Last seen', formatTime(finding.lastAt)],
-                ['Times seen', String(finding.count)],
-                ['Container', owner.container],
-                ['Instance', owner.instance],
-                ['Image', owner.imageRef],
-            ]));
+            ], 'sm-facts sm-stats'));
     }
 
     programSection(finding) {
         const { program } = finding;
         const file = (label, facts) => {
             if (!facts.path && !facts.pathWithheld && !facts.sha256 && !facts.unavailable && !facts.status) return null;
-            const fingerprint = facts.sha256 || (facts.unavailable ? `not available (${facts.unavailable}${facts.unavailableReason ? `: ${facts.unavailableReason}` : ''})` : '—');
+            // A script the monitor looked for and did not find is one line, not three empty ones.
+            if (label === 'Script' && facts.status === 'none' && !facts.path && !facts.pathWithheld && !facts.sha256 && !facts.unavailable) {
+                return [['Script', 'none found']];
+            }
+            const fingerprint = facts.sha256 || (facts.unavailable ? `not available (${facts.unavailable}${facts.unavailableReason ? `: ${facts.unavailableReason}` : ''})` : '');
             return [
-                [`${label} file`, facts.path || (facts.pathWithheld ? 'path withheld by Ploinky' : '—')],
-                [`${label} SHA-256`, fingerprint],
+                [`${label} file`, facts.path || (facts.pathWithheld ? 'path withheld by Ploinky' : ''), { id: Boolean(facts.path) }],
+                [`${label} SHA-256`, fingerprint, { id: Boolean(facts.sha256) }],
                 ...(facts.location ? [[`${label} location`, facts.location]] : []),
                 ...(facts.deleted ? [[`${label} state`, 'deleted from disk while running']] : []),
                 ...(facts.memory ? [[`${label} state`, 'runs from a memory file']] : []),
@@ -279,6 +288,19 @@ export class SecurityMonitorFindings {
                 ['Process', program.pid === null ? '' : `pid ${program.pid}${program.uid ? `, uid ${program.uid}` : ''}`],
                 ['Started from', [program.origin, program.nested ? 'nested container' : ''].filter(Boolean).join(', ')],
                 ...files,
+            ]));
+    }
+
+    // Where the program ran: the agent and the container, instance and image it belongs to.
+    runtimeSection(finding) {
+        const { owner } = finding;
+        return el('section', { className: 'sm-section', data: { section: 'runtime' } },
+            el('h3', { text: 'Runtime' }),
+            factList([
+                ['Agent', agentDisplayName(finding.agent)],
+                ['Container', owner.container, { id: true }],
+                ['Instance', owner.instance, { id: true }],
+                ['Image', owner.imageRef, { id: true }],
             ]));
     }
 
@@ -301,7 +323,8 @@ export class SecurityMonitorFindings {
     notesSection(finding) {
         const draft = this.drafts.get(finding.id) || '';
         const area = el('textarea', {
-            className: 'form-input sm-note-input', value: draft, rows: 3, attrs: { 'aria-label': 'New note', maxlength: NOTE_MAX_LENGTH },
+            className: 'form-input sm-note-input', value: draft, rows: 2,
+            attrs: { 'aria-label': 'New note', maxlength: NOTE_MAX_LENGTH, placeholder: 'Add a note for other administrators' },
             on: { input: () => this.drafts.set(finding.id, area.value) },
         });
         return el('section', { className: 'sm-section', data: { section: 'notes' } },
@@ -310,9 +333,10 @@ export class SecurityMonitorFindings {
                 ? el('ul', { className: 'sm-notes' }, finding.notes.map((note) => el('li', {},
                     el('span', { className: 'sm-sub', text: `${formatTime(note.at)}${note.by ? ` · ${note.by}` : ''}` }),
                     el('span', { text: note.text }))))
-                : el('p', { className: 'sm-hint', text: 'No notes.' }),
+                : el('p', { className: 'sm-hint', text: 'No notes yet.' }),
             area,
-            button('Add note', () => this.addNote(finding, area), { disabled: this.busy.has(finding.id) }));
+            el('p', { className: 'sm-actions sm-note-actions' },
+                button('Add note', () => this.addNote(finding, area), { disabled: this.busy.has(finding.id) })));
     }
 
     actions(finding) {
@@ -353,7 +377,7 @@ export class SecurityMonitorFindings {
     // The stop button (plan 4.4). The explanation for a missing button is part of the page, not a tooltip.
     stopSection(finding) {
         const eligibility = stopEligibility(finding);
-        const section = el('section', { className: 'sm-section sm-stop', data: { section: 'stop' } }, el('h3', { text: 'Disable agent' }));
+        const section = el('section', { className: 'sm-section sm-stop', data: { section: 'stop' } }, el('h3', { text: 'Stop the agent' }));
         const state = stopState(finding);
         const flow = this.flows.get(finding.id);
         if (state.state === 'unknown') {
@@ -374,6 +398,8 @@ export class SecurityMonitorFindings {
             return section;
         }
         if (state.state === 'disabled' || (state.state === 'recorded' && [STOP_OUTCOMES.staleTarget, STOP_OUTCOMES.instanceGone].includes(state.outcome))) return section;
+        // Only a section that still offers the button, its confirmation or its progress is drawn as a danger area.
+        section.className = 'sm-section sm-stop sm-stop-available';
         if (flow?.state === 'confirm') {
             section.append(
                 el('p', { className: 'sm-warn', text: `This disables ${agentDisplayName(eligibility.body.agentRef)} through Ploinky's Marketplace action. Its service stays down until an administrator enables it again. Nothing is stopped automatically.` }),
@@ -384,6 +410,7 @@ export class SecurityMonitorFindings {
             section.append(el('p', { className: 'sm-hint', text: 'Disabling…' }), button('Disable agent', () => {}, { variant: 'danger', disabled: true }));
         } else {
             if (flow?.message) section.append(el('p', { className: flow.warn ? 'sm-warn' : 'sm-ok', data: { role: 'stop-result' }, text: flow.message }));
+            else section.append(el('p', { className: 'sm-hint', text: 'Disables this agent through Ploinky. It stays down until an administrator enables it again.' }));
             section.append(button('Disable agent', () => this.setFlow(finding.id, { state: 'confirm' }), { variant: 'danger', attrs: { 'data-role': 'stop-button' } }));
         }
         return section;

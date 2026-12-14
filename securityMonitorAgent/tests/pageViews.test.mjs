@@ -36,13 +36,51 @@ test('Agents tab: one row per agent, a Ploinky row without a switch, and "monito
     assert.equal(env.rows.children.at(-1).dataset.kind, 'ploinky', 'Ploinky\'s row comes last');
     assert.equal(row(env, 'ploinky').byRole('switch'), null);
     // Ploinky's row offers its exceptions and "Learn again" (review fix M3), and nothing else: no switch, no mode.
-    assert.deepEqual(row(env, 'ploinky').querySelectorAll('button').map((element) => element.textContent).sort(), ['Learn again', 'Save exceptions']);
+    assert.deepEqual(row(env, 'ploinky').querySelectorAll('button').map((element) => element.textContent).sort(), ['Learn again', 'Save changes']);
     assert.equal(row(env, 'ploinky').find((element) => element.tagName === 'select'), null);
     assert.match(row(env, 'ploinky').textContent, /always watched/);
     assert.equal(row(env, 'AchillesIDE/gitAgent').byRole('off-since').textContent, 'Monitoring off since 2026-12-10 08:00:00 UTC, by <b>alice</b>');
     assert.equal(row(env, 'AchillesIDE/roboWorkAgent').byRole('off-since'), null);
     assert.match(row(env, 'AchillesIDE/roboWorkAgent').textContent, /Learning until 2026-12-12 10:00:00 UTC/);
     assert.match(row(env, 'AchillesIDE/roboWorkAgent').textContent, /12/);
+});
+
+test('Agents tab: the monitoring control is a switch with its state, learning is a badge, and an unknown time says only "Monitoring off"', async (t) => {
+    const agents = [...AGENTS, { agent: 'AchillesIDE/dpuAgent', monitoring: { enabled: false, offBy: 'bob' }, mode: 'strict', exceptions: [], learning: { state: 'learned' }, knownPrograms: 1, lastSeenAt: null }];
+    const env = agentsView(t, async (name) => (name.endsWith('_list') ? { ok: true, agents } : { ok: true }));
+    await env.view.load();
+    const on = row(env, 'AchillesIDE/roboWorkAgent').byRole('switch');
+    const off = row(env, 'AchillesIDE/gitAgent').byRole('switch');
+    assert.deepEqual([on.tagName, on.getAttribute('role'), on.getAttribute('aria-checked'), on.textContent], ['button', 'switch', 'true', 'On']);
+    assert.deepEqual([off.getAttribute('aria-checked'), off.textContent], ['false', 'Off']);
+    const badges = (ref) => row(env, ref).find((element) => element.className.startsWith('status-badge'));
+    assert.deepEqual([badges('AchillesIDE/gitAgent').className, badges('AchillesIDE/gitAgent').textContent], ['status-badge success', 'Learned']);
+    assert.deepEqual([badges('AchillesIDE/roboWorkAgent').className, badges('AchillesIDE/roboWorkAgent').textContent], ['status-badge sm-learning', 'Learning']);
+    assert.equal(row(env, 'AchillesIDE/dpuAgent').byRole('off-since').textContent, 'Monitoring off, by bob', 'no dash for a time the monitor does not know');
+});
+
+test('Agents tab: "Save changes" shows only once a row is edited, and the exception summary names the rules', async (t) => {
+    const env = agentsView(t);
+    await env.view.load();
+    const local = row(env, 'local-llms/local-llm');
+    const save = local.byText('button', 'Save changes');
+    const summary = local.find((element) => element.tagName === 'summary');
+    assert.equal(save.hidden, true, 'nothing to save yet');
+    assert.equal(summary.textContent, 'R6');
+    assert.equal(row(env, 'AchillesIDE/roboWorkAgent').find((element) => element.tagName === 'summary').textContent, 'None');
+    const boxes = local.querySelectorAll('input');
+    boxes[1].checked = true;
+    await boxes[1].fire('change');
+    assert.equal(save.hidden, false, 'an edited exception shows the button');
+    assert.equal(summary.textContent, 'R2, R6');
+    const other = row(env, 'AchillesIDE/roboWorkAgent');
+    const select = other.find((element) => element.tagName === 'select');
+    select.value = 'strict';
+    await select.fire('change');
+    assert.equal(other.byText('button', 'Save changes').hidden, false, 'an edited mode shows the button');
+    env.view.render();
+    assert.equal(row(env, 'local-llms/local-llm').byText('button', 'Save changes').hidden, false, 'a redraw keeps an unsaved row editable');
+    assert.equal(row(env, 'ploinky').byText('button', 'Save changes').hidden, true);
 });
 
 test('Agents tab: switching monitoring off asks first, then calls the tool; switching on needs no confirmation', async (t) => {
@@ -72,7 +110,7 @@ test('Agents tab: mode and rule exceptions, including R6, are saved as one call;
     const select = local.find((element) => element.tagName === 'select');
     select.value = 'strict';
     await select.fire('change');
-    await local.byText('button', 'Save mode and exceptions').click();
+    await local.byText('button', 'Save changes').click();
     await flush();
     await row(env, 'AchillesIDE/roboWorkAgent').byText('button', 'Learn again').click();
     await flush();
@@ -80,7 +118,7 @@ test('Agents tab: mode and rule exceptions, including R6, are saved as one call;
     assert.deepEqual(modeCall[1], { agent: 'local-llms/local-llm', mode: 'strict', exceptions: ['R2'], r6Enabled: true });
     boxes[5].checked = true;
     await boxes[5].fire('change');
-    await local.byText('button', 'Save mode and exceptions').click();
+    await local.byText('button', 'Save changes').click();
     await flush();
     const r6Call = env.calls.filter(([name]) => name === 'security_monitor_agent_mode_set').at(-1);
     assert.deepEqual([r6Call[1].exceptions.includes('R6'), r6Call[1].r6Enabled], [true, false], 'R6 is switched off both ways');

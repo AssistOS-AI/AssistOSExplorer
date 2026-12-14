@@ -117,6 +117,51 @@ async function detailFor(t, overrides) {
     return env;
 }
 
+test('the expanded finding: a summary strip, the runtime apart from the program, identifiers in monospace, a marked High row', async (t) => {
+    const env = await detailFor(t, {});
+    const section = (name) => env.detail.find((element) => element.dataset.section === name);
+    const facts = (name) => {
+        const terms = section(name).find((element) => element.tagName === 'dl').children;
+        return Object.fromEntries(terms.filter((term) => term.tagName === 'dt').map((term) => [term.textContent, terms[terms.indexOf(term) + 1]]));
+    };
+    const order = env.detail.children.map((child) => child.dataset.section || child.className);
+    assert.deepEqual(order, ['sm-detail-head', 'overview', 'command', 'program', 'runtime', 'scan', 'ai', 'notes', 'stop']);
+    const overview = facts('overview');
+    assert.deepEqual(Object.keys(overview), ['Status', 'Rule', 'Times seen', 'First seen', 'Last seen']);
+    assert.equal(overview.Status.textContent, 'Open');
+    assert.match(section('overview').find((element) => element.tagName === 'dl').className, /sm-stats/);
+    assert.equal(env.detail.find((element) => element.className === 'sm-detail-head').find((element) => element.className === 'status-badge'), null, 'the state is in the strip, not among the buttons');
+    const runtime = facts('runtime');
+    assert.deepEqual(Object.keys(runtime), ['Agent', 'Container', 'Instance', 'Image']);
+    for (const name of ['Container', 'Instance', 'Image']) assert.equal(runtime[name].className, 'sm-id', name);
+    assert.equal(runtime.Agent.className, '');
+    const program = facts('program');
+    assert.equal(program['Executable file'].className, 'sm-id');
+    assert.equal(program['Executable SHA-256'].className, 'sm-id');
+    assert.equal(program.Script.textContent, 'none found', 'a script that was not found is one line');
+    assert.equal(program['Script file'], undefined);
+    assert.equal(env.rows.children[1].className, 'sm-detail-row sm-detail-high');
+    assert.match(section('stop').className, /sm-stop-available/);
+});
+
+test('a finding without a stop button gets no stop area, and a low finding no High mark', async (t) => {
+    const env = await detailFor(t, { severity: 'low', agent: 'AchillesIDE/explorer', owner: { ...finding().owner, agent: 'AchillesIDE/explorer' } });
+    const stop = env.detail.find((element) => element.dataset.section === 'stop');
+    assert.doesNotMatch(stop.className, /sm-stop-available/);
+    assert.ok(env.detail.byRole('stop-reason'));
+    assert.equal(env.rows.children[1].className, 'sm-detail-row');
+});
+
+test('a stop that is already done leaves no danger area: there is nothing left to press', async (t) => {
+    const done = { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcomeAt: '2026-12-11T10:30:02Z' };
+    for (const stop of [{ ...done, outcome: 'disabled' }, { ...done, outcome: 'disabled', observed: 'new-instance' }, { ...done, outcome: 'stale_target' }, { ...done, outcome: 'instance_not_found' }]) {
+        const env = await detailFor(t, { stop });
+        const section = env.detail.find((element) => element.dataset.section === 'stop');
+        assert.equal(env.detail.byRole('stop-button'), null, stop.outcome);
+        assert.doesNotMatch(section.className, /sm-stop-available/, `${stop.outcome}${stop.observed ? ' (observed)' : ''}`);
+    }
+});
+
 test('an ordinary agent\'s finding shows the "Disable agent" button', async (t) => {
     const env = await detailFor(t, {});
     assert.ok(env.detail.byRole('stop-button'));
