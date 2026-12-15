@@ -26,20 +26,10 @@ Nothing here has been run. A QA rollout of the monitor itself (the page, the acc
 
 `.github/workflows/deploy-explorer-qa-ploinky.yml`, dispatched from `main` (a workflow's own file is taken from the ref it is dispatched on, so `main` must already hold the Phase 8 edits: `securityMonitorAgent` in `GRAPH_RUNTIMES`, the prune list with `docker.io/assistos/security-monitor`).
 
-| Input | Value | Why |
-| --- | --- | --- |
-| `expected_existing_tunnel_id` | The UUID of the existing dedicated `explorer-qa` tunnel, read from Cloudflare or the last deploy summary. **Not empty.** | An empty value allows the bootstrap, which may create a tunnel and DNS. The workflow then checks the tunnel's account, its ingress rules and the proxied CNAME before it changes anything. |
-| `recreate_box` | `false` | A new Box image is not needed; recreating destroys the Box. |
-| `reset_explorer_checkout` | `false` | It is refused when a Box exists, and nothing here needs it. |
-| `force_cache_probe_failure` | `false` | A negative control for the cache probe. |
-| `create_cache_rules` | `false` | The first creation of the cache rules needs the owner's explicit approval for the zone (D19); the rules already exist. |
-
-An example of the command (the owner runs it; this is not a request to run it):
+The standard deploy has no custom inputs. Verify that the repository variable `EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID` selects the existing dedicated QA tunnel. Keep maintenance and first-time cache-rule setup outside this acceptance run.
 
 ```sh
-gh workflow run deploy-explorer-qa-ploinky.yml --repo AssistOS-AI/AssistOSExplorer --ref main \
-  -f expected_existing_tunnel_id=<observed uuid> -f recreate_box=false -f reset_explorer_checkout=false \
-  -f force_cache_probe_failure=false -f create_cache_rules=false
+gh workflow run deploy-explorer-qa-ploinky.yml --repo AssistOS-AI/AssistOSExplorer --ref main
 ```
 
 Read the workflow at the dispatched revision before dispatching, and check these guards against the file, not against this list:
@@ -52,7 +42,7 @@ Read the workflow at the dispatched revision before dispatching, and check these
 | Runtimes | `GRAPH_RUNTIMES` contains `securityMonitorAgent`, and the awaited runtime count in the readiness step includes it (the run waits for "14 of 14"-style readiness three times in a row; the number grows by the monitor). |
 | Images | The prune lists include `docker.io/assistos/security-monitor` before `deep-proof-agent`. |
 | Disk | The 5 GiB gate. |
-| Cache rules | With `create_cache_rules=false` the workflow maintains only the two existing fixed rule refs and purges only its own hostname. |
+| Cache rules | The workflow maintains only the two existing fixed rule refs and purges only its own hostname. |
 
 Record before the dispatch: the Ploinky commit on the host (`~/.qa-deployment-tools/ploinky`), the Explorer commit of the kept checkout, the digests of the images that run, and the Box's memory. Keep them in a `.txt` file with the run id.
 
@@ -61,7 +51,7 @@ Record before the dispatch: the Ploinky commit on the host (`~/.qa-deployment-to
 | Never |
 | --- |
 | A production target, the skills host, `bizanso.com` as a deploy target, or any host other than the QA host named in the workflow. |
-| `recreate_box`, `reset_explorer_checkout`, `create_cache_rules`, `delete_data`, a destroy, or a bootstrap with an empty `expected_existing_tunnel_id`. |
+| Box recreation, checkout reset, first cache-rule creation, data deletion, a destroy or an unverified tunnel. |
 | Any Cloudflare or DNS change other than what the deploy workflow itself maintains under D19. |
 | Pressing "Disable agent" on QA, stopping or restarting an agent by hand, or editing the Router's policy file or the QA workspace by hand. |
 | A secret, token, session proof or mailbox content in the evidence. |

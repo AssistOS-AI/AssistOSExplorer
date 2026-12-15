@@ -6,32 +6,11 @@ name: Deploy Explorer QA Box (Ploinky commands)
 
 on:
   workflow_dispatch:
+  workflow_call:
     inputs:
-      expected_existing_tunnel_id:
-        description: 'Reuse only this existing dedicated Explorer QA tunnel and its current DNS record. Leave empty to allow bootstrap.'
-        required: false
-        default: ''
+      maintenance:
+        required: true
         type: string
-      force_cache_probe_failure:
-        description: 'T9 negative control. Fail the QA origin cache probe and leave the page rule off.'
-        required: false
-        default: false
-        type: boolean
-      recreate_box:
-        description: 'Destroy and recreate the Box, keeping the data. Needed to pick up a new Box image, which no Ploinky command can detect.'
-        required: false
-        default: false
-        type: boolean
-      reset_explorer_checkout:
-        description: 'Reset the kept AchillesIDE checkout to main in the first start after the unpublished-source check passes. Only when no Box exists, for a kept checkout that the current Ploinky refuses.'
-        required: false
-        default: false
-        type: boolean
-      create_cache_rules:
-        description: 'D19 first creation: create this host''s two cache rules if both are missing. Tick only with Daniel''s approval for this zone.'
-        required: false
-        default: false
-        type: boolean
 
 concurrency:
   group: deploy-explorer-qa
@@ -66,6 +45,23 @@ jobs:
       contents: read
 
     steps:
+      - name: Validate operation and dedicated tunnel
+        env:
+          CALLER_REF: ${{ github.workflow_ref }}
+          MAINTENANCE: ${{ inputs.maintenance }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
+        run: |
+          set -euo pipefail
+          case "${CALLER_REF%@*}:$MAINTENANCE" in
+            "$GITHUB_REPOSITORY/.github/workflows/deploy-explorer-qa-ploinky.yml:") ;;
+            "$GITHUB_REPOSITORY/.github/workflows/cleanup-explorer-qa-images.yml:"recreate|"$GITHUB_REPOSITORY/.github/workflows/cleanup-explorer-qa-images.yml:"reset) ;;
+            *) echo '::error::Unexpected deployment caller or maintenance operation'; exit 1 ;;
+          esac
+          if [[ ! "$EXPECTED_EXISTING_TUNNEL_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || [ "$EXPECTED_EXISTING_TUNNEL_ID" = "$CLOUDFLARE_PROTECTED_SHARED_TUNNEL_ID" ]; then
+            echo '::error::Invalid dedicated Explorer QA tunnel ID'
+            exit 1
+          fi
+
       - name: Check out the workflow tests
         uses: actions/checkout@v4
         with:
@@ -81,7 +77,7 @@ jobs:
 
       - name: Validate GitHub configuration
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           SSH_KEY: ${{ secrets.EXPLORER_QA_SSH_KEY }}
           BIZANSO_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_BIZANSO_DEPLOY_KEY }}
           PROMOTIONSCOUT_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_PROMOTIONSCOUT_DEPLOY_KEY }}
@@ -371,17 +367,11 @@ jobs:
       - name: Disable QA page caching
         id: cache_off
         env:
-          CREATE_CACHE_RULES: ${{ inputs.create_cache_rules }}
           EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN }}
         run: |
           set -euo pipefail
-          case "$CREATE_CACHE_RULES" in
-            true) cache_flags=() ;;
-            false) cache_flags=(--existing-only) ;;
-            *) echo "::error::create_cache_rules must be true or false"; exit 1 ;;
-          esac
-          node .github/scripts/cloudflare-cache-rules.mjs ensure-r1 --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"}
-          node .github/scripts/cloudflare-cache-rules.mjs r2-off --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"}
+          node .github/scripts/cloudflare-cache-rules.mjs ensure-r1 --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only
+          node .github/scripts/cloudflare-cache-rules.mjs r2-off --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only
 
       - name: Prepare SSH key
         env:
@@ -667,7 +657,7 @@ jobs:
         env:
           EXPLORER_QA_LAST_BIZANSO_COMMIT: ${{ vars.EXPLORER_QA_LAST_BIZANSO_COMMIT }}
           EXPLORER_QA_LAST_CSVMAIL_COMMIT: ${{ vars.EXPLORER_QA_LAST_CSVMAIL_COMMIT }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
         run: node .github/scripts/qaPredeploy.mjs check full
 
       - name: Retain the blocked source report
@@ -680,10 +670,10 @@ jobs:
 
       - name: Bootstrap the host and deploy through Ploinky commands
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN }}
-          RECREATE_BOX: ${{ inputs.recreate_box }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RECREATE_BOX: ${{ inputs.maintenance == 'recreate' }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
           QA_USERPERSISTO_GOOGLE_CLIENT_ID: ${{ vars.EXPLORER_QA_USERPERSISTO_GOOGLE_CLIENT_ID }}
           QA_MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}
           QA_MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}
@@ -2190,7 +2180,7 @@ jobs:
       - name: Verify dedicated connector and protected Cloudflare topology
         if: always()
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
@@ -2295,14 +2285,13 @@ jobs:
         id: cache_probe
         env:
           EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN }}
-          QA_CACHE_FORCE_PROBE_FAILURE: ${{ inputs.force_cache_probe_failure }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/qa-cache-router.sh" post
 
       - name: Create summary
         if: always()
         env:
-          RECREATE_BOX: ${{ inputs.recreate_box }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RECREATE_BOX: ${{ inputs.maintenance == 'recreate' }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
         run: |
           {
             echo "## Explorer QA Box Deploy (Ploinky commands)"
@@ -2338,16 +2327,10 @@ jobs:
         id: cache_on
         if: ${{ success() && steps.cache_probe.outputs.verified == 'true' }}
         env:
-          CREATE_CACHE_RULES: ${{ inputs.create_cache_rules }}
           EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN }}
         run: |
           set -euo pipefail
-          case "$CREATE_CACHE_RULES" in
-            true) cache_flags=() ;;
-            false) cache_flags=(--existing-only) ;;
-            *) echo "::error::create_cache_rules must be true or false"; exit 1 ;;
-          esac
-          node .github/scripts/cloudflare-cache-rules.mjs r2-on --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"} --activation-receipt "$RUNNER_TEMP/cache-activation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          node .github/scripts/cloudflare-cache-rules.mjs r2-on --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only --activation-receipt "$RUNNER_TEMP/cache-activation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
 
       - name: Disable QA page caching after a failed initial guard
         if: ${{ always() && (steps.cache_off.outcome == 'failure' || steps.cache_off.outcome == 'cancelled') }}

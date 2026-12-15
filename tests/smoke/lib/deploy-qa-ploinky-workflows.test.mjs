@@ -1387,10 +1387,31 @@ echo done >> "$LOG"
     return { status: result.status, stdout: result.stdout, calls };
 }
 
+test('deploy: operation and dedicated tunnel fail closed before actions', () => {
+    const validation = step(deploy, 'Validate operation and dedicated tunnel');
+    assert.ok(deploy.indexOf(validation) < deploy.indexOf('- name: Check out the workflow tests'));
+    const script = runBlocks(validation)[0];
+    assert.match(deploy, /^on:\n  workflow_dispatch:\n  workflow_call:\n/m);
+    assert.match(validation, /CALLER_REF: \$\{\{ github\.workflow_ref \}\}/);
+    const run = (maintenance, tunnel, caller = 'cleanup-explorer-qa-images') => spawnSync('bash', ['-c', script], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, MAINTENANCE: maintenance, EXPECTED_EXISTING_TUNNEL_ID: tunnel,
+            GITHUB_REPOSITORY: 'AssistOS-AI/AssistOSExplorer',
+            CALLER_REF: `AssistOS-AI/AssistOSExplorer/.github/workflows/${caller}.yml@refs/heads/main`,
+            CLOUDFLARE_PROTECTED_SHARED_TUNNEL_ID: '091c4096-d1c8-4dbc-bb12-0c6357431d96' },
+    });
+    const valid = '12345678-1234-1234-1234-123456789abc';
+    for (const operation of ['recreate', 'reset']) assert.equal(run(operation, valid).status, 0);
+    for (const operation of ['', 'cleanup', 'unknown']) assert.equal(run(operation, valid).status, 1);
+    for (const tunnel of ['', 'bad', '091c4096-d1c8-4dbc-bb12-0c6357431d96']) assert.equal(run('recreate', tunnel).status, 1);
+    assert.equal(run('', valid, 'deploy-explorer-qa-ploinky').status, 0);
+    assert.equal(run('recreate', valid, 'deploy-explorer-qa-ploinky').status, 1);
+    assert.equal(run('reset', valid, 'other').status, 1);
+});
+
 test('deploy: reset_explorer_checkout is an opt-in boolean, validated before anything runs', () => {
-    assert.match(deploy, /\n      reset_explorer_checkout:\n        description: '[^'\n]+'\n        required: false\n        default: false\n        type: boolean\n/);
+    assert.match(deploy, /maintenance:\n        required: true\n        type: string/);
     const body = step(deploy, 'Bootstrap the host and deploy through Ploinky commands');
-    assert.match(body, /RESET_EXPLORER_CHECKOUT: \$\{\{ inputs\.reset_explorer_checkout \}\}/);
+    assert.match(body, /RESET_EXPLORER_CHECKOUT: \$\{\{ inputs\.maintenance == 'reset' \}\}/);
     assert.match(body, /case "\$RESET_EXPLORER_CHECKOUT" in\n\s+true\|false\) ;;\n\s+\*\) echo "::error::reset_explorer_checkout must be true or false"; exit 1 ;;/);
     // Only the first start resets, and only AchillesIDE.
     assert.equal(deploy.split('--reset-repos').length - 1, 1);
@@ -1837,9 +1858,9 @@ test('deploy: existing-only dispatch pins the tunnel, exact ingress and DNS reco
     assert.ok(beforePost.includes('-X POST'));
     assert.ok(bootstrap.indexOf(second) < bootstrap.indexOf('/token"'));
     assert.ok(deploy.indexOf('- name: Validate GitHub configuration') < deploy.indexOf('- name: Disable QA page caching'));
-    assert.match(deploy, /expected_existing_tunnel_id:\n[^\n]*\n\s+required: false\n\s+default: ''\n\s+type: string/);
-    assert.match(step(deploy, 'Validate GitHub configuration'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ inputs.expected_existing_tunnel_id \}\}/);
-    assert.match(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ inputs.expected_existing_tunnel_id \}\}/);
+    assert.match(deploy, /EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID/);
+    assert.match(step(deploy, 'Validate GitHub configuration'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID \}\}/);
+    assert.match(step(deploy, 'Bootstrap the host and deploy through Ploinky commands'), /EXPECTED_EXISTING_TUNNEL_ID: \$\{\{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID \}\}/);
     write('shared', { id: PROTECTED_TUNNEL, name: 'proxies', account_tag: account });
     const shared = [['antigravity', 8001], ['proxy', 8318], ['soul', 8042], ['search', 8043], ['kiro', 8000],
         ['explorer-qa', 8097], ['office-qa', 8082]].map(([host, port]) => ({ hostname: host + '.axiologic.dev', service: 'http://localhost:' + port }));
