@@ -103,8 +103,7 @@ needed to complete that selected task.
   images, `recreate` to replace the Box while keeping data, or `reset` for a kept
   Explorer checkout before the first start with no Box. The two recovery choices
   use the full deploy's source and publication guards. `destroy-explorer-qa-ploinky.yml`
-  keeps QA data unless `delete_data` is checked. `prepare-explorer-qa-firewall.yml`
-  prepares or verifies the published image for a targeted Marketplace restart.
+  keeps QA data unless `delete_data` is checked.
   Follow the procedures in `docs/deploy-explorer-qa.md`. For a running QA Box,
   `update-explorer-qa-ploinky.yml` (no inputs) fast-forwards only the host
   Ploinky checkout and runs `ploinky restart` for the whole workspace.

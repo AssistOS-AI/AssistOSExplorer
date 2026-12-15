@@ -13,7 +13,7 @@ on 2026-10-20, when its host was reinstalled.
 
 Use the tracked workflows below for Explorer QA. Before dispatch, inspect the workflow at the requested revision and verify its exact inputs, target guards, credentials, branch selection, and fallback behavior against the user's requirements. A workflow name or historical successful run is not evidence that its current implementation satisfies those requirements. If an explicit request forbids `--branch-fallback`, do not dispatch a workflow that injects that option; use an authorized direct channel or update and verify the workflow first.
 
-[Update Ploinky and restart Explorer QA](#update-ploinky-and-restart-explorer-qa) refreshes only the Ploinky checkout. `deploy-explorer-qa-ploinky.yml` and `destroy-explorer-qa-ploinky.yml` deploy and destroy the Box through Ploinky commands (see "Ploinky-command workflows"). `deploy-explorer-qa-bizanso.yml` and `deploy-explorer-qa-scriptahub.yml` update one product each inside the running Box (see "Product workflows"). `cleanup-explorer-qa-images.yml` is the [maintenance menu](#image-cleanup). The [firewall workflow](#prepare-the-security-firewall-for-qa) selects the tested image before a Marketplace restart. Each operation that changes QA uses the same `deploy-explorer-qa` concurrency group and host operation lock.
+[Update Ploinky and restart Explorer QA](#update-ploinky-and-restart-explorer-qa) refreshes only the Ploinky checkout. `deploy-explorer-qa-ploinky.yml` and `destroy-explorer-qa-ploinky.yml` deploy and destroy the Box through Ploinky commands (see "Ploinky-command workflows"). `deploy-explorer-qa-bizanso.yml` and `deploy-explorer-qa-scriptahub.yml` update one product each inside the running Box (see "Product workflows"). `cleanup-explorer-qa-images.yml` is the [maintenance menu](#image-cleanup). Each operation that changes QA uses the same `deploy-explorer-qa` concurrency group and host operation lock.
 
 The former `deploy-explorer-qa.yml` and `destroy-explorer-qa.yml` workflows changed the host and the workspace directly through their own helper scripts and not through Ploinky commands. They were removed on 2026-11-24, and their helpers and tests with them, so that one workflow family owns the Box. Their selection between an in-place update and a rebuild, the install marker with its crash recovery, the capacity admission, the quiesce helper, the sandboxed Git source checks and the teardown receipts no longer exist, and neither does the deploy test step that ran `tests/smoke/lib/retired-source-absence.test.mjs` on every dispatch; that test still runs through `tests/smoke/scripts/run-playwright.mjs`. The host-storage inspect and cleanup, runtime-verify, recovery and retired-source-absence workflows were removed earlier. The `/home/admin/.qa-deployment-state` directory those workflows used for the parked access policy and the install marker has no owner now (see "Recovery from the removed workflows"). Restoring a removed workflow goes through the normal reviewed and tested change process.
 
@@ -157,21 +157,6 @@ BLOCKED with the reproducible command; it is never treated as a pass.
 An inactive managed gateway does not authorize a wider bind, forwarder, direct
 target, or alternate authorization path. Ploinky DS004 Question #8 remains the
 owner of any architecture change needed to activate that lane.
-
-## Prepare the Security Firewall for QA
-
-Use **Prepare Explorer QA Security Firewall** on the current `main` for an existing QA Box. This operation updates the shared AchillesIDE checkout through `ploinky update repo AchillesIDE`. Ploinky can refresh dependency pins and image tags for the repository’s other agents. The workflow does not restart them or build or publish images.
-
-The image comes from `AssistOS-AI/container-image-builds`. For each release, confirm the publish and both native proof jobs succeeded on the selected attempt. Check each proof’s index, child digest, source revision and definitions revision. Resolve each child’s image config digest from the registry and record those IDs and the exact firewall directory tree in `.github/qa-firewall.json`. Changes to the workflow and documentation outside the firewall directory can move the Explorer commit without invalidating the image.
-
-| Step | Operator action and required result |
-| --- | --- |
-| Inspect | Dispatch `inspect` with an empty fingerprint. Keep the current Box, firewall container, active image, source revision and sibling fingerprint for recovery. |
-| Prepare | Dispatch `prepare` with the inspection’s `QA_STATE` value. The workflow checks the QA target again under the deployment lock, pulls the pinned digest, checks the native image and inspector, updates the shared checkout, verifies the mounted code and selects the proven image in QA. Keep `QA_PREPARED` for verification. |
-| Activate | Confirm no other deployment has intervened. In QA Explorer, open Tools → Marketplace → Agents and choose **Restart** on the running isolated `AchillesIDE/securityFirewallAgent`. Wait for the final receipt. |
-| Verify | Dispatch `verify` with `QA_PREPARED`. Require the expected image ID, matching source and inspector hashes and unchanged sibling runtimes. Check the Marketplace status and QA route. |
-
-If a check fails, inspect the reported source, image and runtime identities before taking another action. A race with a new default-branch commit can move the checkout, pins and tags even if selection is refused. Reinspect against the new head. If activation fails, preserve the old image ID and recover the last compatible source and image through a reviewed forward update and targeted restart. A tag change by itself does not restore source. A later repository refresh can replace the QA-local image selection with the shared registry tag.
 
 ## Update Ploinky and restart Explorer QA
 
