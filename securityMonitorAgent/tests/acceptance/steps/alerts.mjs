@@ -3,7 +3,9 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
+import { AI_UNAVAILABLE_REASONS, applyOpinion } from '../../../lib/aiOpinion.mjs';
 import { EXPLORER_ROOT } from '../lib/context.mjs';
 import { holderScript } from '../lib/checks.mjs';
 import { sleep, tapProblem, until } from '../lib/util.mjs';
@@ -82,7 +84,10 @@ export async function A6(ctx, { world, admin }) {
 
 export async function A11(ctx, { world, admin }) {
     const session = await admin();
-    const medium = (await world.allFindings(session)).find((f) => f.severity === 'medium');
+    const before = await world.allFindings(session);
+    const medium = before.find((f) => f.severity === 'medium');
+    // A previous failed request persists as an unavailable status, even after the administrator turns AI off.
+    const prior = new Map(before.filter(f => f.ai != null).map(f => [f.id, f.ai]));
     await ctx.check('[6] no model selected: the status says off, an opinion request makes no call, and no finding carries an opinion', async () => {
         const settings = (await session.tool('security_monitor_settings_get', {})).settings;
         if (settings.ai.model) return `a model is selected: ${settings.ai.model}`;
@@ -90,9 +95,15 @@ export async function A11(ctx, { world, admin }) {
         if (status.ai?.state !== 'off') return `ai state ${JSON.stringify(status.ai)}`;
         if (!medium) return 'there is no Medium finding to ask about; run A17 or A19 first';
         const answer = await session.tool('security_monitor_ai_opinion_request', { id: medium.id });
-        if (answer.ok !== false || !answer.unavailable) return `the request answered ${JSON.stringify(answer).slice(0, 200)}`;
-        const withOpinion = (await world.allFindings(session)).filter((f) => f.ai && !f.ai.unavailable);
-        if (withOpinion.length) return `${withOpinion.length} findings carry an AI opinion while AI is off`;
+        if (answer.ok !== false || answer.unavailable !== AI_UNAVAILABLE_REASONS.NO_MODEL) return 'the request did not report no-model';
+        const after = new Map((await world.allFindings(session)).filter(f => f.ai != null).map(f => [f.id, f.ai]));
+        if (!isDeepStrictEqual(prior, after)) {
+            return 'AI data changed while AI was off';
+        }
+        for (const ai of after.values()) {
+            const expected = applyOpinion({}, { unavailable: ai.reason }, { at: ai.at });
+            if (!isDeepStrictEqual(ai, expected.ai)) return 'a finding carries an opinion or an invalid AI status while AI is off';
+        }
     });
     ctx.reserved('[6] a stub model that answers "low" for a Medium finding leaves it Medium with the explanation attached', 'No stub model exists for robot opinions of a fresh Box. The rule that an opinion never lowers a severity is tested in tests/aiOpinion.test.mjs; a live model is exercised by A36.');
 }
