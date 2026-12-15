@@ -51,12 +51,17 @@ export function agentSyncState(agent, marketplace) {
     if (permissions?.canManage !== true || permissions.production !== false) {
         return unavailable('not_permitted', 'Sync Code requires administrator access outside production.');
     }
-    const checkout = agentCheckout(agent, marketplace.repositories);
-    if (!checkout) return unavailable('no_checkout', 'Sync Code requires a workspace checkout.');
+    const matches = Array.isArray(marketplace.repositories) ? marketplace.repositories.filter(repo => repo?.name === agent?.repo) : [];
+    if (agent?.ref !== `${agent?.repo}/${agent?.name}` || matches.length !== 1 || matches[0].installed !== true) return unavailable('no_checkout', 'Sync Code requires an installed repository.');
+    const repo = matches[0];
+    const legacy = !Object.hasOwn(repo, 'syncSource');
+    const checkout = legacy ? agentCheckout(agent, marketplace.repositories) : '';
+    if (legacy && !checkout) return unavailable('no_checkout', 'Sync Code requires a workspace checkout.');
+    if (!legacy && (typeof repo.syncSource !== 'string' || !/^[a-f0-9]{64}$/.test(repo.syncSource))) return unavailable('no_checkout', 'Sync Code is unavailable for this repository.');
     if (agentInstances(agent).some(instance => instance.pendingAction)) {
         return unavailable('action_pending', 'Wait for the current agent change to finish before syncing code.');
     }
-    return {available: true, checkout, reason: ''};
+    return {available: true, checkout, sourceId: legacy ? undefined : repo.syncSource, name: repo.name, reason: ''};
 }
 
 // Common restrictions use the group hint, button title or an on-demand note instead of repeating on every row.

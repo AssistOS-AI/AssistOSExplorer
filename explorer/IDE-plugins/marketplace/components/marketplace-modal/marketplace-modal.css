@@ -453,6 +453,17 @@ marketplace-modal .marketplace-agent-note {
   overflow-wrap: anywhere;
 }
 
+marketplace-modal .marketplace-agent-note.confirm {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+marketplace-modal .marketplace-agent-note.confirm span {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
 marketplace-modal .marketplace-agent-note.pending {
   border-left-color: var(--accent);
 }
