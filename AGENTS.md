@@ -107,7 +107,10 @@ needed to complete that selected task.
   product inside the running Box ("Product workflows" in
   `docs/deploy-explorer-qa.md`), plus `cleanup-explorer-qa-images.yml` (no
   inputs), which removes images no container uses ("Image cleanup" in
-  `docs/deploy-explorer-qa.md`). The earlier `deploy-explorer-qa.yml` and
+  `docs/deploy-explorer-qa.md`). For a running QA Box,
+  `update-explorer-qa-ploinky.yml` (no inputs) fast-forwards only the host
+  Ploinky checkout and runs `ploinky restart` for the whole workspace.
+  The earlier `deploy-explorer-qa.yml` and
   `destroy-explorer-qa.yml`, which changed the host without Ploinky commands,
   were removed on 2026-11-24 with their helper scripts so that one workflow
   family owns the Box; the document says how to recover from them.
