@@ -159,6 +159,21 @@ An inactive managed gateway does not authorize a wider bind, forwarder, direct
 target, or alternate authorization path. Ploinky DS004 Question #8 remains the
 owner of any architecture change needed to activate that lane.
 
+## Prepare the Security Firewall for QA
+
+Use **Prepare Explorer QA Security Firewall** on the current `main` for an existing QA Box. This operation updates the shared AchillesIDE checkout through `ploinky update repo AchillesIDE`. Ploinky can refresh dependency pins and image tags for the repository’s other agents. The workflow does not restart them or build or publish images.
+
+The image comes from `AssistOS-AI/container-image-builds`. For each release, confirm the publish and both native proof jobs succeeded on the selected attempt. Check each proof’s index, child digest, source revision and definitions revision. Resolve each child’s image config digest from the registry and record those IDs and the exact firewall directory tree in `.github/qa-firewall.json`. Changes to the workflow and documentation outside the firewall directory can move the Explorer commit without invalidating the image.
+
+| Step | Operator action and required result |
+| --- | --- |
+| Inspect | Dispatch `inspect` with an empty fingerprint. Keep the current Box, firewall container, active image, source revision and sibling fingerprint for recovery. |
+| Prepare | Dispatch `prepare` with the inspection’s `QA_STATE` value. The workflow checks the QA target again under the deployment lock, pulls the pinned digest, checks the native image and inspector, updates the shared checkout, verifies the mounted code and selects the proven image in QA. Keep `QA_PREPARED` for verification. |
+| Activate | Confirm no other deployment has intervened. In QA Explorer, open Tools → Marketplace → Agents and choose **Restart** on the running isolated `AchillesIDE/securityFirewallAgent`. Wait for the final receipt. |
+| Verify | Dispatch `verify` with `QA_PREPARED`. Require the expected image ID, matching source and inspector hashes and unchanged sibling runtimes. Check the Marketplace status and QA route. |
+
+If a check fails, inspect the reported source, image and runtime identities before taking another action. A race with a new default-branch commit can move the checkout, pins and tags even if selection is refused. Reinspect against the new head. If activation fails, preserve the old image ID and recover the last compatible source and image through a reviewed forward update and targeted restart. A tag change by itself does not restore source. A later repository refresh can replace the QA-local image selection with the shared registry tag.
+
 ## Update Ploinky and restart Explorer QA
 
 For a running QA Box, choose **Update Ploinky and restart Explorer QA** in Actions and select **Run workflow**. `update-explorer-qa-ploinky.yml` takes no inputs and needs only `EXPLORER_QA_SSH_KEY`. It reuses the full deploy’s Node installation and fast-forwards `/home/admin/.qa-deployment-tools/ploinky` to the remote default branch under the QA lock. A dirty checkout, unpublished commit or different branch stops the run before restart.
