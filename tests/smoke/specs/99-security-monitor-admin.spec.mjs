@@ -25,7 +25,7 @@ const MONITOR_AGENT = 'securityMonitorAgent';
 const PAGE_HASH = 'security-monitor-page';
 const MARKETPLACE = '/api/marketplace/agents';
 const STALE_TEXT = /earlier instance of the agent/i;
-const DISABLED_TEXT = /Agent disabled/;
+const DISABLED_TEXT = /\bAgent disabled\b|^Disabled \(observed\) /;
 const SAVED_TEXT = 'Settings saved.';
 const PAYLOAD_ONE = '<script>window.__xss=1</script>';
 const PAYLOAD_TWO = '<img src=x onerror=window.__xss=1>';
@@ -196,6 +196,7 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       expect(dialogs, 'no dialog opened').toEqual([]);
       await screenshot(monitor, 'plain-text.png');
     } finally {
+      await page.context().unrouteAll({ behavior: 'wait' });
       await monitor.close();
     }
   });
@@ -217,6 +218,12 @@ test.describe('Security Monitor admin page @security-monitor', () => {
         let body = {};
         try { body = JSON.parse(request.postData() || '{}'); } catch { /* not ours */ }
         if (body.action === 'disable_agent') {
+          const owner = calls.length === 0 ? setup.staleOwner : setup.currentOwner;
+          if (!owner || body.agentRef !== setup.agentRef || body.instance !== owner.container
+            || body.expectedInstanceId !== owner.instance || body.expectedEnableGeneration !== owner.enableGeneration) {
+            await route.abort();
+            throw new Error('Refusing to disable a target outside the expected test instance.');
+          }
           // The audit row for this finding must exist at the moment the request leaves the browser.
           const requested = await audit('finding.stop_requested');
           calls.push({ body, requestedBefore: requested.map((entry) => String(entry.subject)) });
@@ -248,18 +255,39 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       await openFinding(monitor, setup.currentFindingId);
       await monitor.locator('[data-role="finding-detail"] [data-role="stop-button"]').click();
       const callCount = calls.length;
+      const currentAnswer = monitor.waitForResponse((response) => response.url().endsWith(MARKETPLACE) && response.request().method() === 'POST', { timeout: 120_000 });
       await monitor.locator('[data-role="finding-detail"] [data-role="stop-confirm"]').click();
+      const currentResponse = await currentAnswer;
+      expect(currentResponse.ok(), 'Marketplace accepts the current disable').toBe(true);
+      expect((await currentResponse.json()).ok).toBe(true);
       await expect(monitor.locator('[data-role="finding-detail"] [data-role="stop-result"], [data-role="finding-detail"] [data-role="stop-state"]').first())
         .toContainText(DISABLED_TEXT, { timeout: 120_000 });
       expect(calls.length, 'one Marketplace disable call for the current finding').toBe(callCount + 1);
+      expect(calls[calls.length - 1].body.agentRef, 'the disable targets the fixture agent').toBe(setup.agentRef);
       expect(calls[calls.length - 1].requestedBefore, 'the "stop requested" audit row existed before the Marketplace call').toContain(String(setup.currentFindingId));
       const requests = (await audit('finding.stop_requested')).filter((entry) => String(entry.subject) === String(setup.currentFindingId));
       const outcomes = (await audit('finding.stop_outcome')).filter((entry) => String(entry.subject) === String(setup.currentFindingId));
       expect(requests.length, 'one stop request in the audit trail').toBe(1);
       expect(outcomes.length, 'the outcome is in the audit trail').toBeGreaterThan(0);
       expect(outcomes[0].detail?.outcome, 'the recorded outcome').toBe('disabled');
+      if (outcomes[0].detail.applied !== true) {
+        const observed = (await audit('finding.stop_observed')).find((entry) => String(entry.subject) === String(setup.currentFindingId));
+        expect(observed?.detail?.outcome).toBe('disabled');
+        expect(Number(observed.id)).toBeGreaterThan(Number(requests[0].id));
+        expect(Number(observed.id)).toBeLessThan(Number(outcomes[0].id));
+      }
       expect(Number(outcomes[0].id), 'the outcome row comes after the request row').toBeGreaterThan(Number(requests[0].id));
       expect(requests[0].actor?.name, 'the request names the administrator').toBeTruthy();
+      await expect.poll(async () => {
+        const response = await page.request.get('/status/data');
+        expect(response.ok(), 'runtime snapshot succeeds').toBe(true);
+        const payload = await response.json();
+        if (payload.ok !== true || payload.readFailed !== false || !(Date.parse(payload.readStartedAt) > Number(outcomes[0].at))) return false;
+        expect(Array.isArray(payload.runtimes)).toBe(true);
+        const matches = payload.runtimes.filter((runtime) => `${runtime.repoName}/${runtime.agentName}` === setup.agentRef);
+        expect(matches.length, 'runtime identity is unambiguous').toBeLessThanOrEqual(1);
+        return matches.length === 0 || (matches[0].enabled === false && matches[0].state?.running === false && matches[0].engineRunning === false);
+      }, { message: 'the fixture agent is no longer running', timeout: 120_000 }).toBe(true);
 
       // 3. No button for Explorer, UserPersisto, the monitor and Ploinky itself.
       for (const [name, id] of Object.entries(setup.protectedFindingIds)) {
