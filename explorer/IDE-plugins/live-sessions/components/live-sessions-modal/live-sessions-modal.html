@@ -5,13 +5,19 @@
             <p>Agent runs and workspace terminals</p>
             <p id="liveSessionsStatus" role="status" aria-live="polite">Loading live sessions…</p>
         </header>
-        <ul id="liveSessionsList" class="live-sessions-list" aria-label="Live sessions"></ul>
+        <div id="liveSessionsTabs" class="live-sessions-tabs" role="tablist" aria-label="Session status">
+            <button id="liveSessionsRunningTab" type="button" role="tab" data-session-tab="running" aria-selected="true" aria-controls="liveSessionsPanel">Running (0)</button>
+            <button id="liveSessionsTerminatedTab" type="button" role="tab" data-session-tab="terminated" aria-selected="false" aria-controls="liveSessionsPanel" tabindex="-1">Terminated (0)</button>
+        </div>
+        <div id="liveSessionsPanel" class="live-sessions-tab-panel" role="tabpanel" aria-labelledby="liveSessionsRunningTab" tabindex="0">
+            <ul id="liveSessionsList" class="live-sessions-list" aria-label="Running sessions"></ul>
+        </div>
         <p class="live-sessions-guidance">When you close or detach a terminal you own, you choose whether it keeps running. Use Stop or Kill to end a run or shell.</p>
     </div>
     <section class="live-sessions-placeholder" aria-labelledby="liveSessionsPlaceholderTitle">
         <div class="live-sessions-placeholder-icon" aria-hidden="true">&gt;_</div>
         <h2 id="liveSessionsPlaceholderTitle">Your session, in view</h2>
-        <p>Choose <strong>Watch</strong> on an agent run or <strong>Attach</strong> on a terminal to open it here.</p>
+        <p>Select a session card to attach to its terminal or watch its output here.</p>
         <p class="live-sessions-placeholder-hint">Sessions appear here when they are available to your account. Start a shell with Open Terminal Here in Explorer.</p>
     </section>
     <section id="liveSessionsViewer" class="live-sessions-viewer" aria-label="Attached session" hidden>

@@ -52,6 +52,7 @@ test('the aggregation path used by the modal accepts the producer payload throug
 });
 
 class Element {
+    setAttribute(name, value) { this[name] = value; }
     constructor(tag = 'div') { this.tagName = tag; this.children = []; this.dataset = {}; this.textContent = ''; this.isConnected = true; this.value = ''; }
     appendChild(child) {
         this.children.push(...(child.tagName === '#fragment' ? child.children : [child]));
@@ -141,20 +142,22 @@ test('an ended producer agent row stays watchable in the real modal and keeps it
         },
     };
     globalThis.fetch = async () => response(fixture.list);
-    const elements = new Map(['Status', 'List', 'Viewer', 'ViewerTitle', 'Frame'].map((name) => [`#liveSessions${name}`, new Element()]));
+    const elements = new Map(['Status', 'List', 'Tabs', 'Panel', 'RunningTab', 'TerminatedTab', 'Viewer', 'ViewerTitle', 'Frame'].map((name) => [`#liveSessions${name}`, new Element()]));
     const host = new Element();
     host.querySelector = (selector) => elements.get(selector);
     const modal = new LiveSessionsModal(host, () => {});
     t.after(() => modal.afterUnload());
     modal.afterRender();
     await turn();
+    modal.selectTab('terminated');
     const ended = list().filter((entry) => ENDED.includes(entry.status));
     assert.deepEqual(ended.map((entry) => entry.status).sort(), ['failed', 'finished', 'lost', 'stopped']);
     for (const entry of ended) {
         const key = `${source.liveSessions.base}:${entry.id}`;
         const rendered = elements.get('#liveSessionsList').children.find((item) => item.dataset.sessionId === key);
-        const actions = rendered.children.flatMap((child) => child.children).filter((button) => button.dataset?.sessionAction);
-        assert.ok(actions.some((button) => button.dataset.sessionAction === 'attach' && button.textContent === 'Watch'), `${entry.status} row offers Watch`);
+        const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+        const actions = descendants(rendered).filter(button => button.dataset?.sessionAction);
+        assert.ok(actions.some((button) => button.dataset.sessionAction === 'attach' && /^Watch /.test(button['aria-label'])), `${entry.status} row offers Watch`);
         assert.ok(!actions.some((button) => button.dataset.sessionAction === 'kill'), `${entry.status} row offers no stop`);
         await modal.performAction(key, 'attach');
         assert.equal(modal.viewerId, key);

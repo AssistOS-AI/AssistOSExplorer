@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { importFromSibling } from '../../../tests/helpers/sibling-roots.mjs';
 import { aggregateIdePlugins } from '../../utils/ide-plugins.mjs';
 import { normalizeRuntimePlugins } from '../../utils/pluginUtils.core.js';
 import { openExpandedModal } from '../../shared/ui/expanded-modal.js';
@@ -39,6 +40,9 @@ function row(overrides = {}) {
         ...overrides,
     };
 }
+
+const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+const sessionActions = element => descendants(element).filter(child => child.dataset?.sessionAction);
 
 function payload(rows = [row()]) { return { ok: true, version: 1, sessions: rows }; }
 function response(body, status = 200) { return { ok: status >= 200 && status < 300, status, async json() { return body; } }; }
@@ -93,7 +97,7 @@ function environment(t, { admin = true } = {}) {
         createDocumentFragment: () => new Element('#fragment'),
     };
     globalThis.assistOS = { user: { roles: admin ? ['admin'] : ['user'] } };
-    const elements = new Map(['Status', 'List', 'Viewer', 'ViewerTitle', 'Frame', 'CloseText', 'CloseStatus', 'CloseKeep', 'CloseStop', 'CloseCancel']
+    const elements = new Map(['Status', 'List', 'Tabs', 'Panel', 'RunningTab', 'TerminatedTab', 'Viewer', 'ViewerTitle', 'Frame', 'CloseText', 'CloseStatus', 'CloseKeep', 'CloseStop', 'CloseCancel']
         .map((name) => [`#liveSessions${name}`, new Element()]));
     elements.set('#liveSessionsCloseDialog', new FakeDialog());
     const host = new Element();
@@ -224,12 +228,14 @@ test('ordinary users discover agent rows through the modal without requesting th
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(urls, ['/roboTeamAgent/api/live-sessions']);
     const displayed = elements.get('#liveSessionsList').children[0];
-    assert.equal(displayed.children[0].textContent, '<img onerror=bad>');
-    const actions = displayed.children.find((child) => child.className === 'live-sessions-actions');
-    assert.deepEqual(actions.children.map((button) => button.textContent), ['Watch', 'Pause workflow']);
+    assert.equal(descendants(displayed).find(child => child.tagName === 'h3').textContent, '<img onerror=bad>');
+    const actions = sessionActions(displayed);
+    assert.deepEqual(actions.map(button => button.dataset.sessionAction), ['attach', 'kill']);
+    assert.match(actions[0]['aria-label'], /^Watch /);
+    assert.equal(actions[1].textContent, 'Pause workflow');
     const key = '/roboTeamAgent/api/live-sessions:ls_task';
     await modal.performAction(key, 'kill');
-    assert.match(elements.get('#liveSessionsList').children[0].children[3].textContent, /whole workflow/);
+    assert.match(listText(elements, 0), /whole workflow/);
     await modal.performAction(key, 'confirm-kill');
     assert.equal(urls.filter((url) => url.endsWith('/ls_task/stop')).length, 1);
     assert.ok(urls.every((url) => !url.startsWith('/webtty')));
@@ -337,6 +343,62 @@ function endedAgentEnvironment(t, status) {
     return { modal, elements, agent, presenter, counts: () => ({ unloads, mounts }) };
 }
 
+test('Running and Terminated count and filter every shell and agent status without changing the viewer', async t => {
+    const { modal, elements } = environment(t);
+    globalThis.fetch = async () => response(payload([]));
+    modal.afterRender();
+    await modal.initialLoad;
+    const statuses = ['attached', 'detached', 'running', 'waiting', 'reconnecting', 'exited', 'finished', 'failed', 'stopped', 'lost'];
+    for (const status of statuses) modal.rows.set(status, row({ id: status, title: status, status }));
+    modal.viewerId = 'running';
+    const frame = new Element('iframe');
+    elements.get('#liveSessionsFrame').replaceChildren(frame);
+    modal.renderRows();
+    const visible = () => elements.get('#liveSessionsList').children.map(item => item.dataset.sessionId);
+    assert.equal(elements.get('#liveSessionsRunningTab').textContent, 'Running (5)');
+    assert.equal(elements.get('#liveSessionsTerminatedTab').textContent, 'Terminated (5)');
+    assert.deepEqual(visible(), statuses.slice(0, 5));
+    assert.equal(elements.get('#liveSessionsRunningTab')['aria-selected'], 'true');
+    assert.equal(elements.get('#liveSessionsTerminatedTab').tabIndex, -1);
+    modal.confirmId = 'running';
+    modal.selectTab('terminated');
+    assert.deepEqual(visible(), statuses.slice(5));
+    assert.equal(elements.get('#liveSessionsTerminatedTab')['aria-selected'], 'true');
+    assert.equal(elements.get('#liveSessionsTerminatedTab').tabIndex, 0);
+    assert.equal(elements.get('#liveSessionsPanel')['aria-labelledby'], 'liveSessionsTerminatedTab');
+    assert.equal(modal.confirmId, '');
+    assert.equal(modal.viewerId, 'running');
+    assert.equal(elements.get('#liveSessionsFrame').children[0], frame);
+    modal.selectTab('running');
+    assert.deepEqual(visible(), statuses.slice(0, 5));
+});
+
+test('polling moves finished sessions between tab counts and removes expired rows without changing the selected tab', async t => {
+    const { modal, elements, agent, presenter, counts } = endedAgentEnvironment(t, 'running');
+    let body = payload([agent]);
+    globalThis.fetch = async () => response(body);
+    modal.afterRender();
+    await modal.initialLoad;
+    await modal.performAction('/roboTeamAgent/runs:ls_task', 'attach');
+    modal.selectTab('terminated');
+    assert.equal(listText(elements, 0), 'No terminated sessions.');
+    body = payload([{ ...agent, status: 'finished', exit: { reason: 'completed' }, capabilities: { ...agent.capabilities, stop: false } }]);
+    await modal.refresh();
+    assert.equal(modal.activeTab, 'terminated');
+    assert.equal(elements.get('#liveSessionsRunningTab').textContent, 'Running (0)');
+    assert.equal(elements.get('#liveSessionsTerminatedTab').textContent, 'Terminated (1)');
+    assert.match(listText(elements, 0), /finished/);
+    assert.match(sessionActions(elements.get('#liveSessionsList').children[0])[0]['aria-label'], /^Watch /);
+    assert.equal(modal.streamPresenter, presenter);
+    assert.equal(counts().unloads, 0);
+    body = payload([]);
+    await modal.refresh();
+    assert.equal(elements.get('#liveSessionsTerminatedTab').textContent, 'Terminated (0)');
+    assert.equal(listText(elements, 0), 'No terminated sessions.');
+    modal.selectTab('running');
+    assert.equal(listText(elements, 0), 'No running sessions.');
+});
+
 test('a finished agent row stays watchable and a later poll keeps the stream view', async (t) => {
     const { modal, agent, presenter, counts } = endedAgentEnvironment(t, 'finished');
     let body = payload([agent]);
@@ -384,6 +446,7 @@ test('a viewed shell still detaches when it exits and exited shell rows offer no
     body = payload([row({ status: 'exited', endedAt: 3000, exitReason: 'idle_timeout' })]);
     await modal.refresh();
     assert.equal(modal.viewerId, '');
+    modal.selectTab('terminated');
     const item = elements.get('#liveSessionsList').children[0];
     assert.equal(item.children.some((child) => child.dataset?.sessionAction === 'attach' || child.children?.some?.((b) => b.dataset?.sessionAction === 'attach')), false);
 });
@@ -473,7 +536,9 @@ test('Kill needs an inline confirmation and sends exactly one DELETE; exited row
     };
     modal.afterRender();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(elements.get('#liveSessionsList').children[1].children.some((child) => child.className === 'live-sessions-actions'), false);
+    modal.selectTab('terminated');
+    assert.equal(sessionActions(elements.get('#liveSessionsList').children[0]).length, 0);
+    modal.selectTab('running');
     await modal.performAction(ID, 'confirm-kill');
     assert.equal(deletes, 0);
     await modal.performAction(ID, 'kill');
@@ -590,10 +655,11 @@ test('foreign administrators get text-only watch rows and exited rows cannot att
     modal.afterRender();
     await new Promise((done) => setImmediate(done));
     const displayed = elements.get('#liveSessionsList').children[0];
-    assert.equal(displayed.children[0].textContent, '<img onerror=bad>');
-    assert.equal(displayed.children[0].children.length, 0);
-    assert.match(displayed.children[2].textContent, /Watch only/);
-    assert.match(elements.get('#liveSessionsList').children[1].children[2].textContent, /Input closed/);
+    assert.equal(descendants(displayed).find(child => child.tagName === 'h3').textContent, '<img onerror=bad>');
+    assert.equal(descendants(displayed).find(child => child.tagName === 'h3').children.length, 0);
+    assert.match(listText(elements, 0), /Watch only/);
+    modal.selectTab('terminated');
+    assert.equal(sessionActions(elements.get('#liveSessionsList').children[0]).length, 0);
     await modal.performAction(endedId, 'attach');
     await modal.performAction(endedId, 'pop-out');
     assert.equal(mutations, 0);
@@ -709,6 +775,7 @@ test('shell-only optional keys are rejected when mistyped, misplaced or carried 
     for (const extra of [
         { closePolicy: 'stop' }, { pendingStopUntil: null }, { ownerViewOpen: false }, { profileLabel: 'Robot A' },
         { profileId: 'robot-a.default.codex' }, { cwd: 'project' }, { closure: 'proven' }, { closureScope: 'global' }, { recordCleanup: 'failed' },
+        { timer: {} }, { nativeSessionId: null },
     ]) assert.throws(() => normalizeAgentSessionsPayload(payload([{ ...agent, ...extra }]), source), /Invalid/, JSON.stringify(extra));
     assert.throws(() => normalizeAgentSessionsPayload({ ...payload([agent]), available: false }, source), /Invalid/);
 });
@@ -825,26 +892,28 @@ test('rows show the profile, the pending stop, closure outcomes, the cleanup fla
     const list = elements.get('#liveSessionsList').children;
     assert.equal(list[0].textContent, 'Terminals are disabled for safety. Only retained stop results are listed.');
     assert.equal(list[0].role, 'alert');
-    assert.equal(list.length, 7);
-    const texts = [1, 2, 3, 4, 5, 6].map((index) => listText(elements, index));
-    assert.match(texts[0], /Profile: Robot A/);
+    assert.equal(list.length, 4);
+    const texts = [1, 2, 3].map((index) => listText(elements, index));
+    assert.match(texts[0], /Robot A · Admin/);
     assert.doesNotMatch(texts[0], /Close choice/);
     assert.match(texts[0], /Set to stop on close, still running/);
     assert.match(texts[1], /^.*Terminal B/);
     assert.doesNotMatch(texts[1], /Profile:/);
     assert.match(texts[1], /Stops in (19|20) s unless reopened/);
     assert.doesNotMatch(texts[1], /Set to stop on close, still running/);
-    assert.match(texts[2], /Stop not confirmed; this agent is quarantined for terminals/);
-    assert.match(texts[2], /Record cleanup failed/);
-    assert.match(texts[3], /Stopping…/);
-    assert.match(texts[4], /Stopped \(confirmed\)/);
-    assert.doesNotMatch(texts[5], /Close choice|When its tab closes|Set to stop|Stopped|Stopping/);
-    for (const index of [3, 4, 5]) assert.equal(elements.get('#liveSessionsList').children[index].children.some((child) => child.className === 'live-sessions-actions'), false);
+    assert.doesNotMatch(texts[2], /Close choice|When its tab closes|Set to stop|Stopped|Stopping/);
+    modal.selectTab('terminated');
+    const terminated = [1, 2, 3].map(index => listText(elements, index));
+    assert.match(terminated[0], /Stop not confirmed; this agent is quarantined for terminals/);
+    assert.match(terminated[0], /Record cleanup failed/);
+    assert.match(terminated[1], /Stopping…/);
+    assert.match(terminated[2], /Stopped \(confirmed\)/);
+    for (const index of [1, 2, 3]) assert.equal(sessionActions(elements.get('#liveSessionsList').children[index]).length, 0);
 
     body = payload(rows);
     await modal.refresh();
     assert.notEqual(elements.get('#liveSessionsList').children[0].role, 'alert', 'the banner disappears with available');
-    assert.equal(elements.get('#liveSessionsList').children.length, 6);
+    assert.equal(elements.get('#liveSessionsList').children.length, 3);
 });
 
 test('aggregate reports the shell available flag and never invents one for agent sources', async () => {
@@ -860,7 +929,7 @@ test('aggregate reports the shell available flag and never invents one for agent
     assert.equal((await listLiveSessions({ fetchImpl })).length, 1);
 });
 
-test('a running shell offers Attach, Open in new tab and Kill, and no close choice of its own', async (t) => {
+test('a running shell offers card attachment, an icon for a new tab and separate Kill', async (t) => {
     const { modal, elements } = environment(t);
     const calls = [];
     globalThis.fetch = async (url, options) => {
@@ -873,11 +942,41 @@ test('a running shell offers Attach, Open in new tab and Kill, and no close choi
     };
     modal.afterRender();
     await settle();
-    const buttons = (index) => elements.get('#liveSessionsList').children[index].children
-        .find((child) => child.className === 'live-sessions-actions').children.map((button) => button.textContent);
-    for (const index of [0, 1, 2]) assert.deepEqual(buttons(index), ['Attach', 'Open in new tab', 'Kill']);
+    for (const index of [0, 1, 2]) {
+        const buttons = sessionActions(elements.get('#liveSessionsList').children[index]);
+        assert.deepEqual(buttons.map(button => button.dataset.sessionAction), ['attach', 'pop-out', 'kill']);
+        assert.equal(buttons[0].textContent, '');
+        assert.match(buttons[0]['aria-label'], /^Attach to /);
+        assert.equal(buttons[1].textContent, '');
+        assert.match(buttons[1]['aria-label'], /in new tab$/);
+        assert.equal(buttons[1].children[0].src, '/explorer/assets/icons/open-in-new-tab.svg');
+        assert.equal(buttons[2].textContent, 'Kill');
+    }
     await modal.performAction(ID, 'keep-running');
     assert.deepEqual(calls.filter((call) => call[0] !== 'GET'), [], 'there is no keep-running action any more');
+});
+
+test('compact cards deduplicate the qualified agent title and preserve context and independent confirmation controls', async t => {
+    const { modal, elements } = environment(t);
+    const session = row({ title: 'roboWorkAgent', detail: 'AchillesIDE/roboWorkAgent',
+        cwdDisplay: '/workspace/achilles-cli', profileLabel: 'default', ownerLabel: 'mircea', viewerCount: 1 });
+    globalThis.fetch = async () => response(payload([session]));
+    modal.afterRender();
+    await modal.initialLoad;
+    const card = () => elements.get('#liveSessionsList').children[0];
+    assert.equal(descendants(card()).find(child => child.tagName === 'h3').textContent, 'AchillesIDE/roboWorkAgent');
+    assert.equal(listText(elements, 0).match(/roboWorkAgent/g).length, 1);
+    assert.match(listText(elements, 0), /default · mircea · 1 viewer/);
+    assert.doesNotMatch(listText(elements, 0), /You can type|Read\/write folder/);
+    assert.match(sessionActions(card())[0].title, /\/workspace\/achilles-cli\nYou can type\nRead\/write folder/);
+    await modal.performAction(ID, 'kill');
+    const controls = sessionActions(card());
+    assert.equal(controls.find(button => button.dataset.sessionAction === 'attach').disabled, true);
+    assert.equal(controls.find(button => button.dataset.sessionAction === 'pop-out').disabled, true);
+    assert.equal(controls.find(button => button.dataset.sessionAction === 'confirm-kill').disabled, false);
+    assert.equal(controls.find(button => button.dataset.sessionAction === 'cancel-kill').disabled, false);
+    await modal.performAction(ID, 'cancel-kill');
+    assert.equal(sessionActions(card())[0].disabled, false);
 });
 
 function embeddedEnvironment(t, rows = [unattended()]) {
@@ -1797,6 +1896,51 @@ test('WebTTY output timestamps do not hide browser-created coding sessions from 
     }
     for (const lastOutputAt of ['2500', -1, 0, 1.5, {}]) {
         assert.throws(() => normalizeLiveSessionsPayload(payload([row({ lastOutputAt })])), /Invalid live session row/u);
+    }
+});
+
+test('coding timer snapshots preserve WebChat, attached and exited sessions alongside ordinary terminals', async () => {
+    const { createCodingSessionTimer } = await importFromSibling('ploinky', 'cli/utils/codingSessionTimer.mjs');
+    const timer = createCodingSessionTimer({ now: () => 2000, setTimer: () => null, clearTimer: () => {} });
+    timer.start();
+    const coding = row({ id: 'C'.repeat(32), lastOutputAt: 2500, profileProvider: 'provider',
+        profileId: 'robot.default.vibe.p-launch', cwd: 'project', timer: timer.snapshot(), nativeSessionId: null });
+    for (const status of ['detached', 'attached', 'exited']) {
+        if (status === 'exited') timer.stop();
+        const session = { ...coding, status, timer: timer.snapshot(),
+            ...(status === 'attached' ? { viewerCount: 1, nativeSessionId: 'native-conversation' } : {}),
+            ...(status === 'exited' ? { endedAt: 3000, exitReason: 'requested', closure: 'proven' } : {}) };
+        const [result] = await aggregateLiveSessions([], { admin: true, fetchImpl: async url => {
+            assert.equal(url, '/webtty/live-sessions');
+            return response(payload([row(), session]));
+        } });
+        assert.equal(result.error, undefined);
+        assert.deepEqual(result.rows.map(entry => entry.id), [ID, coding.id]);
+        assert.equal(result.rows[1].status, status);
+        assert.deepEqual(result.rows[1].timer, session.timer);
+        assert.equal(result.rows[1].nativeSessionId, session.nativeSessionId);
+    }
+});
+
+test('coding metadata accepts timer lifecycle states and rejects malformed or unknown fields', async () => {
+    const { createCodingSessionTimer } = await importFromSibling('ploinky', 'cli/utils/codingSessionTimer.mjs');
+    const snapshot = createCodingSessionTimer({}).snapshot();
+    for (const state of ['disabled', 'scheduled', 'checking', 'closing', 'closed', 'cleanup_failed', 'stopped']) {
+        const timer = { ...snapshot, state, nextCheckAt: 3000, responseDeadline: 4000,
+            prompt: 'Check the task.\nReply YES or NO.', error: 'Timer state could not be saved' };
+        assert.deepEqual(parseLiveSessionsPayload(payload([row({ timer })])).rows[0].timer, timer);
+    }
+    for (const changes of [
+        { enabled: 'yes' }, { intervalMinutes: 0 }, { intervalMinutes: 10081 }, { intervalMinutes: 1.5 },
+        { prompt: 1 }, { prompt: 'x'.repeat(8001) }, { prompt: '\u001b[0m' }, { state: 'unknown' },
+        { nextCheckAt: 0 }, { nextCheckAt: '3000' }, { responseDeadline: -1 }, { responseDeadline: 1.5 },
+        { reason: {} }, { reason: 'bad\nreason' }, { error: 1 }, { extra: 'unexpected' },
+    ]) assert.throws(() => parseLiveSessionsPayload(payload([row({ timer: { ...snapshot, ...changes } })])), /Invalid/);
+    for (const timer of [null, [], {}, 'disabled']) {
+        assert.throws(() => parseLiveSessionsPayload(payload([row({ timer })])), /Invalid/);
+    }
+    for (const nativeSessionId of ['', 123, {}, 'bad/id', 'x'.repeat(97)]) {
+        assert.throws(() => parseLiveSessionsPayload(payload([row({ nativeSessionId })])), /Invalid/);
     }
 });
 
