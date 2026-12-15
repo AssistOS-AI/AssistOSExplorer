@@ -12,6 +12,7 @@ export async function loadMarketplaceModal() {
     const visibilityUrl = pathToFileURL(path.join(path.dirname(sourcePath), 'marketplaceVisibility.js')).href;
     const modelUrl = pathToFileURL(path.join(path.dirname(sourcePath), 'marketplaceAgentModel.js')).href;
     const activationUrl = pathToFileURL(path.resolve(path.dirname(sourcePath), '../../../../services/infrastructure/marketplaceActivation.mjs')).href;
+    const updateUrl = pathToFileURL(path.resolve(path.dirname(sourcePath), '../../../../services/infrastructure/marketplaceUpdate.js')).href;
     const statusUrl = pathToFileURL(path.resolve(path.dirname(sourcePath), '../../../../services/infrastructure/runtimeStatusEvents.js')).href;
     // The modules under test are imported as they are, with whatever names the presenter lists;
     // the browser-only imports are replaced by the stubs below.
@@ -19,6 +20,7 @@ export async function loadMarketplaceModal() {
         ['./marketplaceVisibility.js', visibilityUrl],
         ['./marketplaceAgentModel.js', modelUrl],
         ['/explorer/services/infrastructure/marketplaceActivation.mjs', activationUrl],
+        ['/explorer/services/infrastructure/marketplaceUpdate.js', updateUrl],
         ['/explorer/services/infrastructure/runtimeStatusEvents.js', statusUrl],
     ]);
     const withoutImports = source.replace(/import\s+\{([\s\S]*?)\}\s+from\s+'([^']+)';\s*/g,

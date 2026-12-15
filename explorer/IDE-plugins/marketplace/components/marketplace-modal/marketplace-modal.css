@@ -253,6 +253,8 @@ marketplace-modal .marketplace-row:hover {
 
 marketplace-modal .marketplace-agent-row {
   grid-template-columns: minmax(0, 1fr) 92px auto;
+  --marketplace-action-columns: 100px 112px;
+  --marketplace-sync-width: 108px;
 }
 
 marketplace-modal .marketplace-repository-row {
@@ -352,14 +354,14 @@ marketplace-modal :is(.marketplace-agent-status, .marketplace-agent-state):is(.s
 
 marketplace-modal .marketplace-agent-controls {
   display: grid;
-  grid-template-columns: 104px 92px auto 84px;
+  grid-template-columns: 104px 92px var(--marketplace-sync-width) auto 84px;
   align-items: center;
   gap: var(--space-sm);
 }
 
 marketplace-modal .marketplace-agent-actions {
   display: grid;
-  grid-template-columns: 100px 112px;
+  grid-template-columns: var(--marketplace-action-columns);
   gap: var(--space-sm);
 }
 
@@ -471,17 +473,17 @@ marketplace-modal .marketplace-agent-instances {
 
 marketplace-modal .marketplace-agent-instance {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 524px;
+  grid-template-columns: minmax(0, 1fr) 92px auto;
   align-items: center;
   gap: var(--space-xs) var(--space-lg);
   padding: 4px 0 4px var(--space-lg);
 }
 
-/* The instance buttons stand under the Restart and Reinstall columns of the rows; Disable under the row's own. */
+/* Leave the mode, Configure and Sync Code slots clear so instance actions line up with the row above. */
 marketplace-modal .marketplace-agent-instance .marketplace-agent-actions {
-  grid-template-columns: 100px 112px 84px;
+  grid-template-columns: var(--marketplace-action-columns) 84px;
   justify-content: start;
-  margin-left: 212px;
+  margin-left: calc(212px + var(--marketplace-sync-width) + var(--space-sm));
 }
 
 marketplace-modal .marketplace-agent-instance-name {
@@ -627,7 +629,7 @@ marketplace-modal .marketplace-details-component .modal-header {
   display: none;
 }
 
-@container marketplace (max-width: 860px) {
+@container marketplace (max-width: 1020px) {
   marketplace-modal .marketplace-agent-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -662,7 +664,7 @@ marketplace-modal .marketplace-details-component .modal-header {
   }
 }
 
-@container marketplace (max-width: 620px) {
+@container marketplace (max-width: 760px) {
   marketplace-modal .marketplace-search {
     flex: 1 1 100%;
     width: 100%;
@@ -679,17 +681,21 @@ marketplace-modal .marketplace-details-component .modal-header {
     justify-content: stretch;
   }
 
-  marketplace-modal .marketplace-agent-actions {
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  marketplace-modal .marketplace-agent-controls > .marketplace-agent-actions {
+    display: contents;
   }
 
   marketplace-modal .marketplace-agent-instance .marketplace-agent-actions {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  marketplace-modal .marketplace-agent-controls > .marketplace-agent-actions[hidden],
-  marketplace-modal .marketplace-agent-settings-slot:empty {
+  marketplace-modal .marketplace-agent-row .marketplace-action {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  marketplace-modal .marketplace-agent-controls > .marketplace-agent-actions[hidden] {
     display: none !important;
   }
 

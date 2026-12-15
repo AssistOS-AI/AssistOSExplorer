@@ -427,13 +427,15 @@ test('G4: the list carries the permission and the read-only layout drops the adm
     const readOnly = '[data-can-manage="false"]';
     assert.match(css, new RegExp(`${readOnly.replace(/[[\]"]/g, '\\$&')}[^{]*\\.marketplace-agent-row[^{]*\\{[^}]*grid-template-columns`));
     assert.match(css, new RegExp(`${readOnly.replace(/[[\]"]/g, '\\$&')}[^{]*\\.marketplace-agent-instance[^{]*\\{[^}]*grid-template-columns`));
-    for (const header of ['@container marketplace (max-width: 860px)', '@container marketplace (max-width: 620px)']) {
+    for (const header of ['@container marketplace (max-width: 1020px)', '@container marketplace (max-width: 760px)']) {
         const block = cssBlock(header);
         assert.ok(block.includes(readOnly), `${header} has a read-only rule`);
         assert.match(block, new RegExp(`${readOnly.replace(/[[\]"]/g, '\\$&')}[^{]*\\.marketplace-agent-instance`));
     }
-    assert.match(css, /\.marketplace-agent-row \{\s*grid-template-columns: minmax\(0, 1fr\) 92px auto;/, 'the manager layout is unchanged');
-    assert.match(css, /\.marketplace-agent-instance \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\) 92px 524px;/);
+    assert.match(cssBlock('marketplace-modal .marketplace-agent-row {'), /grid-template-columns: minmax\(0, 1fr\) 92px auto;/);
+    assert.match(cssBlock('marketplace-modal .marketplace-agent-instance {'), /grid-template-columns: minmax\(0, 1fr\) 92px auto;/);
+    assert.match(cssBlock('marketplace-modal .marketplace-agent-actions {'), /grid-template-columns: var\(--marketplace-action-columns\);/);
+    assert.match(cssBlock('marketplace-modal .marketplace-agent-instance .marketplace-agent-actions {'), /grid-template-columns: var\(--marketplace-action-columns\) 84px;/);
 });
 
 // G6 ------------------------------------------------------------------------------------------------

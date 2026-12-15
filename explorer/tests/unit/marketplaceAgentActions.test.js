@@ -83,6 +83,19 @@ test('a row repeats only the reasons the page does not state elsewhere', () => {
     assert.equal(rowReason([state('agent_source_unavailable', 'No manifest.'), state('agent_source_unavailable', 'No manifest.')]), 'No manifest.');
 });
 
+test('Sync Code appears immediately before Restart and requires a workspace checkout', async (t) => {
+    const modal = await createModal(t, [agent('repo/a')]);
+    const row = rowOf(modal, 'repo/a');
+    assert.deepEqual(buttonsIn(row).map(button => button.textContent), ['Sync Code', 'Restart', 'Reinstall']);
+    const update = row.querySelector('.marketplace-action-sync');
+    assert.equal(update['aria-disabled'], 'true');
+    assert.match(update.title, /workspace checkout/);
+    modal.requestMarketplace = () => assert.fail('a managed source cannot be updated through Git');
+    await click(modal, update, '[data-agent-action]');
+    assert.match(noteText(noteOf(row)), /workspace checkout/);
+    assert.equal(buttonOf(row, 'restart_agent')['aria-disabled'], 'false');
+});
+
 test('Restart and Reinstall send the exact agent, and an alias only when it identifies the instance', async (t) => {
     const modal = await createModal(t, [agent('repo/plain'), agent('repo/named', {instances: [instance('blue')]})]);
     const requests = [];

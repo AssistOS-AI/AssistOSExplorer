@@ -30,8 +30,37 @@ export const AGENT_ACTIONS = Object.freeze({
     }),
 });
 
-// Reasons the page already states in one place, so a row does not repeat them in visible text.
-const REASONS_STATED_ONCE = new Set(['disabled_in_production', 'not_enabled', 'action_pending']);
+// The repository name may be an alias. Only the catalog's workspace path identifies the checkout.
+export function agentCheckout(agent, repositories = []) {
+    if (!agent?.repo || agent.ref !== `${agent.repo}/${agent.name}` || !Array.isArray(repositories)) return '';
+    const matches = repositories.filter(repo => repo?.name === agent.repo);
+    if (matches.length !== 1 || matches[0].installed !== true) return '';
+    const path = matches[0].workspacePath;
+    if (typeof path !== 'string' || path !== path.trim()) return '';
+    const folder = /^(?:\.\/|\/workspace\/)([^.\/\\\x00-\x1f][^\/\\\x00-\x1f]*)$/u.exec(path)?.[1];
+    return folder && folder !== 'node_modules' ? `./${folder}` : '';
+}
+
+// Sync belongs to the checkout. Restart and Reinstall eligibility are independent of Git access.
+export function agentSyncState(agent, marketplace) {
+    const unavailable = (code, reason) => ({available: false, code, reason});
+    const permissions = marketplace?.permissions;
+    if (permissions?.production === true) {
+        return unavailable('disabled_in_production', 'Sync Code is off in production. Use the deploy workflow.');
+    }
+    if (permissions?.canManage !== true || permissions.production !== false) {
+        return unavailable('not_permitted', 'Sync Code requires administrator access outside production.');
+    }
+    const checkout = agentCheckout(agent, marketplace.repositories);
+    if (!checkout) return unavailable('no_checkout', 'Sync Code requires a workspace checkout.');
+    if (agentInstances(agent).some(instance => instance.pendingAction)) {
+        return unavailable('action_pending', 'Wait for the current agent change to finish before syncing code.');
+    }
+    return {available: true, checkout, reason: ''};
+}
+
+// Common restrictions use the group hint, button title or an on-demand note instead of repeating on every row.
+const REASONS_STATED_ONCE = new Set(['disabled_in_production', 'not_enabled', 'action_pending', 'no_checkout']);
 
 // Highest first: the state of an agent with several instances is the highest state among them.
 const STATUS_RANK = Object.freeze(['running', 'starting', 'failed', 'paused', 'stopped', 'unknown']);
@@ -127,8 +156,8 @@ export function agentConfigureReason(agent, name) {
 // The state of one action on one instance: what Ploinky says about the instance, then what this
 // session may do. `instance` is null for an agent that is not enabled or has several instances.
 export function agentActionState(action, agent, instance, permissions = {}) {
-    const definition = AGENT_ACTIONS[action];
     const unavailable = (code, message) => ({available: false, pending: false, code, reason: message});
+    const definition = AGENT_ACTIONS[action];
     if (!definition) return unavailable('unknown_action', 'This action is not available.');
     if (permissions.production === true) {
         return unavailable('disabled_in_production', `${definition.label} is off in production. Agent code changes only through the deploy workflow.`);

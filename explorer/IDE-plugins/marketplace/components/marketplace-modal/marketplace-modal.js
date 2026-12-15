@@ -20,6 +20,9 @@ import {
   activateMarketplaceAgent
 } from '/explorer/services/infrastructure/marketplaceActivation.mjs';
 import {
+  updateMarketplaceCheckout
+} from '/explorer/services/infrastructure/marketplaceUpdate.js';
+import {
   isRetryableMarketplaceStatusError
 } from '/explorer/services/infrastructure/runtimeStatusEvents.js';
 import {
@@ -30,6 +33,8 @@ import {
     AGENT_ACTIONS,
     AGENT_GROUPS,
     agentActionState,
+    agentCheckout,
+    agentSyncState,
     agentConfigureReason,
     agentGroupKey,
     agentInstanceLabel,
@@ -163,6 +168,7 @@ export class MarketplaceModal {
     this.unloaded = true;
     this.invalidateAgentStatusRefresh();
     this.marketplaceLoadController?.abort();
+    this.agentUpdateController?.abort();
     this.agentActivationController?.abort();
     if (this.statusClearTimer) {
       clearTimeout(this.statusClearTimer);
@@ -362,7 +368,7 @@ export class MarketplaceModal {
     return JSON.stringify({
       canManage: marketplace?.permissions?.canManage === true,
       production: marketplace?.permissions?.production === true,
-      repositories: repositories.map(({name, displayName, url, description, kind, installed}) => ({name, displayName, url, description, kind, installed})),
+      repositories: repositories.map(({name, displayName, workspacePath, url, description, kind, installed}) => ({name, displayName, workspacePath, url, description, kind, installed})),
       agents: agents.map(({ref, repo, name, about, enableModes}) => ({ref, repo, name, about, enableModes})),
     });
   }
@@ -554,7 +560,7 @@ export class MarketplaceModal {
     if (identity) actions.dataset.instanceIdentity = identity;
   }
 
-  // Restart and Reinstall act on one instance. An agent with one instance carries the buttons in
+  // Lifecycle actions target one instance. An agent with one instance carries the buttons in
   // its own row; several instances each get a line of their own.
   updateAgentInstances(row, agent) {
     const actions = row.querySelector('.marketplace-agent-actions');
@@ -573,6 +579,13 @@ export class MarketplaceModal {
     actions.hidden = several;
     if (!several) this.bindActions(row, actions, agent, single);
     const states = several ? [] : this.updateActionButtons(actions, agent, single);
+    const sync = row.querySelector('.marketplace-action-sync');
+    if (sync) {
+      const state = agentSyncState(agent, this.state.marketplace);
+      this.updateActionButton(sync, agent, state, 'Sync Code', 'Syncing…',
+        'Pull changes for the whole repository. Choose Restart or Reinstall separately.');
+      states.push(state);
+    }
     const reason = row.querySelector('.marketplace-agent-reason');
     if (reason) {
       reason.textContent = this.canManageMarketplace() ? rowReason(states) : '';
@@ -721,17 +734,21 @@ export class MarketplaceModal {
       const action = button.dataset.agentAction;
       const definition = AGENT_ACTIONS[action];
       const state = agentActionState(action, agent, instance, this.state.marketplace?.permissions);
-      const own = this.state.agentMutationBusyRef === this.agentRefOf(agent)
-        && this.state.agentMutationAction === action && this.state.agentMutationKey === (button.dataset.agentInstanceKey || '');
-      const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
-      button.dataset.agentActionAvailable = state.available ? 'true' : 'false';
-      button.textContent = own || state.pending ? definition.pending : definition.label;
-      button.setAttribute('aria-disabled', state.available && !blocked ? 'false' : 'true');
-      button.setAttribute('aria-busy', own || state.pending ? 'true' : 'false');
-      button.title = state.available ? definition.hint : state.reason;
+      this.updateActionButton(button, agent, state, definition.label, definition.pending, definition.hint);
       states.push(state);
     }
     return states;
+  }
+
+  updateActionButton(button, agent, state, label, pending, hint) {
+    const own = this.state.agentMutationBusyRef === this.agentRefOf(agent)
+      && this.state.agentMutationAction === button.dataset.agentAction && this.state.agentMutationKey === (button.dataset.agentInstanceKey || '');
+    const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
+    button.dataset.agentActionAvailable = state.available ? 'true' : 'false';
+    button.textContent = own || state.pending ? pending : label;
+    button.setAttribute('aria-disabled', state.available && !blocked ? 'false' : 'true');
+    button.setAttribute('aria-busy', own || state.pending ? 'true' : 'false');
+    button.title = state.available ? hint : state.reason;
   }
 
   latestNote(agentRef, matches) {
@@ -740,11 +757,12 @@ export class MarketplaceModal {
       .sort((left, right) => right.sequence - left.sequence)[0] || null;
   }
 
-  // An explanation of why an action was unavailable goes away once every action is available and unblocked.
+  // Clear a stale explanation even if a different action is still unavailable.
   updateRowNote(element, agentRef, latest, states) {
     if (!element) return;
     const blocked = this.state.busy === true || Boolean(this.state.agentMutationBusyRef);
-    const note = latest?.type === 'info' && !latest.persist && !blocked && states.length && states.every(state => state.available) ? null : latest;
+    const note = latest?.type === 'info' && !latest.persist && !blocked && states.length
+      && !states.some(state => state.reason === latest.text) ? null : latest;
     element.hidden = !note;
     element.className = `marketplace-agent-note${note?.type ? ` ${note.type}` : ''}`;
     element.setAttribute('role', note?.type === 'error' ? 'alert' : 'status');
@@ -956,8 +974,7 @@ export class MarketplaceModal {
   }
 
   async runAgentAction(action, agentRef, bound = {}) {
-    const definition = AGENT_ACTIONS[action];
-    if (!definition) return;
+    if (this.unloaded || (action !== 'sync_code' && !Object.hasOwn(AGENT_ACTIONS, action))) return;
     if (this.state.busy || this.state.agentMutationBusyRef) {
       if (agentRef && this.state.agentMutationBusyRef) {
         const scope = bound.agentBound === 'true' ? bound.agentInstanceKey : AGENT_SCOPE;
@@ -970,6 +987,19 @@ export class MarketplaceModal {
       return;
     }
     const agent = this.catalogAgent(agentRef);
+    if (action === 'sync_code') {
+      const state = agentSyncState(agent, this.state.marketplace);
+      if (!state.available || state.checkout !== bound.checkout) {
+        this.setAgentNote(agentRef, AGENT_SCOPE, 'info', state.reason || 'The checkout changed. Check the row and try again.', {persist: state.available});
+        return;
+      }
+      await this.mutateAgent({
+        agentRef, action, checkout: state.checkout,
+        sending: 'Checking the repository…', failure: 'Could not sync code.',
+      });
+      return;
+    }
+    const definition = AGENT_ACTIONS[action];
     const resolved = this.resolveBound(agent, bound);
     if (!resolved.ok) {
       this.setAgentNote(agentRef, AGENT_SCOPE, 'info', STALE_INSTANCE, {persist: true});
@@ -990,6 +1020,31 @@ export class MarketplaceModal {
       done: definition.done,
       failure: `${definition.label} failed.`
     });
+  }
+
+  // Polling normally reads only agents. Recheck the checkout assignment before contacting Git.
+  async syncAgentCode(agentRef, checkout) {
+    this.invalidateAgentStatusRefresh();
+    this.agentUpdateController = new AbortController();
+    const {signal} = this.agentUpdateController;
+    try {
+      const fresh = await this.requestMarketplace(null, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS)]),
+      });
+      signal.throwIfAborted();
+      if (!Array.isArray(fresh?.repositories) || !Array.isArray(fresh?.agents)) {
+        throw new Error('Could not verify the agent and repository.');
+      }
+      this.applyMarketplaceSnapshot(fresh);
+      const state = agentSyncState(this.catalogAgent(agentRef), fresh);
+      if (!state.available || state.checkout !== checkout) {
+        throw new Error(state.reason || 'The checkout changed. Check the row and try again.');
+      }
+      return await updateMarketplaceCheckout(checkout, signal,
+        text => this.setAgentNote(agentRef, AGENT_SCOPE, 'pending', text));
+    } finally {
+      this.agentUpdateController = null;
+    }
   }
 
   // The Disable of one instance of several. Ploinky names the instance by its container.
@@ -1019,10 +1074,10 @@ export class MarketplaceModal {
 
   // One agent mutation at a time. Its progress and outcome are shown in the agent's own row, and
   // the row's state is read from Ploinky again when it ends, whatever the outcome.
-  async mutateAgent({ agentRef, alias = '', instanceKey = '', instanceName = '', action = '', verb, body, sending, accepted, done, failure }) {
+  async mutateAgent({ agentRef, alias = '', instanceKey = '', instanceName = '', action = '', verb, body, sending, accepted, done, failure, checkout }) {
     // Outcomes and explanations of earlier actions are over. A failure stays until it is dismissed
     // or the same row, or the same instance line, starts another action.
-    const scope = action ? instanceKey : AGENT_SCOPE;
+    const scope = action && action !== 'sync_code' ? instanceKey : AGENT_SCOPE;
     const own = this.catalogAgent(agentRef);
     const lines = agentInstances(own).length > 1 ? agentInstances(own).map(instance => instance.key) : [];
     const replaced = note => note.agentRef === agentRef && (lines.includes(scope) ? note.scope === scope : !lines.includes(note.scope));
@@ -1035,16 +1090,21 @@ export class MarketplaceModal {
     this.refreshAgentRows();
     let outcome = { type: 'success', text: done };
     try {
-      const marketplace = await this.requestMarketplace(body, {
-        onAccepted: () => { if (!this.unloaded) this.setAgentNote(agentRef, scope, 'pending', accepted); }
-      });
-      if (this.unloaded) return;
-      this.mergeMarketplaceSnapshot(marketplace);
+      if (action === 'sync_code') {
+        outcome.text = await this.syncAgentCode(agentRef, checkout);
+        if (!this.unloaded) await this.refreshAgentCatalog();
+      } else {
+        const marketplace = await this.requestMarketplace(body, {
+          onAccepted: () => { if (!this.unloaded) this.setAgentNote(agentRef, scope, 'pending', accepted); }
+        });
+        if (this.unloaded) return;
+        this.mergeMarketplaceSnapshot(marketplace);
+      }
     } catch (error) {
       if (this.unloaded) return;
       outcome = { type: 'error', text: error?.message || failure };
       if (this.isManagementLoss(error)) this.revokeManagement(error);
-      await this.refreshAfterFailure();
+      await this.refreshAgentCatalog();
     } finally {
       this.state.agentNotes = Object.fromEntries(Object.entries(this.state.agentNotes).filter(([, note]) => !note.busyHint));
       Object.assign(this.state, {
@@ -1052,6 +1112,7 @@ export class MarketplaceModal {
       });
       if (!this.unloaded) {
         const agent = this.catalogAgent(agentRef);
+        if (action === 'sync_code' && !agent) this.setStatus(`${agentRef} — ${outcome.text}`, outcome.type);
         if (agent) this.expandGroup(agentGroupKey(agent));
         // The outcome of an instance that is no longer listed is reported for the agent, naming it.
         if (scope !== AGENT_SCOPE && !agentInstances(agent).some(instance => instance.key === scope)) {
@@ -1066,12 +1127,12 @@ export class MarketplaceModal {
     }
   }
 
-  async refreshAfterFailure() {
+  async refreshAgentCatalog() {
     try {
       const agents = await this.fetchMarketplaceHalf('agents', { signal: AbortSignal.timeout(REFRESH_AFTER_MUTATION_MS) });
       if (!this.unloaded) this.mergeMarketplaceSnapshot(agents);
     } catch (error) {
-      // The regular refresh reads the state again; the mutation's own error is what the row shows.
+      // A regular poll can retry the read. Keep the outcome of the action on the row.
       if (!this.unloaded && this.isManagementLoss(error)) this.revokeManagement(error);
     }
   }
@@ -1353,7 +1414,7 @@ export class MarketplaceModal {
     }
     if (this.noticeEl.children?.length) return;
     const text = document.createElement('span');
-    text.textContent = 'Production: Restart, Reinstall and repository changes are off here. Agent code changes only through the deploy workflow.';
+    text.textContent = 'In production, Sync Code, Restart, Reinstall and repository changes are off. Use the deploy workflow.';
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'marketplace-status-dismiss';
@@ -1722,7 +1783,7 @@ export class MarketplaceModal {
   agentRowSignature(agent, repository) {
     return JSON.stringify([
       this.canManageMarketplace(), agent.ref, agent.repo, agent.name, agent.about, agent.enableModes,
-      repository?.displayName || '', this.getAgentSettingsItem(agent)?.key || '',
+      repository?.displayName || '', agentCheckout(agent, this.state.marketplace.repositories), this.getAgentSettingsItem(agent)?.key || '',
     ]);
   }
 
@@ -1920,7 +1981,13 @@ export class MarketplaceModal {
       const toggleSlot = document.createElement('div');
       toggleSlot.className = 'marketplace-agent-toggle-slot';
       toggleSlot.append(this.createToggleButton(agent, currentMode));
-      controls.append(settingsSlot, actions, toggleSlot);
+      const sync = document.createElement('button');
+      sync.type = 'button';
+      sync.className = 'gray-button marketplace-action marketplace-action-sync';
+      sync.dataset.agentAction = 'sync_code';
+      sync.dataset.agentTarget = agentRef;
+      sync.dataset.checkout = agentCheckout(agent, this.state.marketplace.repositories);
+      controls.append(settingsSlot, sync, actions, toggleSlot);
     } else {
       controls.append(actions);
     }
