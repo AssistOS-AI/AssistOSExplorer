@@ -1,4 +1,6 @@
 import { inspectIntake } from './intake.mjs';
+import { authorizedV2, requestV2 } from './scan-v2.mjs';
+import { intakeRoot } from './intake-storage.mjs';
 import { requestScan } from './submission-scans.mjs';
 
 try {
@@ -15,7 +17,11 @@ try {
         process.stdout.write(JSON.stringify({ error: 'Authenticated agent required', statusCode: 403 }));
     } else {
         const input = envelope.input ?? envelope.arguments ?? {};
-        const outcome = input.action === 'scan' ? await requestScan(grant.sub, input.id, input.digest) : await inspectIntake(grant.sub, input);
+        const outcome = (input.contractVersion === undefined || input.contractVersion === 1) && !('identity' in input) && !('context' in input)
+            ? input.action === 'scan' ? await requestScan(grant.sub, input.id, input.digest) : await inspectIntake(grant.sub, input)
+            : input.contractVersion === 2 && authorizedV2(grant)
+                ? await requestV2(grant.sub, input, { objectives: intakeRoot, submissions: '/root/submission-scans', input: '/quarantine-input' })
+                : { error: 'Authenticated agent required', statusCode: 403 };
         process.stdout.write(JSON.stringify(outcome));
     }
 } catch {

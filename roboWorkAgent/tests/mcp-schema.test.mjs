@@ -199,3 +199,14 @@ test('a plain grant inside the workspace becomes an export over it, and one in .
     const at = args.indexOf(shared);
     assert.deepEqual(args.slice(at - 1, at + 4), ['--folder', shared, 'at', shared, 'expose']);
 });
+
+test('the document operation accepts only a sealed payload through the internal tool boundary', async t => {
+    const { call, launches } = await service(t);
+    const input = { payload: 'synthetic-opaque-envelope' };
+    assert.deepEqual(schema('document_run').parse(input), input);
+    assert.equal(schema('document_run').safeParse({ cwd: '/work' }).success, false);
+    await assert.rejects(call('document_run', input, { invocation: { sub: 'user:reader',
+        actor: { kind: 'user', id: 'user:reader' } } }), { code: 'CALLER_REFUSED' });
+    await assert.rejects(call('document_run', input), { code: 'DOCUMENT_UNAVAILABLE' });
+    assert.equal(launches.length, 0);
+});

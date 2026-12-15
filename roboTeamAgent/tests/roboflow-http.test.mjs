@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ async function fixture(t) {
     const inputs = new Map();
     roboflow.securityFirewall.call = async (_agent, _tool, { action, id, fields, files }) => {
         if (action === 'prepare') {
-            const id = randomUUID();
+            assert.match(id, /^[a-f0-9-]{36}$/);
             inputs.set(id, createHash('sha256').update(JSON.stringify({ fields, files })).digest('hex'));
             return { id };
         }
@@ -372,9 +372,9 @@ test('only an administrator can override securityFirewall after confirming the w
 test('only signed administrators receive pending review excerpts', async t => {
     const f = await fixture(t);
     const objective = 'Private text including <em>flagged wording</em>';
-    f.roboflow.securityFirewall.call = async (_agent, _tool, { action }) => {
-        if (action === 'prepare') return { id: randomUUID() };
-        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'graphic_violence',
+    f.roboflow.securityFirewall.call = async (_agent, _tool, { action, id }) => {
+        if (action === 'prepare') return { id };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence',
             range: { start: 27, end: 42 } }], digest: createHash('sha256')
             .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
         return { ok: true };
@@ -392,10 +392,34 @@ test('only signed administrators receive pending review excerpts', async t => {
     const member = await view('user');
     assert.equal(member.canReviewSecurityFirewall, false);
     assert.equal(member.securityFirewallReview.excerpts, undefined);
+    assert.equal(member.securityFirewallReview.reviewId, undefined);
     const admin = await view('admin');
     assert.equal(admin.canReviewSecurityFirewall, true);
     assert.deepEqual(admin.securityFirewallReview.excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
     assert.equal((await f.request(route + '/securityFirewall-review', 'user', { decision: 'reject' })).status, 403);
-    assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision: 'reject' })).status, 200);
+    assert.ok(admin.securityFirewallReview.reviewId);
+    for (const decision of ['approve', 'reject']) {
+        assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision, reviewId: 'stale' })).status, 409);
+        assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision })).status, 409);
+    }
+    assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision: 'reject', reviewId: admin.securityFirewallReview.reviewId })).status, 200);
     assert.equal((await view('admin')).securityFirewallReview.excerpts, undefined);
+});
+
+test('only a directly authenticated administrator can request a private document turn', async t => {
+    const f = await fixture(t);
+    const calls = [];
+    f.roboflow.documentController.request = async (input, owner) => {
+        calls.push({ input, owner });
+        return { runId: 'private-run', generation: 1, state: 'complete' };
+    };
+    const route = '/api/roboflow/document-runs';
+    const input = { action: 'start', submissionId: 'example' };
+    assert.equal((await f.request(route, 'user', input)).status, 403);
+    assert.deepEqual(calls, []);
+    const response = await f.request(route, 'admin', input);
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls, [{ input, owner: 'user:actor' }]);
+    assert.deepEqual(await response.json(), { ok: true, runId: 'private-run', generation: 1, state: 'complete' });
+    assert.equal(f.started.length, 0);
 });

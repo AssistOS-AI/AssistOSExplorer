@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-const distribution = new URL('file:///opt/security-firewall/node_modules/pdfjs-dist/');
+// Both the installed inspector and the source tree have node_modules beside the library directory.
+const distribution = new URL('../node_modules/pdfjs-dist/', import.meta.url);
 
-export async function inspectPdfPages(file, visit) {
+export async function inspectPdfPages(file, visit, { textOnly = false } = {}) {
     const { getDocument, VerbosityLevel } = await import(new URL('legacy/build/pdf.mjs', distribution));
     const bytes = await readFile(file);
     const task = getDocument({
@@ -12,6 +13,7 @@ export async function inspectPdfPages(file, visit) {
         cMapPacked: true,
         standardFontDataUrl: fileURLToPath(new URL('standard_fonts/', distribution)),
         disableFontFace: true,
+        ...(textOnly && { maxImageSize: 0 }),
         useSystemFonts: false,
         useWasm: false,
         isEvalSupported: false,
@@ -23,35 +25,74 @@ export async function inspectPdfPages(file, visit) {
         for (let number = 1; number <= document.numPages; number++) {
             const page = await document.getPage(number);
             try {
-                if (await visit(page, number) === false) return false;
+                if (await visit(page, number, document.numPages) === false) return false;
             } finally { page.cleanup(); }
         }
         return true;
     } finally { await task.destroy(); }
 }
 
+// Observation only. A non-painting text mode is a hint, including on legitimate OCR layers.
+// Keep page-text offsets authoritative. Repeated or transformed glyphs cannot be located reliably.
+export async function pdfNonPaintingRanges(page, text) {
+    const { OPS, AnnotationMode } = await import(new URL('legacy/build/pdf.mjs', distribution));
+    const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
+    const stack = [];
+    const ranges = [];
+    let mode = 0, unmapped = 0, glyphs = 0;
+    if (fnArray.length > 50000) return null;
+    for (const [index, op] of fnArray.entries()) {
+        if (op === OPS.save || op === OPS.paintFormXObjectBegin) {
+            if (stack.length >= 128) return null;
+            stack.push(mode);
+        } else if (op === OPS.restore || op === OPS.paintFormXObjectEnd) {
+            if (!stack.length) return null;
+            mode = stack.pop();
+        } else if (op === OPS.setTextRenderingMode) {
+            mode = argsArray[index][0];
+        } else if (op === OPS.showText && (mode === 3 || mode === 7)) {
+            const run = argsArray[index][0];
+            glyphs += run.length;
+            if (glyphs > 65536 || ranges.length + unmapped >= 64) return null;
+            const value = run.map(glyph => glyph.unicode ?? '').join('');
+            const start = value.trim() ? text.indexOf(value) : -1;
+            if (start < 0 || text.indexOf(value, start + 1) !== -1) unmapped++;
+            else ranges.push({ start, end: start + value.length });
+        }
+    }
+    return { ranges, unmapped };
+}
+
+export async function readPdfPageText(page, maxBytes) {
+    const reader = page.streamTextContent().getReader();
+    const chunks = [];
+    let length = 0;
+    try {
+        for (let part = await reader.read(); !part.done; part = await reader.read()) {
+            const text = part.value.items.map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
+            length += Buffer.byteLength(text);
+            if (length > maxBytes) {
+                await reader.cancel(new Error('PDF text exceeds inspection capacity'));
+                return null;
+            }
+            chunks.push(text);
+        }
+        return chunks.join('');
+    } finally {
+        reader.releaseLock();
+    }
+}
+
 export async function readPdfText(file, maxBytes) {
     try {
         const chunks = [];
-        let length = 0;
+        let remaining = maxBytes;
         const complete = await inspectPdfPages(file, async page => {
-            const reader = page.streamTextContent().getReader();
-            try {
-                for (let part = await reader.read(); !part.done; part = await reader.read()) {
-                    const text = part.value.items.map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
-                    length += Buffer.byteLength(text);
-                    if (length > maxBytes) {
-                        await reader.cancel(new Error('PDF text exceeds inspection capacity'));
-                        return false;
-                    }
-                    chunks.push(text);
-                }
-                length += 1;
-                if (length > maxBytes) return false;
-                chunks.push('\n');
-            } finally {
-                reader.releaseLock();
-            }
+            if (remaining < 1) return false;
+            const text = await readPdfPageText(page, remaining - 1);
+            if (text === null) return false;
+            remaining -= Buffer.byteLength(text) + 1;
+            chunks.push(text, '\n');
         });
         return complete ? chunks.join('') : null;
     } catch (error) {

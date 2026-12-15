@@ -9,6 +9,14 @@ RoboWork is a resident global Ploinky agent on the existing roboteam-agent runti
 
 ## Core Content
 
+### Isolated document operation
+
+Only the verified RoboTeam service may call `document_run`. The service additionally authenticates each signed operation using the private `server-state/document-reader.json` configuration. The request names one robot, phase, generation, execution, book and source digest. A missing key, invalid signature, unsupported stage, changed source, expired operation or unavailable sandbox must block processing. There is no fallback to `run_start`.
+
+The fixed Linux worker receives bounded text only through its private standard streams. Bubblewrap unshares the namespaces and starts it with Node, its necessary dynamic libraries and the fixed script in a disposable root. The worker receives no workspace, persistent home, credentials, arbitrary commands, model settings or MCP channel. The broker supplies a configured model and the certified AgentLib connection. A tool request from the model is refused. The per-worker deadline is 80 seconds.
+
+The private receipt database under `server-state/document-runs` serializes generations. Only an identical authorized replay can recover a completed draft. An interrupted inference cannot be replayed as a new request. Revoke the old assignment before replacing it. The controller must receive both version 2 service acknowledgements. RoboWork confirms revocation and clears its cached draft. Only the ScriptaHub receipt establishes whether the draft was durably stored. A lost reply after storage cannot authorize another generation. Generic run and terminal interfaces do not carry document jobs.
+
 ### Native account failures
 
 When ALA reports a failed native invocation through `@@ALA_EVENT@@` with type `coding-agent-failed`, RoboWork must classify authentication, depleted credits and provider rate limits. The classifier accepts only the seven supported agent identifiers and the native record's bounded message and optional `failure.code` and `failure.httpStatus`. It must not scan assistant messages, tool output, ordinary stderr or task-failure callbacks. Classification must happen only after a nonzero process exit, excluding cancellation, signals, interruption, log-cap termination and log-write failure. A recovered native retry or a successful process exit must not trigger replacement.

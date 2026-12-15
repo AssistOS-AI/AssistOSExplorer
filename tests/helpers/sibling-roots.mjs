@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const SIBLINGS = Object.freeze({
+    ScriptaHubAgent: Object.freeze({ env: 'SCRIPTAHUB_ROOT', directory: 'ScriptaHubAgent' }),
     'legacy-agents': Object.freeze({ env: 'LEGACY_AGENTS_ROOT', directory: 'legacy-agents' }),
     webmeet: Object.freeze({ env: 'WEBMEET_ROOT', directory: 'webmeet' }),
     ploinky: Object.freeze({ env: 'PLOINKY_ROOT', directory: 'ploinky' }),

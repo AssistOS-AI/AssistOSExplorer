@@ -3,10 +3,34 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { loadAgentClient } from '../run-client.mjs';
 import { invalid } from './graph.mjs';
+import { describeScanPolicy, createScanIdentity, verifyScanResult } from './scan-contract.mjs';
 import { securityFirewallEdgeId, securityFirewallNodeId } from './securityFirewall-state.mjs';
 
 const quarantineId = /^[a-f0-9-]{36}$/;
 const digest = text => createHash('sha256').update(text).digest('hex');
+const editorialReasons = new Set(['sexually_explicit', 'sexual_exploitation', 'graphic_violence', 'violent_extremism',
+    'hate_or_harassment', 'self_harm', 'dangerous_activity', 'privacy_or_abuse', 'harmful_advice', 'classification-uncertain']);
+
+function objectiveResult(result, id, expectedDigest, length) {
+    if (!result || (result.id !== undefined && result.id !== id)
+        || (result.contractVersion !== undefined && result.contractVersion !== 1)
+        || result.digest !== expectedDigest) return { state: 'unavailable' };
+    if (result.state === 'pending') return (result.findings === undefined || Array.isArray(result.findings) && !result.findings.length)
+        && (result.pendingChecks === undefined || Array.isArray(result.pendingChecks) && !result.pendingChecks.length)
+        ? { state: 'pending' } : { state: 'unavailable' };
+    if (!Array.isArray(result.findings) || (result.pendingChecks !== undefined
+        && (!Array.isArray(result.pendingChecks) || result.pendingChecks.length))) return { state: 'unavailable' };
+    const findings = result.findings;
+    if (findings.some(finding => !finding || finding.field !== 'objective' || finding.index !== undefined || finding.page !== undefined
+        || (finding.range !== undefined && (!Number.isSafeInteger(finding.range?.start) || !Number.isSafeInteger(finding.range?.end)
+            || finding.range.start < 0 || finding.range.end <= finding.range.start || finding.range.end > length))
+        || !((finding.state === 'review' && editorialReasons.has(finding.reason))
+            || (finding.state === 'rejected' && finding.reason === 'control-characters')))) return { state: 'unavailable' };
+    const state = findings.some(finding => finding.state === 'rejected') ? 'rejected'
+        : findings.length ? 'review' : 'passed';
+    return result.state === state ? { state, findings: findings.map(({ field, reason, state, range }) =>
+        ({ field, reason, state, ...(range && { range: { start: range.start, end: range.end } }) })) } : { state: 'unavailable' };
+}
 
 async function callAgent(agent, tool, input) {
     const createClient = await loadAgentClient();
@@ -55,7 +79,7 @@ export class WorkflowSecurityFirewall {
         if (!(await fs.lstat(this.folder)).isDirectory()) throw Error('Invalid workflow quarantine directory');
         const id = randomUUID();
         await fs.writeFile(path.join(this.folder, id), objective, { flag: 'wx', mode: 0o600 });
-        return { id, sha256: digest(objective) };
+        return { id, sha256: digest(objective), scanReferences: [], ...(process.env.SECURITY_FIREWALL_ANALYSIS_ID !== undefined && { contractVersion: 2 }) };
     }
 
     async objective(reference) {
@@ -72,9 +96,9 @@ export class WorkflowSecurityFirewall {
         if (quarantineId.test(reference?.id || '')) await fs.rm(path.join(this.folder, reference.id), { force: true });
     }
 
-    async inspect(flow, { objectiveApproved = false } = {}) {
+    async inspect(flow, { objectiveApproved = false, rememberScan, forgetScan } = {}) {
         if (flow.quarantine && flow.securityFirewallEnabled && !objectiveApproved) {
-            const result = await this.inspectObjective(flow.quarantine);
+            const result = await this.inspectObjective(flow.quarantine, { rememberScan, forgetScan });
             if (result.state !== 'passed') return result;
         }
         let deferred = 0;
@@ -116,27 +140,61 @@ export class WorkflowSecurityFirewall {
             ...(reviewItems.length && { reviewItems }) };
     }
 
-    async inspectObjective(quarantine) {
+    async objectiveIdentity(quarantine) {
         const fields = { objective: await this.objective(quarantine) };
-        const files = [];
-        const prepared = await this.call('securityFirewallAgent', 'securityFirewall_inspect_input', { action: 'prepare', id: quarantine.id, fields, files });
-        if (!quarantineId.test(prepared.id || '')) return { state: 'unavailable' };
-        let result;
-        try {
-            result = prepared.state ? prepared
-                : await this.call('securityFirewallAgent', 'securityFirewall_inspect_input', { action: 'inspect', id: prepared.id });
-            if (result.digest !== digest(JSON.stringify({ fields, files }))
-                || (result.state === 'review' && !Array.isArray(result.findings))) return { state: 'unavailable' };
-            return result;
-        } finally {
-            if (result?.state !== 'pending') await this.discardObjectiveScan(prepared.id);
+        const analysisId = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+        if (analysisId === undefined) {
+            if (quarantine.contractVersion === 2) throw Error('A version 2 scan is required');
+            return { fields };
         }
+        const policy = describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
+        const descriptor = await this.call('securityFirewallAgent', 'securityFirewall_inspect_input', { action: 'describe', contractVersion: 2 });
+        if (!descriptor || Object.keys(descriptor).sort().join() !== Object.keys(policy).sort().join()
+            || Object.keys(policy).some(key => descriptor[key] !== policy[key])) throw Error('Incompatible scan policy');
+        const context = { owner: 'agent:AchillesIDE/roboTeamAgent', workflow: 'objective', queue: 'objective', kind: 'objective',
+            originalIndexes: [], sources: [{ id: 'objective', field: 'objective', role: 'objective' }] };
+        return { fields, context, identity: createScanIdentity({ id: quarantine.id, fields, files: [], policy, ...context }) };
     }
 
-    async discardObjectiveScan(id) {
-        if (!quarantineId.test(id || '')) return;
-        await this.call('securityFirewallAgent', 'securityFirewall_inspect_input', { action: 'discard', id }).catch(() => {});
+    async reviewMatches(quarantine, review) {
+        const { identity } = await this.objectiveIdentity(quarantine);
+        if (!identity) return review.version === 1;
+        return review.version === 2 && ['contextDigest', 'policyId', 'analysisId'].every(key => review[key] === identity[key]);
     }
+
+    async inspectObjective(quarantine, { rememberScan, forgetScan } = {}) {
+        const { fields, context, identity } = await this.objectiveIdentity(quarantine);
+        const files = [];
+        const binding = identity ? { contractVersion: 2, identity } : {};
+        const reference = { id: quarantine.id, ...binding };
+        if (rememberScan) await rememberScan(reference);
+        const prepared = await this.call('securityFirewallAgent', 'securityFirewall_inspect_input',
+            { action: 'prepare', id: quarantine.id, fields, files, ...binding, ...(identity ? { context } : {}) });
+        if (prepared.id !== quarantine.id) return { state: 'unavailable' };
+        const result = prepared.state ? prepared : await this.call('securityFirewallAgent', 'securityFirewall_inspect_input',
+            { action: 'inspect', id: quarantine.id, ...binding });
+        let core = result;
+        if (identity) {
+            try { core = verifyScanResult(identity, result); } catch { return { state: 'unavailable' }; }
+        }
+        const validated = objectiveResult(core, quarantine.id, digest(JSON.stringify({ fields, files })), fields.objective.length);
+        if (['passed', 'review', 'rejected'].includes(validated.state)) {
+            if (await this.discardObjectiveScan(prepared.id, identity)) await forgetScan?.(reference);
+        }
+        if (identity && validated.state === 'review') Object.assign(validated, { version: 2,
+            contextDigest: identity.contextDigest, policyId: identity.policyId, analysisId: identity.analysisId, resultDigest: result.resultDigest });
+        return validated;
+    }
+
+    async discardObjectiveScan(id, identity, objectiveSha256) {
+        if (!quarantineId.test(id || '')) return false;
+        const binding = identity ? { contractVersion: 2, identity }
+            : objectiveSha256 !== undefined ? { contractVersion: 2, objectiveSha256 } : {};
+        const result = await this.call('securityFirewallAgent', 'securityFirewall_inspect_input',
+            { action: 'discard', id, ...binding }).catch(() => null);
+        return result?.ok === true;
+    }
+
 }
 
 function withSecurityFirewall(graph) {

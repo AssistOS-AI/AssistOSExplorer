@@ -34,6 +34,24 @@ The shared proxy pool lives in the optional [proxyAgent](https://github.com/Assi
 
 **Import CSV** in the Robots tab lets administrators create robots from a CSV of email addresses. Only the email column is kept; passwords and other columns are dropped in the browser. RoboTeam creates one robot per new address, named exactly by the address, and skips addresses that already name a robot. A robot named by an address owns that mailbox: its Browser and Desktop tasks are told that the address is theirs and that a person signs the mailbox in to the robot's Chromium; robots never receive passwords and must not sign in or recover the mailbox themselves. See [DS009](docs/specs/DS009-robot-email-identity.md) and [Email robots](docs/operations.html#emails).
 
+## Isolated proposal drafts
+
+The document reader is an opt-in Linux pilot for new, preselected ScriptaHub book proposals. It accepts a clean, inspected set of string fields up to 64 KiB with no attachments, borrowed editions or annotations. The reader runs one fixed task inside Bubblewrap. It has no workspace, shell, direct network, general tool channel or publishing authority. RoboWork brokers the model request through Soul Gateway. The ordinary workflow launcher and scheduled jobs keep their existing permissions.
+
+Use only synthetic proposals with test accounts and isolated storage. The normal admission and funding rules still apply. The private draft does not advance the ordinary queued task, settle credits or produce a published book. The pilot has no publisher or automatic migration of existing work.
+
+All three services need separate private, regular JSON files with mode `0600` in their own service storage, outside robot and workspace mounts. The pilot is off by default. Provision trust separately from workspace configuration. All files use `version` 1, the same `policyId` and the controller's `graphDigest`. To inspect that digest from this directory, run `node --input-type=module -e "import {documentGraphDigest} from './server/document-action-scope.mjs'; console.log(documentGraphDigest)"`.
+
+| Service and default file | Additional settings |
+| --- | --- |
+| RoboTeam `/root/roboflow/document-controller.json` | `robotId`, approved `submissionIds`, `controllerKey` as a private Ed25519 PKCS#8 PEM, and distinct `libraryKey` and `readerKey` values, each 32 random bytes encoded in base64 |
+| ScriptaHub `/data/server-state/document-reader.json` | Matching `submissionIds`, public Ed25519 SPKI PEM in `controllerKey`, and the library key in `channelKey` |
+| RoboWork `/root/server-state/document-reader.json` | Public Ed25519 SPKI PEM in `controllerKey`, reader key in `channelKey`, and the approved gateway `model` |
+
+Only a directly signed administrator can use `POST /api/roboflow/document-runs`. Send `action` equal to `reserve` with `submissionId` to obtain a run ID before dispatch, or `start` with the same input to run immediately. Use `status`, `resume` or `revoke` with `runId`. Only run ID, state and generation are returned with the success flag. A paused run can retry using its receipts. If a run stays in `revoking`, restore receiver connectivity and the original trust settings, then resume. A replacement needs both version 2 acknowledgements and confirmation that ScriptaHub has no stored draft. A save that succeeded before a lost reply or cancellation completes the original run. If a peer is unavailable or returns an older receipt, the turn stays in recovery.
+
+From the Explorer repository root, `ROBOWORK_REQUIRE_BWRAP=1 node --test tests/integration/document-isolation.test.mjs` exercises the real Linux reader with a test model connection and ephemeral keys. It requires the ScriptaHub and Ploinky checkouts alongside Explorer or their paths in `SCRIPTAHUB_ROOT` and `PLOINKY_ROOT`.
+
 ## RoboFlow team workflows
 
 RoboFlow owns directed task graphs end to end. Administrators create and edit global workflow types with prompts, skill selections and terminal, desktop or browser modes. RoboFlow chooses a matching robot at each visit and follows directed connections. The protected Standard development workflow (id `default`) has one task using the default robot and requires a caller-selected execution mode. The front copilot lists types and starts a workflow through `roboflow_start_flow`; it does not drive individual phases. SQLite retains immutable run graphs and task instances, with output files in the working directory and ordinary flow pages for monitoring and continuation. See [DS007](docs/specs/DS007-roboflow-team-workflow.md).

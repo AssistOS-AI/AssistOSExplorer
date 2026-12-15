@@ -1,3 +1,5 @@
+import { describeScanPolicy } from './scan-contract.mjs';
+import { DocumentController } from '../document-action-scope.mjs';
 import { WorkflowSecurityFirewall } from './securityFirewall.mjs';
 import { objectiveReviewExcerpts, objectiveReviewRanges } from './securityFirewall-context.mjs';
 import { securityFirewallNodeId } from './securityFirewall-state.mjs';
@@ -24,6 +26,16 @@ import { robotCodingAgents, GUI_CODING_AGENTS } from '../coding-agents.mjs';
 import { recordWorkflowAlaFailure } from '../robot-ala-failures.mjs';
 import { phaseRobots, retryUnavailablePhase } from './workflow-failover.mjs';
 import { retryWorkflowResponse } from './response-retry.mjs';
+
+function hasObjectiveBinding(review, flow) {
+    if (!review.reviewId || !review.resultDigest || review.objectiveDigest !== flow.quarantine?.sha256) return false;
+    const analysisId = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    if (analysisId === undefined) return review.version === 1 && flow.quarantine?.contractVersion !== 2;
+    if (review.version !== 2 || !review.contextDigest || review.analysisId !== analysisId) return false;
+    try {
+        return review.policyId === describeScanPolicy({ revision: 'technical-editorial-v1', analysisId }).policyId;
+    } catch { return false; }
+}
 
 const terminal = state => ['completed', 'failed', 'paused', 'terminated'].includes(state);
 // Live Sessions owner: the signed principal (user:<id>) of the user who started
@@ -55,6 +67,7 @@ export class RoboFlowService {
         this.presets = options.presets || readPresets();
         this.registry = new WorkflowRegistry({ directory: options.workflowsDirectory || path.join(path.dirname(this.database.file), FLOWS_FOLDER),
             presetIds: this.presets.map(preset => preset.id), workspaceRoot: this.workspaceRoot, folders: this.scheduleFolders });
+        this.documentController = new DocumentController({ database: this.database, send: options.documentOperation });
         this.securityFirewall = new WorkflowSecurityFirewall(this.database, options.securityFirewallCall);
         this.securityFirewallPolls = new Map();
         this.securityFirewallPollMs = options.securityFirewallPollMs ?? 1000;
@@ -420,8 +433,48 @@ export class RoboFlowService {
         });
         let result;
         try {
+            if (flow.quarantine && flow.securityFirewallEnabled && flow.quarantine.contractVersion !== 2
+                && (process.env.SECURITY_FIREWALL_ANALYSIS_ID !== undefined || flow.securityFirewallReview?.version === 2)) {
+                await this.store.update(flow.id, current => {
+                    current.quarantine.scanReferences ??= [{ id: current.quarantine.id }];
+                    current.quarantine.contractVersion = 2;
+                });
+                flow.quarantine.scanReferences ??= [{ id: flow.quarantine.id }];
+                flow.quarantine.contractVersion = 2;
+            }
+            if (flow.securityFirewallReview?.status === 'approved' && flow.securityFirewallReview.instanceId === instance.id) {
+                if (!hasObjectiveBinding(flow.securityFirewallReview, flow)) {
+                    await this.store.update(flow.id, current => { current.securityFirewallReview.status = 'recheck'; });
+                    flow.securityFirewallReview.status = 'recheck';
+                } else {
+                    if (!await this.securityFirewall.reviewMatches(flow.quarantine, flow.securityFirewallReview)) throw Error('Stale review');
+                }
+            }
             result = await this.securityFirewall.inspect(flow, {
                 objectiveApproved: flow.securityFirewallReview?.status === 'approved' && flow.securityFirewallReview.instanceId === instance.id,
+                rememberScan: async reference => {
+                    const refs = flow.quarantine.scanReferences || [];
+                    for (const old of refs) {
+                        if (JSON.stringify(old) === JSON.stringify(reference)) continue;
+                        if (!await this.securityFirewall.discardObjectiveScan(old.id, old.identity)) throw Error('Previous scan cleanup pending');
+                        await this.store.update(flow.id, current => {
+                            current.quarantine.scanReferences = (current.quarantine.scanReferences || []).filter(item => JSON.stringify(item) !== JSON.stringify(old));
+                        });
+                        flow.quarantine.scanReferences = flow.quarantine.scanReferences.filter(item => JSON.stringify(item) !== JSON.stringify(old));
+                    }
+                    await this.store.update(flow.id, current => {
+                        if (current.quarantine.contractVersion === 2 && !current.quarantine.scanReferences) {
+                            // A later poll can replace the active identity but cannot account for pre-upgrade jobs.
+                            current.quarantine.legacyWithdrawal = { id: current.quarantine.id, contractVersion: 2,
+                                objectiveSha256: current.quarantine.sha256 ?? null };
+                        }
+                        current.quarantine.scanReferences ||= [];
+                        if (!current.quarantine.scanReferences.some(item => JSON.stringify(item) === JSON.stringify(reference))) current.quarantine.scanReferences.push(reference);
+                    });
+                },
+                forgetScan: async reference => this.store.update(flow.id, current => {
+                    current.quarantine.scanReferences = (current.quarantine.scanReferences || []).filter(item => JSON.stringify(item) !== JSON.stringify(reference));
+                }),
             });
         }
         catch { result = { state: 'unavailable' }; }
@@ -436,6 +489,9 @@ export class RoboFlowService {
         if (result.state === 'review') {
             await this.store.update(flow.id, current => {
                 current.securityFirewallReview = { status: 'pending', instanceId: instance.id,
+                    reviewId: crypto.randomUUID(), version: result.version || 1, objectiveDigest: flow.quarantine.sha256,
+                    ...(result.version === 2 ? { contextDigest: result.contextDigest, policyId: result.policyId, analysisId: result.analysisId } : {}),
+                    resultDigest: result.resultDigest || crypto.createHash('sha256').update(JSON.stringify({ version: 1, findings: result.findings })).digest('hex'),
                     reasons: [...new Set((result.findings || []).map(finding => finding?.reason)
                         .filter(reason => typeof reason === 'string' && /^[a-z_-]+$/.test(reason)))] };
                 current.securityFirewallReviewRanges = objectiveReviewRanges(result.findings || []);
@@ -465,14 +521,33 @@ export class RoboFlowService {
         timer.unref();
         this.securityFirewallPolls.set(id, timer);
     }
-    async reviewSecurityFirewall(id, decision, actorId) {
-        if (!['approve', 'reject'].includes(decision)) throw invalid('Choose whether to approve or reject the workflow input.');
+    async reviewSecurityFirewall(id, decision, actorId, reviewId) {
+        if (!['approve', 'reject', 'recheck'].includes(decision)) throw invalid('Choose a workflow input review action.');
         return this._serialize(id, async () => {
             const flow = await this.store.get(id);
             if (!flow) throw missing();
             const review = flow.securityFirewallReview;
-            if (flow.status !== 'paused' || review?.status !== 'pending') throw invalid('There is no pending securityFirewall review.');
-            if (decision === 'approve') await this.securityFirewall.objective(flow.quarantine);
+            const recheck = decision === 'recheck';
+            if (flow.status !== 'paused' || review?.status !== 'pending' || review.instanceId !== flow.currentInstanceId
+                || !flow.instances.some(instance => instance.id === review.instanceId && instance.taskId === securityFirewallNodeId)
+                || (recheck ? hasObjectiveBinding(review, flow) : !hasObjectiveBinding(review, flow) || review.reviewId !== reviewId)) {
+                throw Object.assign(invalid('The securityFirewall review changed; reload before deciding.'), { statusCode: 409 });
+            }
+            try {
+                if (recheck) await this.securityFirewall.objective(flow.quarantine);
+                else if (!await this.securityFirewall.reviewMatches(flow.quarantine, review)) throw Error('Stale review');
+            } catch {
+                throw Object.assign(invalid('The securityFirewall review changed. Reload before deciding.'), { statusCode: 409 });
+            }
+            if (recheck) {
+                // Older snapshots need a new verdict. Loading a flow must remain read-only.
+                await this.store.update(id, current => {
+                    current.securityFirewallReview.status = 'recheck';
+                    delete current.securityFirewallReviewRanges;
+                    current.pauseRequested = false;
+                });
+                return this._resumeInstance(id, review.instanceId, CONTINUE_PROMPT);
+            }
             await this.store.update(id, current => {
                 current.securityFirewallReview = { ...review, status: decision === 'approve' ? 'approved' : 'rejected', actorId,
                     decidedAt: new Date().toISOString() };
@@ -549,7 +624,16 @@ export class RoboFlowService {
             const flow = await this.store.get(id);
             if (!flow) throw missing();
             // Persist the irreversible gate before stopping processes or visiting children.
+            const refs = [];
+            if (flow.quarantine && flow.securityFirewallEnabled) {
+                const { id: objectiveId, legacyWithdrawal, scanReferences, contractVersion, sha256 } = flow.quarantine;
+                if (legacyWithdrawal) refs.push(legacyWithdrawal);
+                else if (scanReferences) refs.push(...scanReferences);
+                else if (contractVersion === 2) refs.push({ id: objectiveId, contractVersion, objectiveSha256: sha256 ?? null });
+                else refs.push({ id: objectiveId });
+            }
             await this.store.update(id, current => {
+                if (current.quarantine && refs.length) current.quarantine.scanReferences = refs;
                 current.status = 'terminated'; current.pauseRequested = true;
                 for (const phase of current.instances) delete phase.systemRecovery;
                 current.terminatedAt ||= new Date().toISOString();
@@ -564,9 +648,15 @@ export class RoboFlowService {
             const children = [...new Set(flow.instances.flatMap(item => item.childFlowIds || []))];
             if (flow.quarantine) {
                 try {
-                    if (this.securityFirewallPolls.has(id)) await this.securityFirewall.discardObjectiveScan(flow.quarantine.id);
+                    const pending = [];
+                    for (const ref of refs) {
+                        if (!await this.securityFirewall.discardObjectiveScan(ref.id, ref.identity, ref.objectiveSha256)) pending.push(ref);
+                    }
                     await this.securityFirewall.discard(flow.quarantine);
-                    await this.store.update(id, current => { delete current.quarantine; });
+                    await this.store.update(id, current => {
+                        if (pending.length) current.quarantine.scanReferences = pending;
+                        else delete current.quarantine;
+                    });
                 } catch (error) {
                     console.error('[roboflow] terminated objective cleanup failed:', error.code || 'unavailable');
                 }
@@ -809,7 +899,13 @@ export class RoboFlowService {
     }
     async listFlows({ folder } = {}) {
         return (await this.store.list()).filter(flow => !folder || flow.folder === folder)
-            .map(({ quarantine, securityFirewallReviewRanges, securityFirewallIntakeReviewItems, ...flow }) => flow);
+            .map(({ quarantine, securityFirewallReviewRanges, securityFirewallIntakeReviewItems, ...flow }) => {
+                if (flow.securityFirewallReview) {
+                    const { reviewId, objectiveDigest, resultDigest, contextDigest, policyId, analysisId, ...review } = flow.securityFirewallReview;
+                    flow.securityFirewallReview = review;
+                }
+                return flow;
+            });
     }
     async requestHumanInput(runtimeTaskId, input) {
         const binding = this.bindings.get(runtimeTaskId);
@@ -875,7 +971,9 @@ export class RoboFlowService {
         }
         if (flow.status === 'completed') flow.result = flow.instances.at(-1)?.finalResponse || '';
         const review = flow.securityFirewallReview;
-        if (includeSecurityFirewallContext && flow.status === 'paused' && review?.status === 'pending') {
+        if (includeSecurityFirewallContext && flow.status === 'paused' && review?.status === 'pending' && !hasObjectiveBinding(review, flow)) {
+            review.recheckRequired = true;
+        } else if (includeSecurityFirewallContext && flow.status === 'paused' && review?.status === 'pending') {
             const objective = await this.securityFirewall.objective(flow.quarantine).catch(() => null);
             if (objective !== null && this.store.getSync(id)?.revision === flow.revision) {
                 const excerpts = objectiveReviewExcerpts(objective, flow.securityFirewallReviewRanges ?? []);
@@ -885,6 +983,14 @@ export class RoboFlowService {
                 }
             }
         }
+        if (review) {
+            delete review.objectiveDigest;
+            delete review.resultDigest;
+            delete review.contextDigest;
+            delete review.policyId;
+            delete review.analysisId;
+        }
+        if (review && !includeSecurityFirewallContext) delete review.reviewId;
         delete flow.quarantine;
         delete flow.securityFirewallReviewRanges;
         delete flow.securityFirewallIntakeReviewItems;

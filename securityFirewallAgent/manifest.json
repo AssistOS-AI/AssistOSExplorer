@@ -9,6 +9,10 @@
   ],
   "profiles": {
     "default": {
+      "env": [
+        { "name": "SECURITY_FIREWALL_ANALYSIS_ID", "required": false },
+        { "name": "SECURITY_FIREWALL_OBSERVE_TEXT", "required": false }
+      ],
       "mounts": {
         "code": "ro"
       },

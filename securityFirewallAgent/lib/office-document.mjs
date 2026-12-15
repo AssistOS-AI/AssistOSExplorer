@@ -40,10 +40,12 @@ function decoder(bytes) {
     return new TextDecoder(bigEndian ? 'utf-16be' : littleEndian ? 'utf-16le' : 'utf-8', { fatal: true });
 }
 
-async function readXml(stream, parser) {
+async function readXml(stream, parser, remaining = Infinity) {
     let decode;
     let prefix = Buffer.alloc(0);
     for await (const chunk of stream) {
+        remaining -= chunk.length;
+        if (remaining < 0) throw Error('Word XML exceeds inspection capacity');
         if (!decode) {
             const bytes = prefix.length ? Buffer.concat([prefix, chunk]) : chunk;
             if (bytes.length < 2) { prefix = bytes; continue; }
@@ -87,6 +89,47 @@ export async function readOfficeText(file, maxBytes) {
             return chunks.join('');
         });
     } catch { return null; }
+}
+
+// Offline observation only. Locations are offsets in each extracted part, not XML offsets.
+export async function inspectOfficeTextParts(file, maxBytes, visit) {
+    return withArchive(file, async (zip, members) => {
+        const parts = [...members].filter(([name]) => textPart.test(name));
+        let bytes = 0;
+        let visited = 0;
+        for (const [name, entry] of parts) {
+            if (name.length > 96 || entry.uncompressedSize > maxBytes - bytes) return { expected: parts.length, visited, complete: false };
+            bytes += entry.uncompressedSize;
+            let text = '';
+            let inText = false;
+            let runStart = 0;
+            let hidden = false;
+            const hiddenRanges = [];
+            const parser = new SaxesParser({ xmlns: true });
+            parser.on('doctype', () => { throw Error('Word XML cannot contain a document type'); });
+            parser.on('opentag', tag => {
+                if (!wordNamespaces.has(tag.uri)) return;
+                if (tag.local === 'r') { runStart = text.length; hidden = false; }
+                if (tag.local === 'vanish' || tag.local === 'webHidden') {
+                    const value = Object.values(tag.attributes).find(attribute => attribute.local === 'val')?.value;
+                    if (!['0', 'false', 'off'].includes(value)) hidden = true;
+                }
+                if (tag.local === 't' || tag.local === 'instrText') inText = true;
+            });
+            parser.on('text', value => { if (inText) text += value; });
+            parser.on('cdata', value => { if (inText) text += value; });
+            parser.on('closetag', tag => {
+                if (!wordNamespaces.has(tag.uri)) return;
+                if (tag.local === 't' || tag.local === 'instrText') inText = false;
+                if (tag.local === 'r' && hidden) hiddenRanges.push({ start: runStart, end: text.length });
+                if (tag.local === 'p') text += '\n';
+            });
+            await readXml(await zip.openReadStreamPromise(entry), parser, entry.uncompressedSize);
+            await visit({ name, text, hiddenRanges });
+            visited++;
+        }
+        return { expected: parts.length, visited, complete: true };
+    });
 }
 
 export async function inspectOfficeImages(file, maxBytes, inspect) {

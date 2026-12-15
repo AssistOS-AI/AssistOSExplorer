@@ -175,6 +175,55 @@ test('runtime failures and errors outside response validation do not request res
     }
 });
 
+test('a pinned policy change invalidates both decisions and rechecks without downgrading the objective', async t => {
+    const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
+    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    t.after(() => {
+        if (previous === undefined) delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+        else process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous;
+    });
+    const scans = [];
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'a'.repeat(64);
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, request) => {
+        if (request.action === 'describe') return describeScanPolicy({
+            revision: 'technical-editorial-v1', analysisId: process.env.SECURITY_FIREWALL_ANALYSIS_ID,
+        });
+        if (request.action !== 'prepare') return { ok: true };
+        scans.push(request.contractVersion);
+        return sealScanResult(request.identity, { state: 'review', findings: [
+            { field: 'objective', state: 'review', reason: 'classification-uncertain' },
+        ], pendingChecks: [] });
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'A new book', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    const review = async () => (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    const old = await review();
+    assert.ok(old.reviewId);
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'b'.repeat(64);
+    for (const decision of ['approve', 'reject']) {
+        await assert.rejects(f.service.reviewSecurityFirewall(flow.id, decision, 'admin', old.reviewId), { statusCode: 409 });
+    }
+    assert.equal((await review()).recheckRequired, true);
+    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+    const next = await review();
+    assert.ok(next.reviewId && next.reviewId !== old.reviewId);
+    assert.deepEqual(scans, [2, 2]);
+    // An interruption can leave an approved review durable before dispatch resumes.
+    await f.service.store.update(flow.id, current => { current.securityFirewallReview.status = 'approved'; });
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'c'.repeat(64);
+    await f.service.resumeFlow(flow.id);
+    const retried = await review();
+    assert.equal(retried.status, 'pending');
+    assert.ok(retried.reviewId && retried.reviewId !== next.reviewId);
+    assert.deepEqual(scans, [2, 2, 2]);
+    delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+    assert.equal((await f.service.store.get(flow.id)).status, 'paused');
+    assert.deepEqual(scans, [2, 2, 2]);
+    assert.equal(f.started.length, 0);
+});
+
 test('a failure to start response correction fails the phase without a second automatic attempt', async t => {
     const f = await fixture(t);
     await f.service.createWorkflow(graph());
@@ -1541,7 +1590,7 @@ test('securityFirewall polls the same objective scan and a user pause prevents d
         assert.equal(input.action, 'prepare');
         calls.push(input.id);
         if (calls.length > 1) firstPoll.resolve();
-        return { id: input.id, digest, state: passed ? 'passed' : 'pending' };
+        return { id: input.id, digest, state: passed ? 'passed' : 'pending', ...(passed && { findings: [] }) };
     } });
     await f.service.createWorkflow(graph());
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
@@ -1558,6 +1607,158 @@ test('securityFirewall polls the same objective scan and a user pause prevents d
     assert.equal(JSON.parse(f.started[0].request.task).objective, objective);
 });
 
+test('termination retains a busy objective scan and retries its original identity after the pin changes', async t => {
+    const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
+    const prior = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    const analysisId = 'a'.repeat(64);
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = analysisId;
+    t.after(() => prior === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = prior);
+    const calls = [];
+    let busy = true;
+    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+        calls.push(input);
+        if (input.action === 'describe') return describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
+        if (input.action === 'prepare') return sealScanResult(input.identity, { state: 'pending', findings: [], pendingChecks: [] });
+        if (input.action === 'discard') return { ok: !busy };
+        throw Error('unexpected action');
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Private objective', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    const saved = await f.service.store.get(flow.id);
+    assert.ok(f.service.securityFirewallPolls.has(flow.id));
+    const reference = saved.quarantine.scanReferences[0];
+    assert.equal(reference.identity.analysisId, analysisId);
+    await f.service.pauseFlow(flow.id);
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'b'.repeat(64);
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual((await f.service.store.get(flow.id)).quarantine.scanReferences, [reference]);
+    await assert.rejects(fs.access(path.join(f.root, 'quarantine', reference.id)));
+    assert.equal((await f.service.getFlow(flow.id)).quarantine, undefined);
+    busy = false;
+    await f.service.close();
+    await f.service.initialize();
+    assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
+    assert.deepEqual(calls.filter(call => call.action === 'discard').map(call => call.identity), [reference.identity, reference.identity]);
+});
+
+test('termination of a pre-upgrade v2 objective retries its saved hash without the original file', async t => {
+    const calls = [];
+    let busy = true;
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'discard') { calls.push(input); return { ok: !busy }; }
+        throw Error('Scanner unavailable');
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Old request', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    await f.service.store.update(flow.id, current => {
+        current.quarantine.contractVersion = 2;
+        delete current.quarantine.scanReferences;
+    });
+    const { id, sha256 } = (await f.service.store.get(flow.id)).quarantine;
+    await fs.unlink(path.join(f.root, 'quarantine', id));
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual(calls, [{ action: 'discard', contractVersion: 2, id, objectiveSha256: sha256 }]);
+    assert.ok((await f.service.store.get(flow.id)).quarantine);
+    busy = false;
+    await f.service.close();
+    await f.service.initialize();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
+});
+
+test('a resumed legacy v2 objective keeps its mixed-version cleanup until termination', async t => {
+    const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
+    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    t.after(() => previous === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous);
+    const analysisId = process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'c'.repeat(64);
+    const discarded = [];
+    let offline = true;
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (offline) throw Error('Scanner unavailable');
+        if (input.action === 'describe') return describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
+        if (input.action === 'prepare') return sealScanResult(input.identity, { state: 'passed', findings: [], pendingChecks: [] });
+        if (input.action === 'discard') { discarded.push(input); return { ok: true }; }
+        throw Error('Unexpected request');
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Previous request', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    await f.service.store.update(flow.id, current => { delete current.quarantine.scanReferences; });
+    const { id, sha256 } = (await f.service.store.get(flow.id)).quarantine;
+    offline = false;
+    await f.service.resumeFlow(flow.id);
+    assert.ok(discarded[0].identity);
+    await f.service.close();
+    await f.service.initialize();
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual(discarded[1], { action: 'discard', contractVersion: 2, id, objectiveSha256: sha256 });
+});
+
+test('a failed prepare after a pin change cannot hide an older v2 scan from termination', async t => {
+    const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
+    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    t.after(() => previous === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous);
+    const old = 'a'.repeat(64), next = 'b'.repeat(64);
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = old;
+    const prepares = [], discards = [];
+    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'describe') return describeScanPolicy({
+            revision: 'technical-editorial-v1', analysisId: process.env.SECURITY_FIREWALL_ANALYSIS_ID,
+        });
+        if (input.action === 'prepare') {
+            prepares.push(input.identity.analysisId);
+            if (input.identity.analysisId === next) throw Error('Previous job busy');
+            return sealScanResult(input.identity, { state: 'pending', findings: [], pendingChecks: [] });
+        }
+        if (input.action === 'discard') { discards.push(input); return { ok: true }; }
+        throw Error('Unexpected request');
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Previous request', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    await f.service.pauseFlow(flow.id);
+    // Simulate the durable snapshot written before the scanner stored flow references.
+    await f.service.store.update(flow.id, current => { delete current.quarantine.scanReferences; });
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = next;
+    await f.service.resumeFlow(flow.id);
+    assert.deepEqual(prepares, [old, next]);
+    assert.deepEqual(discards, []);
+    const paused = await f.service.store.get(flow.id);
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.quarantine.scanReferences[0].identity.analysisId, next);
+    const { id, sha256 } = paused.quarantine;
+    await f.service.close();
+    await f.service.initialize();
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual(discards, [{ action: 'discard', contractVersion: 2, id, objectiveSha256: sha256 }]);
+    assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
+    assert.equal(f.started.length, 0);
+});
+
+test('termination discards a legacy objective by id without an active poll', async t => {
+    const calls = [];
+    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+        calls.push(input);
+        if (input.action === 'prepare') return { id: input.id, state: 'pending' };
+        if (input.action === 'discard') return { ok: true };
+        throw Error('unexpected action');
+    } });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Objective', untrustedObjective: true });
+    while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+    await f.service.pauseFlow(flow.id);
+    await f.service.store.update(flow.id, current => { delete current.quarantine.scanReferences; });
+    const id = (await f.service.store.get(flow.id)).quarantine.id;
+    clearTimeout(f.service.securityFirewallPolls.get(flow.id));
+    f.service.securityFirewallPolls.delete(flow.id);
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual(calls.filter(call => call.action === 'discard'), [{ action: 'discard', id }]);
+    assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
+});
+
 test('securityFirewall inspects the exact quarantined objective before any robot receives it', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'Private submitted workflow text';
@@ -1570,7 +1771,7 @@ test('securityFirewall inspects the exact quarantined objective before any robot
             assert.equal(input.fields.objective, objective);
             assert.equal(_agent, 'securityFirewallAgent');
             assert.equal(_tool, 'securityFirewall_inspect_input');
-            return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
+            return { id: input.id };
         }
         if (input.action === 'inspect') {
             inspected();
@@ -1653,9 +1854,10 @@ test('securityFirewall records deferred queue items across cursors and still dis
 test('securityFirewall review excerpts are private, digest-bound and cleared when terminating', async t => {
     const objective = 'Private text including <em>flagged wording</em>';
     const { createHash } = await import('node:crypto');
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, { action }) => {
-        if (action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
-        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'graphic_violence',
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        const { action } = input;
+        if (action === 'prepare') return { id: input.id };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence',
             range: { start: 27, end: 42 } }], digest: createHash('sha256')
             .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
         return { ok: true };
@@ -1694,9 +1896,10 @@ test('securityFirewall review excerpts are private, digest-bound and cleared whe
 test('securityFirewall shows the quarantined objective only to admins when a classifier gives no range', async t => {
     const objective = 'Private text including <em>user markup</em>';
     const { createHash } = await import('node:crypto');
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, { action }) => {
-        if (action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
-        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'classification-uncertain' }],
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        const { action } = input;
+        if (action === 'prepare') return { id: input.id };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'classification-uncertain' }],
             digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
         return { ok: true };
     } });
@@ -1728,8 +1931,8 @@ test('a pending review can continue from a workflow snapshot saved before the re
     const { createHash } = await import('node:crypto');
     const objective = 'Private text containing an editorial signal';
     const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
-        if (input.action === 'prepare') return { id: '98daa770-d21a-403c-ad1d-96336c9d2649' };
-        if (input.action === 'inspect') return { state: 'review', findings: [{ reason: 'graphic_violence' }],
+        if (input.action === 'prepare') return { id: input.id };
+        if (input.action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence' }],
             digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
         return { ok: true };
     } });
@@ -1738,6 +1941,9 @@ test('a pending review can continue from a workflow snapshot saved before the re
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     const stored = await f.service.store.get(flow.id);
     stored.watchdogReview = stored.securityFirewallReview;
+    delete stored.watchdogReview.reviewId;
+    delete stored.watchdogReview.version;
+    delete stored.watchdogReview.resultDigest;
     stored.watchdogEnabled = stored.securityFirewallEnabled;
     delete stored.securityFirewallReview;
     delete stored.securityFirewallEnabled;
@@ -1753,7 +1959,93 @@ test('a pending review can continue from a workflow snapshot saved before the re
     assert.equal(pending.instances[0].id, stored.instances[0].id);
     assert.equal(f.started.length, 0);
     await assert.rejects(() => f.service.resumeFlow(flow.id), /securityFirewall review/);
-    await f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin');
+    const legacy = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
+    assert.equal(legacy.securityFirewallReview.recheckRequired, true);
+    assert.equal((await f.service.store.get(flow.id)).revision, pending.revision);
+    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+    const review = (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    assert.ok(review.reviewId);
+    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin'), { statusCode: 409 });
+    await f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin', review.reviewId);
     assert.equal(f.started.length, 1);
-    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin'), /no pending securityFirewall review/);
+    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin', review.reviewId), { statusCode: 409 });
+});
+
+test('objective review decisions require the current binding and intact bytes', async t => {
+    const { createHash } = await import('node:crypto');
+    const objective = 'An objective requiring editorial review';
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'prepare') return { id: input.id };
+        if (input.action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence' }],
+            digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    for (const decision of ['approve', 'reject']) {
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        const before = await f.service.store.get(flow.id);
+        const binding = (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview.reviewId;
+        for (const invalidBinding of [undefined, 'wrong']) {
+            await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', invalidBinding), { statusCode: 409 });
+            assert.deepEqual((await f.service.store.get(flow.id)).securityFirewallReview, before.securityFirewallReview);
+        }
+        assert.equal((await f.service.getFlow(flow.id)).securityFirewallReview.reviewId, undefined);
+        assert.equal((await f.service.listFlows()).find(item => item.id === flow.id).securityFirewallReview.reviewId, undefined);
+        const filename = path.join(f.root, 'quarantine', before.quarantine.id);
+        await fs.writeFile(filename, 'Changed objective');
+        await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding), { statusCode: 409 });
+        assert.deepEqual((await f.service.store.get(flow.id)).securityFirewallReview, before.securityFirewallReview);
+        await fs.writeFile(filename, objective);
+        await f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding);
+        assert.equal((await f.service.store.get(flow.id)).securityFirewallReview.status, decision === 'approve' ? 'approved' : 'rejected');
+        await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding), { statusCode: 409 });
+    }
+});
+
+test('legacy unbound reviews recover through a fresh objective scan', async t => {
+    const { createHash } = await import('node:crypto');
+    const objective = 'Legacy review objective';
+    let outcome = 'review';
+    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+        if (input.action === 'prepare') return { id: input.id };
+        if (input.action === 'inspect') {
+            if (outcome === 'unavailable') throw Error('offline');
+            return { state: outcome, findings: outcome === 'review' ? [{ field: 'objective', state: 'review', reason: 'graphic_violence' }]
+                : outcome === 'rejected' ? [{ field: 'objective', state: 'rejected', reason: 'control-characters' }] : [],
+                digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
+        }
+        return { ok: true };
+    } });
+    await f.service.createWorkflow(graph());
+    for (const [legacy, scan] of [['approved', 'review'], ['pending', 'passed'], ['pending', 'rejected'], ['pending', 'unavailable']]) {
+        outcome = 'review';
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        await f.service.store.update(flow.id, current => {
+            current.securityFirewallReview.status = legacy;
+            delete current.securityFirewallReview.reviewId;
+            delete current.securityFirewallReview.version;
+            delete current.securityFirewallReview.resultDigest;
+        });
+        outcome = scan;
+        const count = f.started.length;
+        if (legacy === 'pending') {
+            const view = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
+            assert.equal(view.securityFirewallReview.recheckRequired, true);
+            assert.equal(await fs.readFile(path.join(f.root, 'quarantine', (await f.service.store.get(flow.id)).quarantine.id), 'utf8'), objective);
+            await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+        } else await f.service.resumeFlow(flow.id);
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        const after = await f.service.store.get(flow.id);
+        if (scan === 'review') {
+            assert.equal(after.securityFirewallReview.status, 'pending');
+            assert.ok(after.securityFirewallReview.reviewId);
+            assert.equal(f.started.length, count);
+        } else if (scan === 'passed') assert.equal(f.started.length, count + 1);
+        else {
+            assert.equal(f.started.length, count);
+            assert.equal(after.status, scan === 'rejected' ? 'failed' : 'paused');
+        }
+    }
 });

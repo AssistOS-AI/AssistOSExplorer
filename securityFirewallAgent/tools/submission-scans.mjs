@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { scanInSandbox } from '../lib/sandbox.mjs';
+import { captureObservation, finishObservation, mayObserve } from './text-observation.mjs';
 import { withSessionLock } from './intake-storage.mjs';
-import { ignoreMissing as missing, readScanResult, scanDispatcher, scanResultFile, writeScanResult } from './scan-queue.mjs';
+import { v2Name, readV2Job, sealCore, v2Policy, withStableId, reserveJob, reclaimSubmissions } from './scan-v2.mjs';
+import { ignoreMissing as missing, runScanAttempt, scanDispatcher, scanStatus } from './scan-queue.mjs';
 
 const jobs = '/root/submission-scans';
 const input = '/quarantine-input';
@@ -14,47 +16,54 @@ const unavailable = { state: 'unavailable' };
 export async function requestScan(owner, id, digest) {
     if (owner !== 'agent:ScriptaHubAgent/scriptahubAgent' || !idPattern.test(id || '')
         || !digestPattern.test(digest || '')) return unavailable;
-    await fs.mkdir(jobs, { recursive: true, mode: 0o700 });
     const directory = path.join(jobs, id + '_' + digest);
-    await fs.mkdir(directory, { mode: 0o700 }).catch(error => {
-        if (error.code !== 'EEXIST') throw error;
-    });
-    const result = await readScanResult(directory);
-    if (result?.state === 'unavailable') {
-        await withSessionLock(directory, async () => {
-            const current = await readScanResult(directory);
-            if (current?.state === 'unavailable') await fs.rm(path.join(directory, scanResultFile), { force: true });
+    if (await fs.lstat(directory).catch(missing)) return scanStatus(directory, digest);
+    return withStableId(jobs, owner, id, digest, undefined, async () => {
+        await reserveJob(jobs, owner, owner, directory, { input });
+        await fs.mkdir(directory, { mode: 0o700 }).catch(error => {
+            if (error.code !== 'EEXIST') throw error;
         });
-        return { state: 'pending', digest };
-    }
-    return result ?? { state: 'pending', digest };
+        return scanStatus(directory, digest);
+    });
 }
 
 async function scanSubmission(directory, id, digest) {
+    let observation;
     await withSessionLock(directory, async () => {
-        if (await readScanResult(directory)) return;
         const source = path.join(input, id);
-        let result;
-        try {
+        observation = await captureObservation(directory, source, digest).catch(() => null);
+        const result = await runScanAttempt(directory, async () => {
             if (!(await fs.lstat(source)).isDirectory()) throw Error('Invalid scan directory');
-            result = await scanInSandbox(source, { expectedDigest: digest });
-        } catch { result = unavailable; }
-        await writeScanResult(directory, { ...result, digest });
+            return scanInSandbox(source, { expectedDigest: digest });
+        }, digest);
+        if (!mayObserve(result)) observation = null;
     });
+    if (observation) await finishObservation(directory, observation).catch(() => {});
+}
+
+async function scanV2Submission(directory, id) {
+    let observation;
+    await withSessionLock(directory, async () => {
+        const job = await readV2Job(directory).catch(() => null);
+        const result = await runScanAttempt(directory, async () => {
+            const policy = v2Policy();
+            if (!job || job.identity.id !== id || job.identity.policyId !== policy.policyId || job.identity.analysisId !== policy.analysisId) throw Error('Policy changed');
+            const source = path.join(input, id);
+            observation = await captureObservation(directory, source, job.identity.digest).catch(() => null);
+            return sealCore(job.identity, await scanInSandbox(source, { expectedDigest: job.identity.digest }));
+        }, job?.identity?.digest ?? 'v2');
+        if (!mayObserve(result)) observation = null;
+    });
+    if (observation) await finishObservation(directory, observation).catch(() => {});
 }
 
 export const dispatchScans = scanDispatcher(jobs, name => {
+    const v2 = v2Name.exec(name);
+    if (v2 && idPattern.test(v2[1])) return ['v2', v2[1]];
     const match = jobKey.exec(name);
-    return match && idPattern.test(match[1]) ? match.slice(1) : null;
-}, scanSubmission);
+    return match && idPattern.test(match[1]) ? ['v1', ...match.slice(1)] : null;
+}, (directory, version, ...args) => version === 'v2' ? scanV2Submission(directory, ...args) : scanSubmission(directory, ...args));
 
 export async function cleanupScans() {
-    const entries = await fs.readdir(jobs, { withFileTypes: true }).catch(missing) ?? [];
-    for (const entry of entries) {
-        const match = jobKey.exec(entry.name);
-        if (!entry.isDirectory() || !match || !idPattern.test(match[1])) continue;
-        if (await fs.lstat(path.join(input, match[1])).catch(missing)) continue;
-        const directory = path.join(jobs, entry.name);
-        await withSessionLock(directory, () => fs.rm(directory, { recursive: true, force: true }));
-    }
+    await withSessionLock(jobs, () => reclaimSubmissions(jobs, input));
 }

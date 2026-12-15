@@ -7,34 +7,7 @@ import test from 'node:test';
 import { readPdfText } from '../lib/pdf-text.mjs';
 import { editorialSignals } from '../lib/editorial-signals.mjs';
 import { scanInSandbox } from '../lib/sandbox.mjs';
-
-// Two simple pages exercise line and page boundaries without a PDF generator.
-function fixturePdf({ blank = false } = {}) {
-    const stream = (first, second) => {
-        const contents = blank ? '0 0 0 rg 10 10 40 40 re f\n'
-            : `BT /F1 12 Tf 25 75 Td (${first}) Tj 0 -18 Td (${second}) Tj ET\n`;
-        return `<< /Length ${contents.length} >>\nstream\n${contents}endstream`;
-    };
-    const page = contents => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contents} 0 R >>`;
-    const objects = [
-        '<< /Type /Catalog /Pages 2 0 R >>',
-        '<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>',
-        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-        page(5),
-        stream('Historical essay discussing', 'gratuitous gore critically.'),
-        page(7),
-        stream('Second page contains', 'the closing remarks.'),
-    ];
-    let pdf = '%PDF-1.4\n';
-    const offsets = [];
-    for (const [index, object] of objects.entries()) {
-        offsets.push(pdf.length);
-        pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    }
-    return pdf + `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
-        + offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')
-        + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
-}
+import { fixturePdf } from './document-fixtures.mjs';
 
 test('PDF.js supplies text for editorial screening and refuses incomplete extraction', async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'firewall-pdf-'));

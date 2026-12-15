@@ -402,6 +402,15 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
         return true;
     }
 
+    if (pathname === '/api/roboflow/document-runs' && req.method === 'POST') {
+        const owner = signedOwner(req);
+        if (!owner || req[ACCESS]?.canAdmin !== true) { sendError(res, 403, 'administrator role is required'); return true; }
+        try {
+            const result = await roboflow.documentController.request(await readJsonBody(req), owner);
+            sendJson(res, 200, { ok: true, ...result });
+        } catch { sendError(res, 403, 'Document operation refused'); }
+        return true;
+    }
     if (pathname === '/api/roboflow/creator-skill' && req.method === 'GET') {
         const content = await fs.promises.readFile(new URL('../copilot/src/skills/workflow-creator/SKILL.md', import.meta.url), 'utf8');
         sendJson(res, 200, { name: 'workflow-creator', content, readOnly: true }); return true;
@@ -527,8 +536,8 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
     const securityFirewallReviewId = pathname.match(new RegExp(`^${FLOW_PATH}/securityFirewall-review$`))?.[1];
     if (securityFirewallReviewId && req.method === 'POST') {
         if (!req[ACCESS].canAdmin) { sendError(res, 403, 'administrator role is required'); return true; }
-        const { decision } = await readJsonBody(req);
-        sendJson(res, 200, { ok: true, flow: await roboflow.reviewSecurityFirewall(securityFirewallReviewId, decision, signedOwner(req)) });
+        const { decision, reviewId } = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, flow: await roboflow.reviewSecurityFirewall(securityFirewallReviewId, decision, signedOwner(req), reviewId) });
         return true;
     }
     const flowId = pathname.match(new RegExp(`^${FLOW_PATH}$`))?.[1];

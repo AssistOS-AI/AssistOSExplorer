@@ -143,6 +143,10 @@ Assistant replies persist durationMs measured from the start of turn execution t
 
 The copilot/src/lib/prompts.mjs module builds the native prompt and centralizes workspace-copilot instructions, workflow task context, branch routing instructions, graph-generation instructions and task/system prompt composition. RoboFlow supplies the captured graph, objective, current task and previous completed responses when dispatching each task; branch instructions are supplied only for multiple outgoing edges. At the start of a new native conversation, RoboTeam instructs the coding agent to read the SKILL.md headers in .agents/skills and use those skills when needed. It does not enumerate skills in the prompt. This discovery instruction, the caller's system instructions and the human-report rule are not repeated on native continuation. RoboTeam owns this caller instruction; ALA forwards the prepared prompt.
 
+### Protected proposal reader
+
+The proposal reader runs outside the general coding-agent launcher. It never loads an ALA session, starts a workspace task, consults a model-produced routing field, or forwards a previous book's response. Its only model interaction is the fixed RoboWork reader operation. The ordinary task relay refuses the internal firewall scanner, intake admission and private document operations under every agent alias before opening a client. Only the controller can submit workflow scans on this path. Status and task-start notifications require matching tasks observed on that callback channel.
+
 ### Execution ownership
 
 RoboTeam owns registry, queues, conversations, workflows and schedules. RoboWork owns persistent homes, resident runs, GUI and terminal lifecycle. ALA owns native coding-agent execution. RoboTeam reads native output and callbacks through synchronous run tools.

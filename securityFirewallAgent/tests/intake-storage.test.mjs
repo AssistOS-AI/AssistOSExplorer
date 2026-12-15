@@ -34,9 +34,11 @@ test('polling an inspection returns pending without replacing its running scan',
     const { id } = await inspectIntake(owner, { action: 'prepare', fields: { objective: 'Review a manuscript' }, files: [] });
     const directory = path.join(intakeRoot, id);
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
-    await scanObjective(directory, async () => {
+    await scanObjective(directory, async (source, options) => {
+        assert.equal(source, directory);
         const status = await inspectIntake(owner, { action: 'inspect', id });
         assert.equal(status.state, 'pending');
+        assert.equal(options?.expectedDigest, status.digest);
         const prepared = await inspectIntake(owner, { action: 'prepare', id, fields: { objective: 'Review a manuscript' } });
         assert.equal(prepared.state, 'pending');
         assert.equal(prepared.digest, status.digest);

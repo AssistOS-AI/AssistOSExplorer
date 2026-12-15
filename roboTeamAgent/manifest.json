@@ -36,6 +36,7 @@
   },
   "profiles": {
     "default": {
+      "env": [{ "name": "SECURITY_FIREWALL_ANALYSIS_ID", "required": false }],
       "openPorts": [
         "7000:7000",
         "3001:3001"

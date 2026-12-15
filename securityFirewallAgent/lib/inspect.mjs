@@ -48,7 +48,7 @@ async function technicalInspection(input) {
 try {
     const classify = process.argv[2] === 'classify';
     const digest = process.argv[3];
-    const input = digest ? await verifyIntake(digest, !classify) : JSON.parse(await fs.readFile('/intake/input.json', 'utf8'));
+    const input = digest ? await verifyIntake(digest, true) : JSON.parse(await fs.readFile('/intake/input.json', 'utf8'));
     const scan = classify ? classifyIntake : technicalInspection;
     process.stdout.write(JSON.stringify(await scan(input)));
 } catch {

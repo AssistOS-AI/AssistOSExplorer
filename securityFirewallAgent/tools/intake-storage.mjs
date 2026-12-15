@@ -31,7 +31,7 @@ export async function withSessionLock(directory, operation) {
     } finally { await handle.close(); }
 }
 
-export async function removeExpiredSessions(root = intakeRoot, now = Date.now()) {
+export async function removeExpiredSessions(root = intakeRoot, now = Date.now(), lock = withSessionLock) {
     let entries;
     try { entries = await fs.readdir(root, { withFileTypes: true }); }
     catch (error) {
@@ -39,14 +39,26 @@ export async function removeExpiredSessions(root = intakeRoot, now = Date.now())
         throw error;
     }
     for (const entry of entries) {
-        if (!entry.isDirectory() || !sessionId.test(entry.name)) continue;
+        if (!entry.isDirectory() || !(sessionId.test(entry.name) || /^v2_[0-9a-f-]{36}_[a-f0-9]{64}$/.test(entry.name))) continue;
         const directory = path.join(root, entry.name);
         const stat = await fs.lstat(directory).catch(error => {
             if (error.code !== 'ENOENT') throw error;
         });
         if (!stat || now - stat.mtimeMs < idleTime) continue;
-        await withSessionLock(directory, async (_handle, stat) => {
-            if (now - stat.mtimeMs >= idleTime) await fs.rm(directory, { recursive: true, force: true });
+        await lock(directory, async (_handle, stat) => {
+            // A retry record is durable admission state, including exhausted holds.
+            const retry = await fs.lstat(path.join(directory, 'retry.json')).catch(error => {
+                if (error.code === 'ENOENT') return null;
+                throw error;
+            });
+            let completed = false;
+            if (retry) {
+                try {
+                    const result = JSON.parse(await fs.readFile(path.join(directory, 'result.json'), 'utf8'));
+                    completed = ['passed', 'review', 'rejected'].includes(result.state);
+                } catch { /* Preserve retry state on missing or corrupt results. */ }
+            }
+            if ((!retry || completed) && now - stat.mtimeMs >= idleTime) await fs.rm(directory, { recursive: true, force: true });
         });
     }
 }
