@@ -274,7 +274,7 @@
               "type": "string",
               "maxLength": 40
             },
-            "maxItems": 16
+            "maxItems": 19
           },
           "r6Enabled": {
             "type": "boolean"
@@ -423,7 +423,7 @@
     {
       "name": "security_monitor_settings_update",
       "title": "Security Monitor Settings Update",
-      "description": "Update learning window, retention, known-bad fingerprints, the AI model (an empty string turns the AI off) and per-agent private-home scanning (only the agents named change).",
+      "description": "Update learning window, retention, known-bad fingerprints, resource alert thresholds, the AI robot, coding agent and model together (empty strings turn AI off) and per-agent private-home scanning (only the agents named change).",
       "command": "sh",
       "args": [
         "tools/security_monitor_tool.sh"
@@ -457,6 +457,8 @@
           "ai": {
             "type": "object",
             "properties": {
+              "robotId": { "type": "string", "maxLength": 64 },
+              "codingAgent": { "type": "string", "maxLength": 16 },
               "model": {
                 "type": "string",
                 "maxLength": 264
@@ -465,6 +467,69 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 100000
+              }
+            },
+            "additionalProperties": false
+          },
+          "resourceAlerts": {
+            "type": "object",
+            "properties": {
+              "cpu": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "number", "minimum": 0.01, "maximum": 1000000 },
+                  "sustainSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
+              },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "number", "minimum": 0.01, "maximum": 1000000000 },
+                  "sustainSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
+              },
+              "diskIo": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "number", "minimum": 0.01, "maximum": 1000000000 },
+                  "sustainSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
+              },
+              "diskWritten": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "number", "minimum": 0.01, "maximum": 1000000000 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
+              },
+              "diskFootprint": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "number", "minimum": 0.01, "maximum": 1000000000 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
+              },
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "threshold": { "type": "integer", "minimum": 1, "maximum": 5256000 },
+                  "severity": { "type": "string", "enum": ["medium", "high"] }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
@@ -526,7 +591,7 @@
     {
       "name": "security_monitor_ai_models_list",
       "title": "Security Monitor AI Models List",
-      "description": "List the models the language-model library can reach now, and the one that is selected. Asked when the Settings tab opens.",
+      "description": "List RoboTeam robots, or supply robotId and codingAgent to list that robot’s models for second opinions.",
       "command": "sh",
       "args": [
         "tools/security_monitor_tool.sh"
@@ -535,7 +600,10 @@
       "timeoutMs": 45000,
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "robotId": { "type": "string", "minLength": 3, "maxLength": 64 },
+          "codingAgent": { "type": "string", "enum": ["claude", "pi"] }
+        },
         "additionalProperties": false
       },
       "tags": [

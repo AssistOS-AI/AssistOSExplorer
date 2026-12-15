@@ -4,4 +4,4 @@
 //   where a record whose pin disagrees with RoboTeam's own marker is refused; the task status reports pinned.
 //   runActive: the task status reports whether the task's robot run may still be going.
 //   stopByTaskId: the stop tools accept a taskId.
-export const ROBOTEAM_FEATURES = Object.freeze(['pinRobot', 'runActive', 'stopByTaskId']);
+export const ROBOTEAM_FEATURES = Object.freeze(['pinRobot', 'runActive', 'securityOpinion', 'stopByTaskId']);

@@ -6,13 +6,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { assertAdministrator, identityOf } from '../lib/admin.mjs';
-import { createAchillesAdapters, createAiOpinion } from '../lib/aiOpinion.mjs';
+import { createAchillesAdapters } from '../lib/robotOpinion.mjs';
+import { aiTarget } from '../lib/aiTarget.mjs';
+import { createAiOpinion } from '../lib/aiOpinion.mjs';
 import { fail } from '../lib/errors.mjs';
 import { IPC_ADMIN_SECRET_ENV, IPC_INTERNAL_SECRET_ENV, IPC_SOCKET_ENV, startIpcServer } from '../lib/ipc.mjs';
 import { PHASE_MIGRATIONS } from '../lib/migrations.mjs';
 import { scansFor } from '../lib/scanner/coordinator.mjs';
 import { OPS, accessOf } from '../lib/ops/index.mjs';
 import { createProcessor, foreignPolicyEvent } from '../lib/processor.mjs';
+import { diskMetrics } from '../lib/resourceAlerts.mjs';
 import { LIMITS, MS_HOUR, databasePath, selfAgent } from '../lib/settings.mjs';
 import { openStore } from '../lib/store.mjs';
 import { createStreamClient } from '../lib/streamClient.mjs';
@@ -53,7 +56,7 @@ export async function startCore({
     extraOps = {},
     // Options of the scanner's coordinator (tests: root, evidenceLimitBytes, options, onFindings; see lib/scanner/coordinator.mjs).
     scanOptions = {},
-    // `{ loadModels, callModel }`; by default the ones bound to achillesAgentLib (lib/aiOpinion.mjs). Tests give stubs.
+    // The test adapters exercise the same queue and budget without a robot account.
     aiAdapters = null,
 } = {}) {
     const ruleModule = rules || await import('../lib/rules.mjs');
@@ -66,14 +69,17 @@ export async function startCore({
     let aiRun = null;
     // Opinions that were not queued because too many were waiting (since the core started); the page says so.
     let aiDropped = 0;
-    const aiAbort = new AbortController();
-    const adapters = aiAdapters || createAchillesAdapters();
+    let aiAbort = new AbortController();
+    function targetChanged() {
+        aiPending.clear();
+        aiAbort.abort();
+        aiAbort = new AbortController();
+    }
+    const adapters = aiAdapters || createAchillesAdapters({ env });
     const budgetStore = { tryReserve: (day, limit) => store.tryReserveAiCall(day, limit) };
-    // Built for each use: the daily budget is read from the settings in force, the adapters (and the library agent behind
-    // them) are made once. A stop aborts a call that is still running.
+    // Each request keeps the cancellation signal and budget of its own selection.
     const makeAi = () => createAiOpinion({
-        loadModels: adapters.loadModels,
-        callModel: (call) => adapters.callModel({ ...call, signal: call.signal ? AbortSignal.any([call.signal, aiAbort.signal]) : aiAbort.signal }),
+        ...adapters, signal: aiAbort.signal,
         budgetStore, dailyBudget: processor.settings.ai.dailyBudget, now,
     });
     // One coordinator for the processor's hook and the scanner ops, with the options of this process, before anything can ask for it.
@@ -99,7 +105,7 @@ export async function startCore({
     });
     client = createStreamClient({
         env, fetchImpl, signImpl, now, backoff,
-        getPolicy: () => ({ off: store.offAgents(), scanPrivateHome: store.privateHomeAgents() }),
+        getPolicy: () => ({ off: store.offAgents(), scanPrivateHome: store.privateHomeAgents(), diskMetrics: diskMetrics(processor.settings.resourceAlerts) }),
         policyLog: { floor: () => store.policyFloor(), raise: (revision) => store.raisePolicyFloor(revision), record: (entry) => store.recordPolicySent(entry), lookup: (revision) => store.policySent(revision) },
         getCursor: () => processor.cursor,
         handleBatch: (items) => processor.processBatch(items),
@@ -117,6 +123,7 @@ export async function startCore({
     async function publishPolicy() {
         try {
             const sent = await client.publishPolicy();
+            if (sent.diskUnsupported) return { state: 'pending', revision: sent.revision, error: 'disk_metrics_unavailable' };
             return { state: 'sent', revision: sent.revision };
         } catch (error) {
             return { state: 'pending', error: error?.code || 'error' };
@@ -142,15 +149,14 @@ export async function startCore({
     });
 
     async function opineOne(id) {
-        const model = processor.settings.ai.model;
-        if (!model || stopping) return;
+        const target = aiTarget(processor.settings.ai);
+        if (!target || stopping) return;
         const finding = getFinding(id);
         // A finding that is High has nothing an opinion could raise: it costs no call.
         if (!finding || finding.severity === 'high') return;
         const ai = makeAi();
-        const opinion = await ai.opine(finding, { model });
-        // The store may be closing: nothing is written after a stop.
-        if (stopping) return;
+        const opinion = await ai.opine(finding, target);
+        if (stopping || ai.signal.aborted) return;
         const updated = ai.applyOpinion(finding, opinion, { at: now() });
         // The save and its audit row are one transaction; the row is audited only if this save is what raised the severity (a
         // rule may have raised it to the same level while the model was thinking).
@@ -215,7 +221,8 @@ export async function startCore({
             ai: makeAi(),
             getFinding,
             saveFinding,
-            getAiModel: () => processor.settings.ai.model,
+            getAiTarget: () => aiTarget(processor.settings.ai),
+            targetChanged,
             aiStats: () => ({ dropped: aiDropped }),
         };
         try {

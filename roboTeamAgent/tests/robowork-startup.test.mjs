@@ -386,3 +386,21 @@ test('an HTTP request needing an unavailable RoboWork receives a clear retryable
     assert.equal(body.retryable, true);
     assert.match(body.error, /RoboWork.*retry/i);
 });
+
+test('an opinion observes the remaining deadline and never retries a transient failure', async () => {
+    let now = 100, calls = 0;
+    const client = new RoboWorkClient({ now: () => now, startupRetry: true, wait: async () => assert.fail('retry'),
+        createClient: async () => {
+            now += 10;
+            return { callTool: async (tool, args, options) => {
+                calls++;
+                assert.equal(options.timeoutMs, 90);
+                throw inactive();
+            } };
+        } });
+    const options = { deadline: 200, noRetry: true };
+    await assert.rejects(client.call('robot_security_opinion', {}, options), { code: 'ROBOWORK_UNAVAILABLE' });
+    now = 195;
+    await assert.rejects(client.call('robot_security_opinion', {}, options), /expired/);
+    assert.equal(calls, 1);
+});

@@ -14,7 +14,7 @@
       <p class="breadcrumbs"><a href="index.html">Documentation</a> / Limits</p>
       <h1>Limits</h1>
       <p>This page lists what the monitor cannot see or prove. Each row has one home here, and the specifications refer to it from <a href="specsLoader.html?spec=DS000-vision.md">DS000</a>.</p>
-      <div class="table-wrap"><table><thead><tr><th>Limit</th><th>Reason</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>Limit</th><th>Reason</th></tr></thead><tbody><tr><td>Resource alerts</td><td>Process alerts are disabled by default. Disk I/O is observed per-process kernel accounting, including waited-for children, not attributed storage or physical free space; cancelled writes are not subtracted. Open-file allocated space is a delayed, bounded, possibly partial observation, not total space used by the process. It contains no file names or contents. Older Routers may not support disk metrics; coverage reports unavailable. R6 remains a separate High finding for an unfamiliar program using 240 CPU-seconds within five minutes.</td></tr>
 <tr><td>A program that lives less than about one second can be missed</td><td>The inventory is sampled about once per second. It is not kernel tracing.</td></tr>
 <tr><td>The server outside the Box is invisible</td><td>Only programs inside Ploinky and its agents are watched. An attack on the host, such as one on a host database, would not be seen.</td></tr>
 <tr><td>Malware present during learning becomes normal</td><td>Learning is automatic. Rules and the scanner still apply, and the Programs tab lists everything known so an administrator can remove an entry.</td></tr>

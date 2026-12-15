@@ -39,6 +39,16 @@ async function select(env, id = 'f-1') {
     env.view.open(id);
 }
 
+test('resource finding shows the process measurement, threshold and partial coverage', async (t) => {
+    const sample = finding({ rule: 'resource-cpu', facts: { metric: 'cpu', value: 250, threshold: 200, unit: '%', sustainSeconds: 30, observedSeconds: 45, partial: true } });
+    const env = setup(t, { findings: [sample] });
+    await select(env);
+    assert.match(env.detail.textContent, /CPU usage for PID \d+ reached at least 250 %\. The threshold was 200 %/);
+    assert.match(env.detail.textContent, /above the threshold for 45 seconds/);
+    assert.match(env.detail.textContent, /required duration 30 seconds/);
+    assert.match(env.detail.textContent, /Only part of the measurement was available/);
+});
+
 const HOSTILE = {
     name: '<img src=x onerror=alert(1)>',
     cmd: '<script>window.__pwned = 1</script> sh -c "</pre><script>alert(2)</script>"',

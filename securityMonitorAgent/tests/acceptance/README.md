@@ -46,7 +46,9 @@ This folder holds the material for the Phase 9 acceptance run of the Security Mo
 | `SECMON_NO_GATES=1`, `SECMON_GATE_WAIT_MS` | Operator gates are not waited for (NOT_RUN at once), or are waited for this many milliseconds (default 30 minutes). A12 without its idle baseline (gate not completed) records NOT_RUN with that reason and takes no loaded measurement. |
 | `SECMON_P2_MINUTES` | Length of the learning window P2 gives the selected running fleet (integer, default 5, maximum 1,440). Values above 5 are labelled extended, not the standard five-minute run. |
 | `SECMON_A3_MINUTES`, `SECMON_A12_SECONDS`, `SECMON_A14_SECONDS` | Shorten the long measurements for a dry run. A shortened run says so in the name of its check; it is not the acceptance run. |
-| `SECMON_AI_MODEL` | A provider-qualified model for A36. No model is chosen for you. |
+| `SECMON_AI_ROBOT_ID` | Robot registry id for A36. |
+| `SECMON_AI_CODING_AGENT` | `claude` or `pi` for A36. |
+| `SECMON_AI_MODEL` | Native model id for A36. No target is chosen for you. |
 | `SMOKE_SECURITY_MONITOR=1`, `SMOKE_SECURITY_MONITOR_SETUP` | For the browser spec only (section 6). |
 
 ## 3. The test agents and the scanner image
@@ -98,7 +100,7 @@ A step that requires an operator action prints the path to `<run>/gates/<name>-<
 | `a12-monitor-off`, `a12-monitor-on` | A12 | Disable the Security Monitor so that no subscriber remains (the idle baseline), then enable it again. |
 | `a29-all-subscribers-away` | A29 case 2 | Disable the monitor for two minutes and enable it again. |
 | `a18-manifest-image`, `a18-image-replaced`, `a18-agent-reinstall` | A18 | Name another image in the fixture manifest; tag another image under the same reference; run Reinstall from an agent that holds the lifecycle capability. |
-| `a36-start-order` | A36 | Start the monitor before the AI gateway is ready, then add a model. |
+| `a36-start-order` | A36 | Prepare the selected robot and its native login for a restricted opinion. |
 
 A39 (a canary container's programs) is OUT OF SCOPE by the owner's decision of 2026-12-11: the agent canary branch is parked indefinitely. It is not in `all` or `full`, has no gate, is never retried and is not a pass, a failure or a pending part. Run by name it only records an INFO line. The NOT_RUN of the earlier runs stays in their evidence as it was.
 
@@ -161,6 +163,6 @@ The plan's last limit says the handling of a read that really stalls has no test
 | Fixture workspace and deploy command: `ploinky/AGENTS.md` says to use only `~/work/testExplorerFresh` with a literal command that takes no port; the brief for this material says a dedicated workspace on a non-default port. | Settled by the owner on 2026-12-11: the gate fixture `~/work/testExplorerFresh` with the Box name `ploinky-box-testexplorerfresh-<12 hex>` is accepted on the default ports 8080 and 7882; a dedicated `secmon-acceptance-<label>` workspace is still accepted on any other port. Everything else about the protected Boxes, workspaces and ports is unchanged. |
 | A12 target at about 1,000 processes. | The step asserts 2% as the plan says. The Phase 1 measurement was 3.31%, so that check is expected to fail until the target or the cost changes. |
 | The 512 MiB database limit (A30). | A code constant with no test override; filling it live is not possible. The step is NOT_RUN with that reason. A test-only limit is the owner's decision. |
-| A stub model behind the AI gateway (A6 model input, A11, A36). | None exists in a fresh Box; those parts are RESERVED, and A36 needs a real model in `SECMON_AI_MODEL`. |
+| A stub robot opinion backend (A6 model input, A11, A36). | None exists in a fresh Box; those parts are RESERVED, and A36 needs a real robot, coding agent and native model in the three `SECMON_AI_*` variables. |
 | A user named `admin` without the admin role and a guest with the admin role (A31 live). | Reserved: creating such accounts is the owner's decision. The dispatcher tests cover both. |
 | Whether A29 case 2, the A12 baseline and A36 may stop and start the Security Monitor in this fresh Box without a gate. | They are gates because the monitor is not created by this driver. |

@@ -5,8 +5,9 @@ import { SecurityMonitorAgents } from '../IDE-plugins/security-monitor/component
 import { SecurityMonitorHealth } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-health.js';
 import { SecurityMonitorPrograms } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-programs.js';
 import { SecurityMonitorSettings } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-settings.js';
+import { settingsPatch } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-contract.js';
 import { SecurityMonitorButton } from '../IDE-plugins/security-monitor/security-monitor-button.js';
-import { Element, flush, installDocument, makeRoot } from './pageFakeDom.mjs';
+import { Element, deferred, flush, installDocument, makeRoot } from './pageFakeDom.mjs';
 
 const AGENTS = [
     { agent: 'AchillesIDE/roboWorkAgent', monitoring: { enabled: true }, mode: 'relaxed', exceptions: [], learning: { state: 'learning', until: '2026-12-12T10:00:00Z' }, knownPrograms: 12, lastSeenAt: '2026-12-11T09:00:00Z' },
@@ -101,7 +102,7 @@ test('Agents tab: mode and rule exceptions, including R6, are saved as one call;
     await env.view.load();
     const local = row(env, 'local-llms/local-llm');
     const boxes = local.querySelectorAll('input');
-    assert.equal(boxes.length, 13);
+    assert.equal(boxes.length, 19);
     assert.equal(boxes[5].checked, true, 'R6 is shown as an exception where the agent excepts it');
     boxes[5].checked = false;
     await boxes[5].fire('change');
@@ -170,13 +171,14 @@ test('Programs tab: lists known programs with first-seen dates as text; Remove a
 function settingsView(t, { answer, updates = [] } = {}) {
     installDocument(t);
     const root = makeRoot({
-        'settings-ai-model': 'select', 'settings-ai-hint': 'p', 'settings-learning-minutes': 'input',
-        'settings-retention': 'div', 'settings-known-bad': 'textarea', 'settings-private-home': 'div', 'settings-message': 'p', 'settings-save': 'button',
+        'settings-ai-robot': 'select', 'settings-ai-agent': 'select', 'settings-ai-model': 'select', 'settings-ai-hint': 'p', 'settings-learning-minutes': 'input',
+        'settings-retention': 'div', 'settings-known-bad': 'textarea', 'settings-private-home': 'div', 'settings-message': 'p', 'settings-save': 'button', 'resource-section': 'section', 'settings-resource-alerts': 'div',
     });
     const view = new SecurityMonitorSettings(root, {
         callMonitor: async (name, args) => {
             if (name === 'security_monitor_settings_update') { updates.push(args); return { ok: true }; }
-            return { ok: true, settings: answer || { ai: { model: null, models: ['soul_gateway/small', 'soul_gateway/large'] }, learningWindowHours: 24, retention: { recordsDays: 30, evidenceDays: 90 }, knownBad: [] } };
+            if (name === 'security_monitor_ai_models_list') return args.robotId ? { models: [{ id: 'sonnet', label: 'Sonnet' }] } : { robots: [{ id: 'robot-123', name: 'Ada', codingAgents: ['claude', 'pi'] }] };
+            return { ok: true, settings: answer || { ai: { robotId: null, codingAgent: null, model: null }, learningWindowHours: 24, retention: { recordsDays: 30, evidenceDays: 90 }, knownBad: [] } };
         },
         setStatus: () => {},
     });
@@ -185,62 +187,140 @@ function settingsView(t, { answer, updates = [] } = {}) {
     return { view, root, updates };
 }
 
-test('Settings tab: the AI is off until a model is chosen, and the model list is the one the tool loaded', async (t) => {
-    const env = settingsView(t);
+test('resource controls show coverage, validate bounds and patch only edited leaves', async (t) => {
+    const resourceAlerts = {
+        cpu: { enabled: false, threshold: 150, severity: 'medium', sustainSeconds: 30 },
+        memory: { enabled: true, threshold: 512, severity: 'high', sustainSeconds: 0 },
+        diskIo: { enabled: false, threshold: 2, severity: 'medium', sustainSeconds: 10 },
+        diskWritten: { enabled: false, threshold: 200, severity: 'medium' },
+        diskFootprint: { enabled: false, threshold: 300, severity: 'high' },
+        runtime: { enabled: false, threshold: 60, severity: 'medium' },
+    };
+    const env = settingsView(t, { answer: { ai: {}, learningWindowHours: 24, retention: {}, knownBad: [], resourceAlerts } });
+    const call = env.view.callMonitor;
+    env.view.callMonitor = async (name, args) => {
+        const answer = await call(name, args);
+        return name === 'security_monitor_settings_get' ? { ...answer, resourceCoverage: { partial: ['memory'], unavailable: ['diskIo'], waiting: ['cpu'] } } : answer;
+    };
     await env.view.load();
-    const model = env.root.byRole('settings-ai-model');
-    assert.deepEqual(model.children.map((option) => option.value), ['', 'soul_gateway/small', 'soul_gateway/large']);
-    assert.match(model.children[0].textContent, /Off/);
-    assert.equal(model.value, '');
-    for (const role of ['settings-recipients', 'settings-email-enabled', 'settings-summary-hour']) assert.equal(env.root.byRole(role), null, `${role}: the Settings tab has no e-mail control`);
-    assert.equal(env.root.byRole('settings-retention').children.length, 2);
-    assert.equal(env.root.byRole('settings-private-home').children.length, 2);
+    assert.equal(env.root.byRole('resource-section').hidden, false);
+    assert.match(env.root.byRole('settings-resource-alerts').textContent, /Partial data/);
+    assert.match(env.root.byRole('settings-resource-alerts').textContent, /Unavailable/);
+    assert.match(env.root.byRole('settings-resource-alerts').textContent, /Waiting for samples/);
+    const cpu = env.view.resourceInputs.get('cpu');
+    assert.equal(cpu.threshold.value, '150');
+    cpu.enabled.checked = true;
+    cpu.threshold.value = '250';
+    const next = env.view.read();
+    assert.deepEqual(settingsPatch(next, {}, env.view.settings), { resourceAlerts: { cpu: { enabled: true, threshold: 250 } } });
+    env.view.resourceInputs.get('runtime').threshold.value = '1.5';
+    assert.equal(env.view.read(), null);
+    env.view.resourceInputs.get('runtime').threshold.value = '1';
+    cpu.sustain.value = '86401';
+    assert.equal(env.view.read(), null);
+    cpu.sustain.value = '0';
+    assert.ok(env.view.read());
 });
 
-test('Settings tab: the model list is asked for from its own tool when the tab opens, after the settings are drawn; a failure leaves the list empty with a hint', async (t) => {
+test('resource controls are hidden for older monitor replies', async (t) => {
+    const env = settingsView(t);
+    await env.view.load();
+    assert.equal(env.root.byRole('resource-section').hidden, true);
+    assert.equal('resourceAlerts' in settingsPatch(env.view.read(), {}, env.view.settings), false);
+});
+
+test('enabling a disk alert reports an unacknowledged Router policy', async (t) => {
+    const env = settingsView(t, { answer: { ai: {}, learningWindowHours: 24, retention: {}, knownBad: [], resourceAlerts: { diskWritten: { enabled: false, threshold: 200, severity: 'medium' } } } });
+    await env.view.load();
+    env.view.resourceInputs.get('diskWritten').enabled.checked = true;
+    await env.view.submit();
+    assert.deepEqual(env.updates[0], { resourceAlerts: { diskWritten: { enabled: true } } });
+    assert.match(env.root.byRole('settings-message').textContent, /Router policy is not acknowledged/);
+});
+
+test('resource exceptions have readable labels and do not alter R6', async (t) => {
+    const env = agentsView(t);
+    await env.view.load();
+    const local = row(env, 'local-llms/local-llm');
+    assert.match(local.textContent, /Disk I\/O alert/);
+    const boxes = local.querySelectorAll('input');
+    boxes[13].checked = true;
+    await boxes[13].fire('change');
+    await local.byText('button', 'Save changes').click();
+    await flush();
+    const args = env.calls.find(([name]) => name === 'security_monitor_agent_mode_set')[1];
+    assert.deepEqual(args.exceptions, ['R6', 'resource-cpu']);
+    assert.equal(args.r6Enabled, false);
+});
+
+test('Settings tab: robot defaults to Off and selection sends an atomic AI configuration', async (t) => {
+    const env = settingsView(t);
+    await env.view.load();
+    const robot = env.root.byRole('settings-ai-robot');
+    const agent = env.root.byRole('settings-ai-agent');
+    const model = env.root.byRole('settings-ai-model');
+    assert.deepEqual(robot.children.map((option) => option.value), ['', 'robot-123']);
+    assert.match(robot.children[0].textContent, /Off/);
+    assert.equal(model.disabled, true);
+    robot.value = 'robot-123';
+    await robot.fire('change');
+    await flush();
+    assert.deepEqual(agent.children.map((option) => option.value), ['', 'claude', 'pi']);
+    agent.value = 'claude';
+    await agent.fire('change');
+    await flush();
+    assert.deepEqual(model.children.map((option) => option.value), ['', 'sonnet']);
+    assert.equal(model.children[1].textContent, 'Sonnet (sonnet)');
+    model.value = 'sonnet';
+    await env.view.submit();
+    assert.deepEqual(env.updates[0].ai, { robotId: 'robot-123', codingAgent: 'claude', model: 'sonnet' });
+});
+
+test('Settings tab: an outage preserves the saved selection and unrelated saves omit AI', async (t) => {
     installDocument(t);
     const root = makeRoot({
-        'settings-ai-model': 'select', 'settings-ai-hint': 'p', 'settings-learning-minutes': 'input',
+        'settings-ai-robot': 'select', 'settings-ai-agent': 'select', 'settings-ai-model': 'select', 'settings-ai-hint': 'p', 'settings-learning-minutes': 'input',
         'settings-retention': 'div', 'settings-known-bad': 'textarea', 'settings-private-home': 'div', 'settings-message': 'p', 'settings-save': 'button',
     });
-    const calls = [];
-    let models = { ok: true, models: ['soul_gateway/small'], selected: 'soul_gateway/old', enabled: true };
-    const view = new SecurityMonitorSettings(root, {
-        callMonitor: async (name) => {
-            calls.push(name);
-            if (name === 'security_monitor_ai_models_list') { if (models instanceof Error) throw models; return models; }
-            return { ok: true, settings: { ai: { model: 'soul_gateway/old', dailyBudget: 200 }, learningWindowHours: 24, retention: { recordsDays: 30 }, knownBad: [] } };
-        },
-        setStatus: () => {},
-    });
+    const updates = [];
+    const view = new SecurityMonitorSettings(root, { callMonitor: async (name, args) => {
+        if (name === 'security_monitor_ai_models_list') return args.robotId ? { models: [], unavailable: 'login-required' } : { robots: [], unavailable: 'error' };
+        if (name === 'security_monitor_settings_update') { updates.push(args); return { ok: true }; }
+        return { settings: { ai: { robotId: 'saved', codingAgent: 'claude', model: 'old', dailyBudget: 200 }, learningWindowHours: 24, retention: { recordsDays: 30 }, knownBad: [] } };
+    } });
     view.initialize();
     await view.load();
-    assert.deepEqual(calls, ['security_monitor_settings_get', 'security_monitor_ai_models_list']);
-    const select = root.byRole('settings-ai-model');
-    assert.deepEqual(select.children.map((option) => option.value), ['', 'soul_gateway/old', 'soul_gateway/small'], 'the stored model stays a choice even when the gateway no longer lists it');
-    assert.equal(select.value, 'soul_gateway/old');
-    models = new Error('gateway not ready');
-    await view.load();
-    assert.deepEqual(select.children.map((option) => option.value), ['', 'soul_gateway/old']);
-    assert.match(root.byRole('settings-ai-hint').textContent, /could not be loaded/);
+    assert.equal(root.byRole('settings-ai-robot').value, 'saved');
+    assert.equal(root.byRole('settings-ai-agent').value, 'claude');
+    assert.equal(root.byRole('settings-ai-model').value, 'old');
+    assert.match(root.byRole('settings-ai-hint').textContent, /Sign in/);
+    root.byRole('settings-learning-minutes').value = '120';
+    await view.submit();
+    assert.deepEqual(updates[0], { learningWindowHours: 2 });
+    root.byRole('settings-ai-robot').value = '';
+    await root.byRole('settings-ai-robot').fire('change');
+    await view.submit();
+    assert.deepEqual(updates[1].ai, { robotId: '', codingAgent: '', model: '' });
 });
 
-test('Settings tab: saving sends the edited values; the AI stays off unless a model is chosen', async (t) => {
+test('Settings tab: late model results cannot replace a newer coding agent choice', async (t) => {
     const env = settingsView(t);
+    const pending = deferred();
+    const original = env.view.callMonitor;
+    env.view.callMonitor = async (name, args) => name === 'security_monitor_ai_models_list' && args.codingAgent === 'claude' ? pending.promise : name === 'security_monitor_ai_models_list' && args.codingAgent === 'pi' ? { models: [{ id: 'pi-model', label: 'Pi model' }] } : original(name, args);
     await env.view.load();
-    env.root.byRole('settings-known-bad').value = 'C'.repeat(64);
-    env.root.byRole('settings-learning-minutes').value = '2880';
-    env.view.privateHomeInputs.get('AchillesIDE/gitAgent').checked = true;
-    await env.view.submit();
-    assert.deepEqual(env.updates[0], {
-        learningWindowHours: 48, knownBad: ['c'.repeat(64)],
-        privateHomeScan: { 'AchillesIDE/gitAgent': true },
-    });
-    env.root.byRole('settings-ai-model').value = 'soul_gateway/large';
-    await env.view.submit();
-    assert.equal(env.updates[1].ai.model, 'soul_gateway/large');
-    assert.equal('privateHomeScan' in env.updates[1], false, 'an unchanged private-home choice is not sent: the monitor refuses unknown settings fields');
-    assert.deepEqual(Object.keys(env.updates[1]), ['ai']);
+    const robot = env.root.byRole('settings-ai-robot');
+    const agent = env.root.byRole('settings-ai-agent');
+    robot.value = 'robot-123';
+    await robot.fire('change');
+    agent.value = 'claude';
+    await agent.fire('change');
+    agent.value = 'pi';
+    await agent.fire('change');
+    await flush();
+    pending.resolve({ models: [{ id: 'stale', label: 'Stale' }] });
+    await flush();
+    assert.deepEqual(env.root.byRole('settings-ai-model').children.map((option) => option.value), ['', 'pi-model']);
 });
 
 test('Settings tab: the learning window is set in minutes (5 minutes for the acceptance run), and values the form cannot hold are refused', async (t) => {

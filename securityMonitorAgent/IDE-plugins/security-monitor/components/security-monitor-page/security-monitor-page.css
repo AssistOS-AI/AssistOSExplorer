@@ -840,9 +840,21 @@ security-monitor-page .sm-retention {
   gap: var(--space-sm);
 }
 
-security-monitor-page .sm-settings .sm-actions,
-security-monitor-page .sm-settings > .sm-hint {
+security-monitor-page [data-panel="settings"] {
+  scroll-padding-bottom: 5rem;
+}
+
+security-monitor-page .sm-settings .sm-actions {
   grid-column: 1 / -1;
+  position: sticky;
+  bottom: calc(-1 * var(--space-lg));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: var(--space-md) 0;
+}
+
+security-monitor-page .sm-settings .sm-actions .sm-hint {
+  margin: 0;
 }
 
 @media (max-width: 800px) {
@@ -953,5 +965,79 @@ security-monitor-page .sm-settings > .sm-hint {
 
   security-monitor-page .sm-facts {
     grid-template-columns: 35% minmax(0, 1fr);
+  }
+}
+
+security-monitor-page .sm-resources {
+  grid-column: 1 / -1;
+}
+
+security-monitor-page .sm-resource-row {
+  display: grid;
+  grid-template-columns: minmax(13rem, 1.25fr) minmax(14rem, 1.2fr) minmax(12rem, 1fr) minmax(9rem, 0.8fr) minmax(9rem, 0.85fr);
+  gap: var(--space-md);
+  align-items: center;
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+security-monitor-page .sm-resource-header,
+security-monitor-page .sm-resource-caption {
+  font-size: var(--font-sm);
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+security-monitor-page .sm-resource-field {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: center;
+}
+
+security-monitor-page .sm-resource-caption {
+  display: none;
+}
+
+security-monitor-page .sm-resource-field select {
+  width: 8rem;
+  margin: 0;
+}
+
+security-monitor-page .sm-resource-field .sm-hint {
+  margin: 0;
+}
+
+@media (max-width: 1040px) {
+  security-monitor-page .sm-resource-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--space-md) 0;
+  }
+
+  security-monitor-page .sm-resource-header {
+    display: none;
+  }
+
+  security-monitor-page .sm-resource-row .sm-check {
+    grid-column: 1 / -1;
+    font-weight: 600;
+  }
+
+  security-monitor-page .sm-resource-field {
+    flex-wrap: wrap;
+  }
+
+  security-monitor-page .sm-resource-caption {
+    display: block;
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 540px) {
+  security-monitor-page .sm-resource-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  security-monitor-page .sm-resource-caption {
+    flex-basis: 5.5rem;
   }
 }

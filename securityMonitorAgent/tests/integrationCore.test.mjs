@@ -23,7 +23,7 @@ import { asItems, createStream, program } from './streamRecords.mjs';
 const { authInfoFromInvocation } = await import(pathToFileURL(sharedInvocationAuth).href);
 const SELF = 'AchillesIDE/securityMonitorAgent';
 const AGENT = 'AchillesIDE/gitAgent';
-const MODEL = 'soul_gateway/test-model';
+import { catalog, models, pair, robot, target } from './robotFixtures.mjs';
 const FAST = { initialMs: 10, maxMs: 40, throttledMs: 40, reconnectMs: 5 };
 const admin = actorForIpc(authInfoFromInvocation(grant({ tool: 'security_monitor_status_get', sub: 'user:sso:42', actor: { kind: 'user', id: 'user:sso:42', roles: ['admin'] }, usr: { id: 'sso:42', username: 'ana', roles: ['admin'] } })));
 const internal = { kind: 'internal', name: 'scanner' };
@@ -116,19 +116,22 @@ test('the AI second opinion raises a Medium finding to High, and the raise is au
     let answer = { risk: 'high', explanation: 'Looks like a dropper.' };
     let gate = Promise.resolve();
     const aiAdapters = {
-        loadModels: async () => [MODEL, 'not qualified'],
-        callModel: async ({ prompt }) => { prompts.push(prompt); await gate; return JSON.stringify(answer); },
+        ...catalog,
+        callModel: async ({ robotId, codingAgent, model, prompt }) => { assert.deepEqual({ robotId, codingAgent, model }, target); prompts.push(prompt); await gate; return JSON.stringify(answer); },
     };
     // One injected clock for the core (and so the AI budget day) and the records.
     const testClock = createFakeClock(NOTIFIER_START);
     const { core, call } = await openCore(t, { aiAdapters, now: testClock.now });
     const stream = createStream({ at: testClock.now() });
     const feed = (...records) => core.processor.processBatch(asItems(records));
-    // The page asks for the models; the settings answer does not wait for the gateway; an unqualified name is refused.
-    assert.deepEqual(await call('security_monitor_ai_models_list'), { models: [MODEL], selected: null, enabled: false });
-    await assert.rejects(call('security_monitor_settings_update', { ai: { model: 'plain-name' } }), { code: 'invalid_settings' });
-    assert.equal((await call('security_monitor_settings_update', { ai: { model: MODEL } })).settings.ai.model, MODEL);
-    assert.deepEqual((await call('security_monitor_settings_get')).settings.ai, { model: MODEL, dailyBudget: 200 });
+    assert.deepEqual(await call('security_monitor_ai_models_list'), { robots: [robot] });
+    assert.deepEqual(await call('security_monitor_ai_models_list', pair), { models });
+    for (const ai of [{ model: 'plain-name' }, { ...target, robotId: 'missing' }, { ...target, model: 'missing' }]) {
+        await assert.rejects(call('security_monitor_settings_update', { ai }), { code: 'invalid_settings' });
+    }
+    assert.deepEqual((await call('security_monitor_settings_update', { ai: target })).settings.ai, { ...target, dailyBudget: 200 });
+    assert.deepEqual((await call('security_monitor_settings_get')).settings.ai, { ...target, dailyBudget: 200 });
+    assert.deepEqual((await call('security_monitor_settings_update', { ai: target })).changed, []);
     // An agent that has learned its shell; a new program in it is then a Medium finding.
     const shell = program(5, { agent: AGENT, name: 'sh', exe: '/usr/bin/sh', fingerprint: 's'.repeat(64) });
     feed(stream.snapshot([shell]));
@@ -194,7 +197,7 @@ test('with no model selected nothing is asked of the model, and a stop does not 
     let calls = 0;
     let aborted = false;
     const aiAdapters = {
-        loadModels: async () => [MODEL],
+        ...catalog,
         callModel: ({ signal }) => { calls += 1; return new Promise((_, reject) => signal.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); })); },
     };
     const directory = await tempDir(t);
@@ -206,7 +209,7 @@ test('with no model selected nothing is asked of the model, and a stop does not 
     core.processor.processBatch(asItems([stream.started(program(6, { agent: AGENT, name: 'first', exe: '/usr/bin/first', fingerprint: 'c'.repeat(64) }))]));
     await core.aiIdle();
     assert.equal(calls, 0, 'off until a model is selected');
-    await core.dispatch({ op: 'security_monitor_settings_update', args: { ai: { model: MODEL } }, actor: admin });
+    await core.dispatch({ op: 'security_monitor_settings_update', args: { ai: target }, actor: admin });
     core.processor.processBatch(asItems([stream.started(program(7, { agent: AGENT, name: 'second', exe: '/usr/bin/second', fingerprint: 'd'.repeat(64) }))]));
     await until(() => calls === 1, { label: 'the hanging call' });
     const started = Date.now();
@@ -272,9 +275,9 @@ test('a disabled agent that comes back raises a High finding, which opens again 
 test('AI requests that do not fit in the queue are counted, and the count is in the status', async (t) => {
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const aiAdapters = { loadModels: async () => [MODEL], callModel: async () => { await gate; return JSON.stringify({ risk: 'low', explanation: 'fine' }); } };
+    const aiAdapters = { ...catalog, callModel: async () => { await gate; return JSON.stringify({ risk: 'low', explanation: 'fine' }); } };
     const { core, call } = await openCore(t, { aiAdapters });
-    await call('security_monitor_settings_update', { ai: { model: MODEL } });
+    await call('security_monitor_settings_update', { ai: target });
     const stream = createStream({ at: Date.now() });
     core.processor.agents.ensure(AGENT, stream.at);
     core.processor.agents.update(AGENT, { firstSeen: 1, learningUntil: 0 });

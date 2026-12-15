@@ -9,6 +9,16 @@ function role(root, name) {
 }
 
 // The rules an agent is excepted from, as the summary of its editor.
+const EXCEPTION_LABELS = {
+    R6: 'R6 (high CPU)',
+    'resource-cpu': 'CPU alert',
+    'resource-memory': 'Memory alert',
+    'resource-disk-io': 'Disk I/O alert',
+    'resource-disk-written': 'Cumulative writes alert',
+    'resource-disk-footprint': 'Open file space alert',
+    'resource-runtime': 'Running time alert',
+};
+
 function exceptionSummary(exceptions) {
     return exceptions.size ? RULE_IDS.filter((rule) => exceptions.has(rule)).join(', ') : 'None';
 }
@@ -113,7 +123,7 @@ export class SecurityMonitorAgents {
                     this.edits.set(agent.agent, { mode: currentMode(), exceptions: [...exceptions] });
                     onEdit();
                 } } });
-            return el('label', { className: 'sm-check' }, box, rule === 'R6' ? 'R6 (high CPU)' : rule);
+            return el('label', { className: 'sm-check' }, box, EXCEPTION_LABELS[rule] || rule);
         });
         return { boxes, exceptions, edit };
     }

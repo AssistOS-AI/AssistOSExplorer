@@ -59,10 +59,10 @@ test('the builder can fail: a type list and a schema without a type are refused'
 test('the arguments the Settings tab sends parse against the built schema, whether the AI is off or a model is chosen', () => {
     const tool = config.tools.find((entry) => entry.name === 'security_monitor_settings_update');
     const { schema } = compiled(tool);
-    const form = { aiModel: '', learningWindowHours: 24, retention: { recordsDays: 30 }, knownBad: [] };
+    const form = { aiRobotId: '', aiCodingAgent: '', aiModel: '', learningWindowHours: 24, retention: { recordsDays: 30 }, knownBad: [] };
     for (const [label, input] of [
         ['AI off', settingsPatch(form)],
-        ['a model', settingsPatch({ ...form, aiModel: 'soul_gateway/some-model' })],
+        ['a model', settingsPatch({ ...form, aiRobotId: 'robot-123', aiCodingAgent: 'claude', aiModel: 'sonnet' })],
         ['private-home choices', settingsPatch(form, { 'AchillesIDE/gitAgent': true })],
     ]) {
         const result = schema.safeParse(input);

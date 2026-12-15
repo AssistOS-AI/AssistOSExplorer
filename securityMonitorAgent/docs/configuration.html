@@ -13,7 +13,7 @@
     <div class="page__panel">
       <p class="breadcrumbs"><a href="index.html">Documentation</a> / Configuration</p>
       <h1>Configuration</h1>
-      <p>The manifest starts <code>server/supervisor.mjs</code>, declares the grant <code>routerAccess.workspaceProcesses</code>, enables <code>soul-gateway no-wait</code>, and sets <code>SECURITY_MONITOR_DATA_ROOT</code> to <code>/root</code>, the automatic private home. It declares no credential variable, no extra volume and no CSV Mail entry. The image reference in the manifest is <code>docker.io/assistos/security-monitor</code>, pinned by the digest of a multi-architecture index. It carries YARA-X 1.25.0 and a filtered YARA Forge core rule package under <code>/opt/security-monitor/</code>, and <code>version.json</code> there records the filter (see the <a href="index.html#implementation-status">status table</a>).</p>
+      <p>The manifest starts <code>server/supervisor.mjs</code>, declares the grant <code>routerAccess.workspaceProcesses</code>, enables <code>roboTeamAgent global no-wait</code>, and sets <code>SECURITY_MONITOR_DATA_ROOT</code> to <code>/root</code>, the automatic private home. It declares no credential variable, no extra volume and no CSV Mail entry. The image reference in the manifest is <code>docker.io/assistos/security-monitor</code>, pinned by the digest of a multi-architecture index. It carries YARA-X 1.25.0 and a filtered YARA Forge core rule package under <code>/opt/security-monitor/</code>, and <code>version.json</code> there records the filter (see the <a href="index.html#implementation-status">status table</a>).</p>
       <h2>Environment</h2>
       <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Use</th></tr></thead><tbody>
 <tr><td><code>SECURITY_MONITOR_DATA_ROOT</code></td><td>Root of the private home. The database is <code>security-monitor.sqlite</code> in it. Default <code>/root</code>.</td></tr>
@@ -28,11 +28,24 @@
 <tr><td><code>relearnMinutes</code></td><td>60</td><td>Integer from 1 to 1,440.</td></tr>
 <tr><td><code>retention</code></td><td>See below</td><td>Integer days from 1 to 3,650 for each key.</td></tr>
 <tr><td><code>knownBad</code></td><td>Empty</td><td>At most 10,000 SHA-256 digests of 64 hexadecimal characters.</td></tr>
-<tr><td><code>ai.model</code></td><td>None, so AI is off</td><td>A model name or null.</td></tr>
+<tr><td><code>ai.robotId</code>, <code>ai.codingAgent</code>, <code>ai.model</code></td><td>None, so AI is off</td><td>Select a robot, Claude Code or Pi, and a native model together. Legacy model-only settings remain off.</td></tr>
 <tr><td><code>ai.dailyBudget</code></td><td>200</td><td>Integer from 0 to 100,000.</td></tr>
 <tr><td><code>privateHomeScan</code></td><td>Off for every agent</td><td>A map of agent reference to true or false. It patches only the agents it names, and the resulting list is sent to Ploinky. At most 512 entries.</td></tr>
 </tbody></table></div>
-      <p>Per agent, an administrator sets the monitoring switch, the mode (strict or relaxed), the rule exceptions (R1 to R10, <code>memory-executable</code>, <code>cmdline-over-limit</code>, <code>arguments-rewritten</code>) and the R6 switch. On the Agents tab, switching monitoring off asks for confirmation first; a change of mode or exceptions is sent with the row's Save changes button, which appears once the row has been edited.</p>
+      <h2>Process alerts</h2>
+      <p>In Settings, check each alert you want, choose its threshold and severity, then select Save settings. All six start off. Known programs and processes in learning or relaxed mode are covered. Use the Agents tab for exceptions. R6 still checks unexpected programs separately.</p>
+      <div class="table-wrap"><table><thead><tr><th>Setting under <code>resourceAlerts</code></th><th>Initial threshold</th><th>Duration</th><th>Severity</th></tr></thead><tbody>
+<tr><td><code>cpu</code></td><td>80% of one core</td><td>60 seconds</td><td>High</td></tr>
+<tr><td><code>memory</code></td><td>1024 MiB resident</td><td>60 seconds</td><td>High</td></tr>
+<tr><td><code>diskIo</code></td><td>50 MiB/s read and written in total</td><td>60 seconds</td><td>High</td></tr>
+<tr><td><code>diskWritten</code></td><td>10240 MiB written since process start</td><td>First measurement at or above the limit</td><td>High</td></tr>
+<tr><td><code>diskFootprint</code></td><td>10240 MiB allocated to open regular files</td><td>First measurement at or above the limit</td><td>High</td></tr>
+<tr><td><code>runtime</code></td><td>1440 minutes since process start</td><td>First measurement at or above the limit</td><td>Medium</td></tr>
+</tbody></table></div>
+      <p>The settings tool accepts partial edits to <code>enabled</code>, <code>threshold</code>, <code>severity</code> (medium or high) and, for the first three metrics, <code>sustainSeconds</code> (0 to 86400 whole seconds). A duration of zero means the first measured breach. Running time accepts 1 to 5256000 whole minutes. CPU accepts 0.01 to 1000000 percent, with 200% meaning two full cores. Other thresholds range from 0.01 to 1000000000 in the units shown.</p>
+      <p>The monitor requests disk measurements only for enabled disk alerts. When an older Router rejects the extra request fields, the monitor sends the same agent switches without those fields. Reload Settings to see whether readings are available, partial or still waiting for samples.</p>
+      <h2>Agent exceptions</h2>
+      <p>Per agent, an administrator sets the monitoring switch, the mode (strict or relaxed), the rule exceptions (R1 to R10, <code>memory-executable</code>, <code>cmdline-over-limit</code>, <code>arguments-rewritten</code>, and the six <code>resource-*</code> rules) and the R6 switch. On the Agents tab, switching monitoring off asks for confirmation first; a change of mode or exceptions is sent with the row's Save changes button, which appears once the row has been edited.</p>
       <h2>Retention and size limits</h2>
       <div class="table-wrap"><table><thead><tr><th>Data</th><th>Retention</th></tr></thead><tbody>
 <tr><td>Per-agent switch, mode, exceptions and learning state</td><td>Permanent.</td></tr>

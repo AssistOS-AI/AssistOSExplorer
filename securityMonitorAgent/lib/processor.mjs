@@ -9,6 +9,7 @@
 // Everything is decided on the time of the record (`record.at`), not on the clock: the learning windows, the hourly
 // counters and the stored times use one time base, so a replay or a recorded day behaves as the live stream would.
 import { MS_HOUR, MS_MINUTE, LIMITS, QUALIFIED_AGENT, SELF_AGENT } from './settings.mjs';
+import { METRICS, METRIC_KEYS, evaluateResources, summarizeCoverage } from './resourceAlerts.mjs';
 import { FILE_COVERAGE_CLEARED_META } from './store.mjs';
 import { samePolicyLists } from './streamClient.mjs';
 
@@ -113,6 +114,7 @@ export function createProcessor({
     // The path a known entry keeps for the script: the published one whatever the status (lib/baseline.mjs scriptPathOf).
     const baselineScriptPath = typeof baseline.scriptPathOf === 'function' ? baseline.scriptPathOf : (program) => (program?.script?.status === 'found' ? program.script.path ?? null : null);
     let settings = store.readSettings();
+    let resourcesEnabled = METRIC_KEYS.some(key => settings.resourceAlerts[key].enabled);
     let knownBad = new Set(settings.knownBad);
     let cursor = store.getCursor();
     let cursorDirty = false;
@@ -388,7 +390,14 @@ export function createProcessor({
     }
 
     function updateAgent(ref, patch) {
+        const prior = agents.get(ref);
         const row = store.updateAgent(ref, patch);
+        if (resourcesEnabled && patch.exceptions) {
+            resetResources(METRIC_KEYS.filter(key => {
+                const { rule } = METRICS[key];
+                return Boolean(prior?.exceptions.includes(rule)) !== row.exceptions.includes(rule);
+            }), ref);
+        }
         agents.set(ref, row);
         return row;
     }
@@ -486,9 +495,10 @@ export function createProcessor({
         };
     }
 
-    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }]) {
+    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }], occurrence = null) {
         const result = store.upsertFinding({
             agent: entry.agent, rule, key, severity, title,
+            ...(occurrence ? { event: occurrence, once: true, reopen: true } : {}),
             program: findingProgram(entry.program), owner: findingOwner(entry.program.owner), facts,
             // Worked out only for a finding that is new: a repeat keeps the first one.
             context: () => contextFor(entry, matched, facts), at,
@@ -652,7 +662,7 @@ export function createProcessor({
         const entry = {
             id: { pid: program.pid, start: program.start, gen: program.gen ?? 1 }, idKey, program: structuredClone(program), agent: ref, epoch: record.e, seq: record.s,
             seenAt: at, startedAt: at, exitAt: null, finalized: false, key: null, counterKey: null, fp: expected(program),
-            recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, findingIds: new Set(), scansRequested: false, provisional: false,
+            recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, resources: null, findingIds: new Set(), scansRequested: false, provisional: false,
         };
         live.set(idKey, entry);
         if (live.size > MAX_LIVE_PROGRAMS) {
@@ -931,6 +941,13 @@ export function createProcessor({
         const lost = record.reason !== 'monitoring-off' && (from === null || to > from);
         if (lost) {
             coverage.stale.add(scope);
+            if (resourcesEnabled) {
+                for (const entry of live.values()) {
+                    if (!entry.resources || (scope !== 'all' && scope !== entry.agent)) continue;
+                    touchEntry(entry);
+                    entry.resources.metrics = {};
+                }
+            }
             for (const [agent, items] of unsettled) {
                 if (scope !== 'all' && scope !== agent) continue;
                 for (const item of items) {
@@ -1123,6 +1140,20 @@ export function createProcessor({
         requestScans(entry, at);
     }
 
+    // Each process gets its own finding. Gen guards the live lookup but is assigned anew on a Router restart.
+    function observeResources(entry, sample, record, at) {
+        const row = agentRow(entry.agent, at);
+        const { state, hits } = evaluateResources({
+            sample, sampledAt: Number.isFinite(record.sampledAt) ? record.sampledAt : at,
+            epoch: record.e, alerts: settings.resourceAlerts, excluded: exceptionsOf(row), previous: entry.resources,
+        });
+        entry.resources = state;
+        for (const hit of hits) {
+            const key = `process:${state.boot}:${entry.id.pid}:${entry.id.start}`;
+            raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at, key, undefined, key);
+        }
+    }
+
     function onUsage(record, at) {
         const samples = Array.isArray(record.samples) ? record.samples.filter((sample) => Array.isArray(sample) && live.has(`${sample[0]}:${sample[1]}:${sample[2]}`)) : [];
         if (!samples.length) return;
@@ -1131,7 +1162,9 @@ export function createProcessor({
             const entry = live.get(`${sample[0]}:${sample[1]}:${sample[2]}`);
             touchEntry(entry);
             if (entry && Number.isFinite(sample[3])) entry.cpuSeconds = sample[3];
-            if (!entry || !entry.finalized || !entry.outsideNormal || entry.r6Raised || !isMonitored(entry.agent)) continue;
+            if (!entry || !isMonitored(entry.agent)) continue;
+            if (resourcesEnabled) observeResources(entry, sample, record, at);
+            if (!entry.finalized || !entry.outsideNormal || entry.r6Raised) continue;
             if (!cpu.busy({ pid: sample[0], start: sample[1] })) continue;
             const row = agentRow(entry.agent, at);
             const ctx = ctxFor(entry.agent, entry.program, row);
@@ -1260,7 +1293,18 @@ export function createProcessor({
         coverage.stale.add(ref);
     }
 
+    function resetResources(keys, agent = null) {
+        if (!keys.length) return;
+        for (const entry of live.values()) {
+            if (!entry.resources || (agent && agent !== entry.agent)) continue;
+            touchEntry(entry);
+            for (const key of keys) delete entry.resources.metrics[key];
+        }
+    }
+
     function setSettings(next) {
+        resetResources(METRIC_KEYS.filter(key => JSON.stringify(next.resourceAlerts[key]) !== JSON.stringify(settings.resourceAlerts[key])));
+        resourcesEnabled = METRIC_KEYS.some(key => next.resourceAlerts[key].enabled);
         settings = next;
         knownBad = new Set(next.knownBad);
     }
@@ -1278,6 +1322,8 @@ export function createProcessor({
         agentSwitchedOff,
         agentSwitchedOn,
         setSettings,
+        resourceCoverage: diskUnsupported => summarizeCoverage(settings.resourceAlerts, live.values(),
+            entry => exceptionsOf(agents.get(entry.agent) || virtualAgent(entry.agent)), now(), diskUnsupported),
         get settings() { return settings; },
         get cursor() { return cursor; },
         get lastRecordAt() { return lastRecordAt; },

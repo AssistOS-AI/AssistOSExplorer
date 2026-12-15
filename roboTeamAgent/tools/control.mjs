@@ -72,7 +72,7 @@ function gitCredentialsUser(payload, toolName, env = process.env) {
     return { id, username, roles };
 }
 
-async function request(pathname, { method = 'GET', body, user = {}, listingOrigin = '', timeoutMs = 29000 }) {
+async function request(pathname, { method = 'GET', body, user = {}, listingOrigin = '', opinionOrigin = '', timeoutMs = 29000 }) {
     const port = Number(process.env.ROBOTEAM_SERVICE_PORT || 3001);
     const token = String(process.env.ROBOTEAM_INTERNAL_TOKEN || '');
     if (!token) throw new Error('RoboTeam internal token is unavailable');
@@ -85,6 +85,7 @@ async function request(pathname, { method = 'GET', body, user = {}, listingOrigi
             ...(user.roles?.length ? { 'x-roboteam-user-roles': JSON.stringify(user.roles) } : {}),
             ...(user.username ? { 'x-roboteam-user-name': encodeURIComponent(user.username) } : {}),
             ...(listingOrigin ? { 'x-roboteam-listing-origin': listingOrigin } : {}),
+            ...(opinionOrigin ? { 'x-roboteam-opinion-origin': opinionOrigin } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
@@ -215,6 +216,7 @@ async function runTaskUntilTerminal({ operation, input, user }) {
 
 const operation = process.argv[2] || '';
 const expectedToolNames = {
+    'security-opinion': 'robot_security_opinion',
     'robot-models': 'robot_models_list',
     'robot-create': 'robot_create', 'robot-list': 'robot_list', 'robot-delete': 'robot_delete',
     'open-desktop': 'openDesktopForRobot',
@@ -257,6 +259,14 @@ async function main() {
             : operation === 'git-credentials-delete' ? { robotId: input.robotId } : {};
         result = await request(`/api/git-credentials/${GIT_CREDENTIALS_OPERATIONS[operation]}`, { method: 'POST', body, user: delegated, timeoutMs: 55000 });
     }
+    else if (operation === 'security-opinion') {
+        const own = String(process.env.PLOINKY_AGENT_PRINCIPAL || process.env.PLOINKY_AGENT_ID || '');
+        const repo = own.match(/^agent:([^/]+)\/roboTeamAgent$/)?.[1];
+        if (!repo || !agentOwnBehalf(payload) || payload.metadata.invocation.sub !== `agent:${repo}/securityMonitorAgent`) throw new Error('Security opinion unavailable');
+        const remaining = input.deadline - Date.now();
+        if (!Number.isSafeInteger(input.deadline) || remaining <= 0 || remaining > 20000) throw new Error('Security opinion unavailable');
+        result = await request('/api/security-opinion', { method: 'POST', body: input, opinionOrigin: 'security-monitor', timeoutMs: remaining });
+    }
     else if (operation === 'robot-create') result = await request('/api/robots', { method: 'POST', body: { name: input.robotName, codingAgents: input.codingAgents }, user });
     else if (operation === 'robot-models') {
         if (!agentOwnBehalf(payload)) throw new Error('Access denied: model discovery requires an agent acting on its own behalf.');
@@ -286,6 +296,11 @@ async function main() {
 }
 
 main().catch((error) => {
+    if (operation === 'security-opinion') {
+        process.stderr.write('Security opinion unavailable\n');
+        process.exitCode = 1;
+        return;
+    }
     if (operation === 'robot-models') {
         process.stdout.write(`${JSON.stringify({ error: { code: error.code || 'MODEL_DISCOVERY_FAILED',
             message: error.message || 'Model discovery failed' } })}\n`);

@@ -26,6 +26,25 @@ const EMPTY = Object.freeze({
     false_positive: 'No false positives.',
 });
 
+const METRIC_NAMES = {
+    cpu: 'CPU usage', memory: 'Resident memory', diskIo: 'Disk I/O', diskWritten: 'Disk writes since start',
+    diskFootprint: 'Disk space in open files', runtime: 'Running time',
+};
+
+function resourceMeasurement({ facts, program }) {
+    if (!Object.hasOwn(METRIC_NAMES, facts.metric)) return null;
+    const format = value => Number(value.toFixed(3));
+    const measured = facts.value === null ? 'unavailable' : `${facts.partial ? 'at least ' : ''}${format(facts.value)} ${facts.unit}`;
+    const details = [`${METRIC_NAMES[facts.metric]} for PID ${program.pid ?? 'unknown'} reached ${measured}.`,
+        `The threshold was ${facts.threshold} ${facts.unit}.`];
+    if (facts.observedSeconds !== null && facts.sustainSeconds > 0) {
+        details.push(`It stayed at or above the threshold for ${format(facts.observedSeconds)} seconds (required duration ${facts.sustainSeconds} seconds).`);
+    }
+    if (facts.partial) details.push('Only part of the measurement was available.');
+    return el('section', { className: 'sm-rule-reason' },
+        el('h3', { text: 'Resource measurement' }), el('p', { text: details.join(' ') }));
+}
+
 function role(root, name) {
     return root.querySelector(`[data-role="${name}"]`);
 }
@@ -240,7 +259,7 @@ export class SecurityMonitorFindings {
             this.programSection(finding),
             this.runtimeSection(finding),
             this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanIdFacts),
-            this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. The AI second opinion is off until a model is chosen in Settings, and it only covers unclear findings.'),
+            this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. Choose a robot and model in Settings for opinions on Low and Medium findings.'),
             this.notesSection(finding),
             this.stopSection(finding));
         if (editing) {
@@ -271,6 +290,7 @@ export class SecurityMonitorFindings {
                 ['First seen', formatTime(finding.firstAt)],
                 ['Last seen', formatTime(finding.lastAt)],
             ], 'sm-facts sm-stats'),
+            resourceMeasurement(finding),
             alert ? el('section', { className: 'sm-rule-reason', data: { role: 'rule-reason' } },
                 el('h3', { text: 'Why this was flagged' }),
                 el('p', { text: alert.explanation }),

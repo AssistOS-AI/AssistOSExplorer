@@ -236,7 +236,7 @@ function runRobotList(port, metadata, { operation = 'robot-list', tool = 'robot_
     return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['tools/control.mjs', operation], {
             cwd: AGENT_ROOT,
-            env: { ...process.env, ROBOTEAM_SERVICE_PORT: String(port), ROBOTEAM_INTERNAL_TOKEN: 'test-token' },
+            env: { ...process.env, ROBOTEAM_SERVICE_PORT: String(port), ROBOTEAM_INTERNAL_TOKEN: 'test-token', PLOINKY_AGENT_PRINCIPAL: ROBOTEAM_ID },
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -321,4 +321,36 @@ test('robot model discovery carries its own agent grant and preserves native log
     const denied = await runRobotList(server.address().port, { invocation, user: { id: 'member' } }, options);
     assert.match(JSON.parse(denied.stdout).error.message, /Access denied/);
     assert.equal(requests.length, 1);
+});
+
+
+test('security opinion only accepts the same-repository monitor acting for itself', async t => {
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+        requests++;
+        assert.equal(request.headers['x-roboteam-opinion-origin'], 'security-monitor');
+        response.end(JSON.stringify({ outputText: 'opinion' }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const input = { robotId: 'research-robot', agent: 'claude', model: 'claude-test', prompt: 'inspect', deadline: Date.now() + 10000 };
+    const options = { operation: 'security-opinion', tool: 'robot_security_opinion', input };
+    const caller = 'agent:AchillesIDE/securityMonitorAgent';
+    const invocation = await verifiedRobotListGrant({ sub: caller, actor: { kind: 'agent', id: caller, roles: [] } }, options.tool, input);
+    const result = await runRobotList(server.address().port, { invocation }, options);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).outputText, 'opinion');
+    const denied = await runRobotList(server.address().port, { invocation, user: { id: 'member' } }, options);
+    assert.notEqual(denied.code, 0);
+    for (const claims of [
+        { sub: 'user:admin', actor: { kind: 'user', id: 'user:admin', roles: ['admin'] } },
+        ...['agent:Other/securityMonitorAgent', 'agent:AchillesIDE/other'].map(id => ({ sub: id, actor: { kind: 'agent', id } })),
+        { sub: caller, actor: { kind: 'agent', id: caller }, usr: { id: 'admin' }, delegation: { sourceAgentId: caller } },
+    ]) {
+        const grant = await verifiedRobotListGrant(claims, options.tool, input);
+        const refusal = await runRobotList(server.address().port, { invocation: grant }, options);
+        assert.notEqual(refusal.code, 0);
+        assert.match(refusal.stderr, /Security opinion unavailable/);
+    }
+    assert.equal(requests, 1);
 });

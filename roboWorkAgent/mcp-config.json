@@ -137,6 +137,27 @@
       }
     },
     {
+      "name": "robot_security_opinion",
+      "description": "Run a restricted text-only Security Monitor opinion for the selected robot.",
+      "command": "node",
+      "args": ["tools/robowork.mjs", "robot_security_opinion"],
+      "cwd": "/code",
+      "tags": ["internal"],
+      "timeoutMs": 22000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "robotId": { "type": "string", "minLength": 3, "maxLength": 64 },
+          "agent": { "type": "string", "enum": ["claude", "pi"] },
+          "model": { "type": "string", "minLength": 1, "maxLength": 264 },
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 32768 },
+          "deadline": { "type": "integer" }
+        },
+        "required": ["robotId", "agent", "model", "prompt", "deadline"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "robot_models",
       "description": "Internal robot runtime operation: robot_models.",
       "command": "node",

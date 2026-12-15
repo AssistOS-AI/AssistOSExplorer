@@ -2,7 +2,7 @@
   "container": "docker.io/assistos/security-monitor@sha256:8f2eb262db260b0d06c90821d0e76cc48e0a077078e747c086dc16c74037b5b4",
   "agent": "node /code/server/supervisor.mjs",
   "about": "Administrator-only security monitoring of the programs that run inside Ploinky and its agents.",
-  "enable": ["soul-gateway no-wait"],
+  "enable": ["roboTeamAgent global no-wait"],
   "routerAccess": {
     "workspaceProcesses": true
   },

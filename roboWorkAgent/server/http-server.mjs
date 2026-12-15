@@ -19,9 +19,10 @@ async function readBody(req, maximum = 2 * 1024 * 1024) {
     return Buffer.concat(chunks);
 }
 
-export function createRoboWorkServer({ robots, runs, environment, gui = null, terminal = null, internalToken,
+export function createRoboWorkServer({ robots, opinions, runs, environment, gui = null, terminal = null, internalToken,
     publicBasePath = '/base-agent-additional-server/roboWorkAgent/3001/', proxyHttp, proxyWebSocket }) {
     const operations = {
+        robot_security_opinion: (value, response) => opinions.request(value, response),
         robot_ensure: value => robots.ensure(value), robot_delete: value => robots.delete(value),
         robot_status: value => robots.status(value), robot_config: value => robots.config(value),
         robot_config_set: value => robots.configSet(value), robot_models: value => robots.models(value),
@@ -53,7 +54,7 @@ export function createRoboWorkServer({ robots, runs, environment, gui = null, te
                 if (req.method !== 'POST' || !Object.hasOwn(operations, operation)) throw fail('UNKNOWN_TOOL', 'Unknown operation', 404);
                 const input = JSON.parse((await readBody(req)).toString('utf8') || '{}');
                 if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('INVALID_INPUT', 'Input must be an object');
-                return reply(res, 200, await operations[operation](input));
+                return reply(res, 200, await operations[operation](input, res));
             }
             let rawBody;
             const access = await authorizeWorkspaceRequest(req, url, { refusal: 'Explorer access is required to use RoboWork',

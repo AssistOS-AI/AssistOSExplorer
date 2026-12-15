@@ -10,10 +10,11 @@ export class RobotModels {
         return this.runtime.roboWork.call('robot_config', { robotId: robot.id });
     }
 
-    async list(robot, agent, { signal } = {}) {
+    async list(robot, agent, { signal, timeoutMs = 90000, noRetry = false, deadline } = {}) {
         if (!AGENTS.includes(agent)) throw Object.assign(new Error('Unknown coding agent'), { statusCode: 400 });
         signal?.throwIfAborted();
-        const result = await this.runtime.roboWork.call('robot_models', { robotId: robot.id, agent }, { timeoutMs: 90000 });
+        const result = await this.runtime.roboWork.call('robot_models', { robotId: robot.id, agent },
+            { timeoutMs, ...(noRetry ? { noRetry } : {}), ...(deadline !== undefined ? { deadline } : {}) });
         signal?.throwIfAborted();
         return result;
     }

@@ -145,7 +145,7 @@ test('the manifest pins the published Security Monitor scanner image and declare
     assert.equal(manifest.container, 'docker.io/assistos/security-monitor@sha256:8f2eb262db260b0d06c90821d0e76cc48e0a077078e747c086dc16c74037b5b4');
     assert.equal(manifest.agent, 'node /code/server/supervisor.mjs');
     assert.deepEqual(manifest.routerAccess, { workspaceProcesses: true });
-    assert.deepEqual(manifest.enable, ['soul-gateway no-wait']);
+    assert.deepEqual(manifest.enable, ['roboTeamAgent global no-wait']);
     assert.equal(manifest.runtime.resources.env.SECURITY_MONITOR_DATA_ROOT, '/root');
     assert.deepEqual(Object.keys(manifest.profiles), ['default', 'dev', 'qa', 'prod']);
     assert.equal(manifest.volumes, undefined, 'the private home is automatic');

@@ -1,3 +1,4 @@
+import { SecurityOpinions } from './security-opinion.mjs';
 import path from 'node:path';
 import { createWorkerControl } from './worker-control.mjs';
 import { RobotPaths } from './robot-paths.mjs';
@@ -85,7 +86,8 @@ const codingReadiness = createCodingReadiness({ prepare: () => prepareCodingEnvi
     migrationReady, migration, robots, toolCache, runtimeBundle,
 }) });
 const terminal = createTerminalProfiles({ workerControl, paths, robots, toolCache, homeOperation, environment, runtimeBundle, codingReadiness });
-const server = createRoboWorkServer({ robots, runs, environment, gui, terminal, internalToken, publicBasePath: PUBLIC_BASE_PATH,
+const opinions = new SecurityOpinions(robots);
+const server = createRoboWorkServer({ robots, opinions, runs, environment, gui, terminal, internalToken, publicBasePath: PUBLIC_BASE_PATH,
     proxyHttp: proxySessionHttp, proxyWebSocket: proxySessionWebSocket });
 server.listen(Number(process.env.ROBOWORK_SERVICE_PORT || 3001), process.env.ROBOWORK_SERVICE_HOST || '0.0.0.0', () => {
     console.log('RoboWork service ready');
@@ -115,7 +117,7 @@ async function close() {
         codingReadiness.close();
         csvMailGit?.close();
         csvMailGit?.closeAllConnections();
-        server.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();
+        server.close(); await opinions.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();
     })();
     return closing;
 }

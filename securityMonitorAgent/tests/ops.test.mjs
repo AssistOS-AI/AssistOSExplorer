@@ -462,7 +462,7 @@ test('the context the core gives an operation carries what the Phase 6 operation
                 const id = ctx.store.upsertFinding({ agent: 'AchillesIDE/dpuAgent', rule: 'R4', key: 'k', severity: 'medium', title: 'T', at: ctx.now() }).id;
                 const before = ctx.getFinding(id);
                 ctx.saveFinding({ ...before, severity: 'high', ai: { risk: 'high', explanation: 'x' } });
-                probes.push({ before, after: ctx.getFinding(id), model: ctx.getAiModel(), actor: ctx.actor.user.username, clock: ctx.now() });
+                probes.push({ before, after: ctx.getFinding(id), model: ctx.getAiTarget(), actor: ctx.actor.user.username, clock: ctx.now() });
                 await ctx.audit(ctx.actor, 'probe', { subject: id });
                 return {};
             },

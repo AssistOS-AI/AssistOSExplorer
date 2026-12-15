@@ -142,7 +142,10 @@ test.describe('Security Monitor admin page @security-monitor', () => {
       }
       await monitor.getByRole('tab', { name: 'Settings' }).click();
       const model = monitor.locator('[data-role="settings-ai-model"]');
-      await expect(model.locator('option').first(), 'the first AI choice is "Off"').toContainText(/^Off/);
+      const robot = monitor.locator('[data-role="settings-ai-robot"]');
+      await expect(robot.locator('option').first(), 'the first AI choice is "Off"').toContainText(/^Off/);
+      await expect(robot).toHaveValue('');
+      await expect(model).toBeDisabled();
       await expect(model, 'no model is chosen on a fresh deployment').toHaveValue('');
       const status = await callAgentToolViaRouter(page, { agent: MONITOR_AGENT, tool: 'security_monitor_status_get' });
       expect(status.status.ai.state, 'the monitor reports the AI as off').toBe('off');

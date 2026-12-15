@@ -27,14 +27,14 @@ securityMonitorAgent is the administrator-only Security Monitor. It consumes Plo
 - Every mutation writes its audit row, with the administrator's verified identity, in the same transaction and before it answers.
 - Program names and command lines are attacker-chosen text: store and show them as text, never interpret them.
 - Rule and baseline functions (`lib/rules.mjs`, `lib/baseline.mjs`) are pure; the processor takes them by injection.
-- LLM use is limited to the optional AI second opinion in `lib/aiOpinion.mjs`, routed only through achillesAgentLib, off until an administrator picks a model, and never lowering a severity or closing a finding (DS001). Do not add another LLM interaction without a new explicit contract.
+- LLM use is limited to the optional AI second opinion in `lib/aiOpinion.mjs`, routed only through achillesAgentLib, off until an administrator picks a robot, coding agent and native model, and never lowering a severity or closing a finding (DS001). Do not add another LLM interaction without a new explicit contract.
 - No credential variables, no `/root` volume and no csvMailAgent entry in `manifest.json`.
 - Never add AI/coding-agent attribution to commits, release notes, changelogs, generated metadata, comments, or documentation.
 - `AGENTS.md` is this agent's single instruction file for every coding agent; do not add a `CLAUDE.md`.
 
 ## Runtime Defaults
 
-`manifest.json` uses the pinned `docker.io/assistos/security-monitor` image (YARA-X 1.25.0 and a filtered YARA Forge core package), starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `soul-gateway no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. On an image without `yr` and rules the scanner reports itself unavailable. `mcp-config.json` declares sixteen tools.
+`manifest.json` uses the pinned `docker.io/assistos/security-monitor` image (YARA-X 1.25.0 and a filtered YARA Forge core package), starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `roboTeamAgent global no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. On an image without `yr` and rules the scanner reports itself unavailable. `mcp-config.json` declares sixteen tools.
 
 ## Key Paths
 

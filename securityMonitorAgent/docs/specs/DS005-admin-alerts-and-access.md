@@ -23,6 +23,8 @@ Every mutation must write an audit row with the administrator's verified identit
 
 The page distinguishes a saved configuration from an unacknowledged Router policy and shows the policy-not-applied and dropped-late-answer health warnings. Settings saves send only fields edited since the form was loaded, including individual retention fields and private-home choices. Findings use severity, last-seen time and ID in descending order; the `before` finding ID continues after its current position in that ordering. If the cursor finding no longer exists, the page is empty. Concurrent changes to sort fields can move findings across a cursor.
 
+The Settings tab requests robots with an empty `security_monitor_ai_models_list` call, then supplies `robotId` and `codingAgent` to list models for that selection. A late list must never overwrite a newer choice. The administrator saves all three target fields together or clears them together. The core checks the robot and current model catalog before committing a selection. When discovery fails, the page preserves the saved target and unrelated edits remain available.
+
 Settings must be validated against the ranges on the Configuration page, written in the same transaction as their audit row, and returned normalized. Agent references must be qualified, such as `repo/agent`. Ploinky's own row has no monitoring switch and no mode and is always watched.
 
 ### Explorer page
@@ -41,6 +43,7 @@ Each stop request receives a server-generated request ID and stores the verified
 
 A finding must have no button, with the reason shown, for `AchillesIDE/explorer`, `AchillesIDE/userPersistoAgent`, `AchillesIDE/securityMonitorAgent`, Ploinky's own row, an unknown owner, a canary container, and a finding whose container name, instance id or enable generation is blank. The page decides the blank case. The tool action `stop_requested` must refuse the first six of these cases, using the agent and the canary flag of the finding, and the action `stop_outcome` must refuse a finding that has no stop request and an outcome other than the six outcomes listed earlier in this section. When a stopped agent is seen running again after a grace period of 60 seconds, the processor must raise a High finding, because a whole-workspace start, restart or update can enable default agents again. The finding has the rule `disabled-agent-running` and counts as a High finding in the open-findings indicator.
 
+The Settings page must offer Process alerts for CPU, resident memory, disk I/O rate, cumulative writes, open-file allocated space and age. All default off. Defaults are 80%, 1024 MiB, 50 MiB/s, 10240 MiB, 10240 MiB and 1440 minutes respectively; the first three default to 60 seconds sustained. Severity defaults to High, except age at Medium. Administrators may set Medium or High and per-agent resource rule exceptions. Settings and status expose resource coverage.
 ### Alerts
 
 This version has no e-mail channel. The project owner deferred it, and the CSV Mail alert tools are not part of this delivery. The supervisor must start only the core and the scanner, the only internal operations are the scanner's, and `security_monitor_settings_update` must refuse a request that names `email`. The notifier modules in `lib/notifier/` remain in the tree unwired, with their unit tests.

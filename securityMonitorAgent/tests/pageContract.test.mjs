@@ -26,7 +26,7 @@ const admin = actorForIpc(authInfoFromInvocation(grant({ tool: 'security_monitor
 const GIT = 'AchillesIDE/gitAgent';
 const EXPLORER = 'AchillesIDE/explorer';
 const LLM = 'local-llms/local-llm';
-const MODEL = 'soul_gateway/test-model';
+const MODEL = 'sonnet';
 
 // A small checker of the part of JSON Schema that mcp-config.json uses: the Router applies the schema before the tool runs.
 function violations(schema, value, where = 'args') {
@@ -64,7 +64,7 @@ async function setup(t) {
     const mcp = JSON.parse(await fs.readFile(path.join(agentRoot, 'mcp-config.json'), 'utf8'));
     const schemas = new Map(mcp.tools.map((tool) => [tool.name, tool.inputSchema]));
     const tags = new Map(mcp.tools.map((tool) => [tool.name, tool.tags]));
-    const aiAdapters = { loadModels: async () => [MODEL], callModel: async () => JSON.stringify({ risk: 'medium', explanation: 'fine' }) };
+    const aiAdapters = { loadRobots: async () => [{ id: 'robot-123', name: 'Ada', codingAgents: ['claude', 'pi'] }], loadModels: async ({ robotId, codingAgent }) => robotId === 'robot-123' && codingAgent === 'claude' ? [{ id: MODEL, label: 'Sonnet' }] : [], callModel: async () => JSON.stringify({ risk: 'medium', explanation: 'fine' }) };
     const core = await startCore({
         env: { SECURITY_MONITOR_DATA_ROOT: directory, PLOINKY_AGENT_ID: 'agent:AchillesIDE/securityMonitorAgent' },
         now: clock.now, rules, baseline, timers: false, startStream: false, aiAdapters,
@@ -275,7 +275,7 @@ test('settings: the page\'s whole form saved unchanged changes nothing, the mode
     const { core, tool, clock, schemas } = await setup(t);
     feedStream(core, clock);
     const payload = await tool(TOOLS.settingsGet);
-    assert.equal('models' in payload.settings.ai, false, 'reading the settings never waits for the gateway');
+    assert.equal('models' in payload.settings.ai, false, 'reading the settings never waits for discovery');
     const settings = contract.normalizeSettings(payload);
     assert.deepEqual([settings.aiModel, settings.aiDailyBudget, settings.learningWindowHours, settings.knownBad], ['', 200, 24, []]);
     assert.equal('recipients' in settings || 'emailEnabled' in settings || 'summaryHourUtc' in settings, false, 'the page reads no e-mail settings');
@@ -286,13 +286,14 @@ test('settings: the page\'s whole form saved unchanged changes nothing, the mode
     assert.deepEqual(saved.changed, []);
     assert.deepEqual(contract.normalizeSettings(saved), settings);
     // The model list is asked for by the Settings tab; the page keeps the chosen model among the choices.
-    const models = contract.normalizeAiModels(await tool(TOOLS.aiModelsList));
-    assert.deepEqual(models, { models: [MODEL], selected: '', unavailable: '' });
-    const withModel = await tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...settings, aiModel: MODEL }));
+    const robots = contract.normalizeAiCatalog(await tool(TOOLS.aiModelsList));
+    assert.deepEqual(robots.robots, [{ id: 'robot-123', name: 'Ada', codingAgents: ['claude', 'pi'] }]);
+    const models = contract.normalizeAiCatalog(await tool(TOOLS.aiModelsList, { robotId: 'robot-123', codingAgent: 'claude' }));
+    assert.deepEqual(models.models, [{ id: MODEL, label: 'Sonnet' }]);
+    const withModel = await tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...settings, aiRobotId: 'robot-123', aiCodingAgent: 'claude', aiModel: MODEL }, {}, settings));
     assert.deepEqual(withModel.changed.sort(), ['ai']);
     const reread = contract.normalizeSettings(await tool(TOOLS.settingsGet));
-    assert.equal(reread.aiModel, MODEL);
-    assert.deepEqual(contract.normalizeAiModels(await tool(TOOLS.aiModelsList)).selected, MODEL);
+    assert.deepEqual([reread.aiRobotId, reread.aiCodingAgent, reread.aiModel], ['robot-123', 'claude', MODEL]);
     // A five-minute learning window, edited on the page, reaches the monitor and comes back.
     const current = contract.normalizeSettings(await tool(TOOLS.settingsGet));
     const edited = await tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...current, learningWindowHours: 1 / 60 }));
@@ -310,7 +311,7 @@ test('settings: the page\'s whole form saved unchanged changes nothing, the mode
     await tool(TOOLS.settingsUpdate, contract.settingsPatch(reread, { [LLM]: true }));
     const scan = contract.normalizeAgents(await tool(TOOLS.agentsList), clock.now()).filter((agent) => agent.scanPrivateHome).map((agent) => agent.agent).sort();
     assert.deepEqual(scan, [GIT, LLM]);
-    // Refusals reach the page as errors, not as answers: an unqualified model name.
+    // Refusals reach the page as errors, not as answers: a model absent from the catalog.
     await assert.rejects(tool(TOOLS.settingsUpdate, contract.settingsPatch({ ...reread, aiModel: 'plain' })), { code: 'invalid_settings' });
 });
 

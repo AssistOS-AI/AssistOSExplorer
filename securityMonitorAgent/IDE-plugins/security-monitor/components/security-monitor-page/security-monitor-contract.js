@@ -26,6 +26,7 @@ export const NOTE_MAX_LENGTH = 2_000;
 // Rules an admin can list as exceptions for an agent. The tool validates the list; the page does not decide policy.
 export const RULE_IDS = Object.freeze([
     'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'memory-executable', 'cmdline-over-limit', 'arguments-rewritten',
+    'resource-cpu', 'resource-memory', 'resource-disk-io', 'resource-disk-written', 'resource-disk-footprint', 'resource-runtime',
 ]);
 export const MODES = Object.freeze(['strict', 'relaxed']);
 
@@ -130,6 +131,8 @@ export function normalizeFinding(raw) {
         status: text(finding.status),
         title: text(finding.title),
         facts: {
+            metric: text(facts.metric), value: number(facts.value), threshold: number(facts.threshold), unit: text(facts.unit),
+            sustainSeconds: number(facts.sustainSeconds), observedSeconds: number(facts.observedSeconds), partial: facts.partial === true,
             names: list(facts.names).slice(0, 2).map(text).filter(Boolean),
             reasons: list(facts.reasons).filter((reason) => typeof reason === 'string'),
             path: text(facts.path),
@@ -301,23 +304,32 @@ export function normalizeSettings(payload) {
     const ai = object(settings.ai);
     const retention = object(settings.retention);
     return {
+        aiRobotId: text(ai.robotId ?? settings.aiRobotId),
+        aiCodingAgent: text(ai.codingAgent ?? settings.aiCodingAgent),
         aiModel: text(ai.model ?? settings.aiModel),
-        aiModels: list(ai.models ?? settings.aiModels).map((model) => (typeof model === 'string' ? model : text(object(model).id ?? object(model).name))).filter(Boolean),
         aiDailyBudget: number(ai.dailyBudget ?? settings.aiDailyBudget),
         learningWindowHours: number(settings.learningWindowHours ?? object(settings.learning).windowHours),
         retention: Object.fromEntries(Object.entries(retention).filter(([, value]) => number(value) !== null)),
+        resourceAlerts: settings.resourceAlerts && typeof settings.resourceAlerts === 'object' ? settings.resourceAlerts : null,
+        resourceCoverage: object(body.resourceCoverage),
         knownBad: list(settings.knownBad).map(text).filter(Boolean),
     };
 }
 
-// The models the language-model library can reach now (`security_monitor_ai_models_list`). The settings answer does not
-// carry them, so reading the settings never waits for the gateway. `models` is null when the answer holds no list.
-export function normalizeAiModels(payload) {
+// Discovery is separate from settings so an unavailable robot never blocks the form.
+export function normalizeAiCatalog(payload) {
     const body = object(payload);
-    const models = Array.isArray(body.models)
-        ? body.models.map((model) => (typeof model === 'string' ? model : text(object(model).id ?? object(model).name))).filter(Boolean)
-        : null;
-    return { models, selected: text(body.selected), unavailable: text(body.unavailable) };
+    return {
+        robots: list(body.robots).map((entry) => {
+            const robot = object(entry);
+            return { id: text(robot.id), name: text(robot.name), codingAgents: list(robot.codingAgents).filter((agent) => agent === 'claude' || agent === 'pi') };
+        }).filter((robot) => robot.id),
+        models: list(body.models).map((entry) => {
+            const model = object(entry);
+            return { id: text(model.id), label: text(model.label) };
+        }).filter((model) => model.id),
+        unavailable: text(body.unavailable),
+    };
 }
 
 export function retentionLabel(key) {
@@ -330,11 +342,15 @@ export function retentionLabel(key) {
 export function settingsPatch(settings, privateHomeChanges = {}, original = null) {
     const changed = (key) => !original || JSON.stringify(settings[key]) !== JSON.stringify(original[key]);
     const retention = Object.fromEntries(Object.entries(settings.retention).filter(([key, value]) => !original || value !== original.retention[key]));
+    const resourceAlerts = Object.fromEntries(Object.entries(settings.resourceAlerts || {}).map(([key, value]) => [key,
+        Object.fromEntries(Object.entries(value).filter(([leaf, entry]) => !original || entry !== original.resourceAlerts?.[key]?.[leaf])),
+    ]).filter(([, value]) => Object.keys(value).length));
     return {
         // An empty string means the AI is off: Ploinky's AgentServer builds only single explicit types, so the tool's schema has no null.
-        ...(changed('aiModel') ? { ai: { model: settings.aiModel || '' } } : {}),
+        ...(['aiRobotId', 'aiCodingAgent', 'aiModel'].some(changed) ? { ai: { robotId: settings.aiRobotId || '', codingAgent: settings.aiCodingAgent || '', model: settings.aiModel || '' } } : {}),
         ...(changed('learningWindowHours') ? { learningWindowHours: settings.learningWindowHours } : {}),
         ...(!original || Object.keys(retention).length ? { retention } : {}),
+        ...(Object.keys(resourceAlerts).length ? { resourceAlerts } : {}),
         ...(changed('knownBad') ? { knownBad: settings.knownBad } : {}),
         ...(Object.keys(privateHomeChanges).length ? { privateHomeScan: privateHomeChanges } : {}),
     };

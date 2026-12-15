@@ -108,12 +108,25 @@
 
             <section class="monitor-panel" data-panel="settings" id="sm-panel-settings" role="tabpanel" aria-labelledby="sm-tab-settings" hidden>
                 <div class="sm-settings">
+                    <section class="sm-settings-group sm-resources" data-role="resource-section" hidden>
+                        <h2 class="settings-section-title">Process alerts</h2>
+                        <p class="sm-hint">Apply limits to each monitored process, including known programs. Use the Agents tab to exclude individual rules.</p>
+                        <div class="sm-resource-grid" data-role="settings-resource-alerts"></div>
+                        <p class="sm-hint">Set the duration to 0 for an alert on the first measured breach. Disk space counts each open regular file once per process. Closed files are excluded.</p>
+                    </section>
                     <section class="sm-settings-group">
                         <h2 class="settings-section-title">AI second opinion</h2>
+                        <label>Robot
+                            <select class="form-input" data-role="settings-ai-robot"></select>
+                        </label>
+                        <label>Coding agent
+                            <select class="form-input" data-role="settings-ai-agent"></select>
+                        </label>
                         <label>Model
                             <select class="form-input" data-role="settings-ai-model"></select>
                         </label>
-                        <p class="sm-hint" data-role="settings-ai-hint"></p>
+                        <p class="sm-hint">The model receives masked finding details. It can explain a finding or raise its severity. It cannot lower the severity or close the finding.</p>
+                        <p class="sm-hint" data-role="settings-ai-hint" role="status"></p>
                     </section>
                     <section class="sm-settings-group">
                         <h2 class="settings-section-title">Known-bad fingerprints</h2>
@@ -135,8 +148,8 @@
                     </section>
                     <div class="sm-actions">
                         <button type="button" class="general-button primary" data-role="settings-save">Save settings</button>
+                        <p class="sm-hint" data-role="settings-message" role="status"></p>
                     </div>
-                    <p class="sm-hint" data-role="settings-message" role="status"></p>
                 </div>
             </section>
             <div class="settings-status sm-status" data-role="status" role="status" aria-live="polite"></div>

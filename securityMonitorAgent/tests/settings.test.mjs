@@ -1,3 +1,4 @@
+import { target } from './robotFixtures.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
@@ -13,7 +14,7 @@ test('defaults follow the plan: learning 24 h then 1 h, retention periods, no AI
     assert.equal(DEFAULT_SETTINGS.relearnMinutes, 60);
     assert.deepEqual({ ...DEFAULT_SETTINGS.retention }, { recordsDays: 30, countersDays: 30, gapsDays: 403, findingsDays: 403, auditDays: 403, evidenceDays: 90 });
     assert.equal(DEFAULT_SETTINGS.retention.gapsDays, 13 * 31);
-    assert.deepEqual({ ...DEFAULT_SETTINGS.ai }, { model: null, dailyBudget: 200 });
+    assert.deepEqual({ ...DEFAULT_SETTINGS.ai }, { robotId: null, codingAgent: null, model: null, dailyBudget: 200 });
     assert.equal('email' in DEFAULT_SETTINGS, false, 'e-mail alerts are deferred: no e-mail settings');
     assert.deepEqual({ ...LIMITS }, { databaseBytes: 512 * 1024 * 1024, reserveBytes: 16 * 1024 * 1024, maxKnownProgramsPerAgent: 5000 });
     assert.ok(Object.isFrozen(DEFAULT_SETTINGS));
@@ -51,16 +52,20 @@ test('the data root and the database path come from the manifest\'s environment 
 test('settings are validated field by field and a patch only changes what it names', () => {
     const base = normalizeSettings({});
     assert.deepEqual(base, { ...DEFAULT_SETTINGS, retention: { ...DEFAULT_SETTINGS.retention }, knownBad: [], ai: { ...DEFAULT_SETTINGS.ai } });
-    const next = normalizeSettings({ retention: { evidenceDays: 30 }, learningWindowHours: 5 / 60, ai: { model: 'soul_gateway/some-model' } }, base);
+    const next = normalizeSettings({ retention: { evidenceDays: 30 }, learningWindowHours: 5 / 60, ai: target }, base);
     assert.equal(next.retention.evidenceDays, 30);
     assert.equal(next.retention.recordsDays, 30);
     assert.equal(next.learningWindowHours, 5 / 60, 'five minutes, as the acceptance run uses');
-    assert.equal(next.ai.model, 'soul_gateway/some-model');
+    assert.deepEqual(next.ai, { ...target, dailyBudget: 200 });
+    assert.deepEqual(normalizeSettings({ ai: { dailyBudget: 7 } }, next).ai, { ...target, dailyBudget: 7 });
     assert.equal(base.ai.model, null, 'the input is not changed');
     assert.equal(normalizeSettings({ ai: { model: '' } }, next).ai.model, null);
     const refused = [
         { learningWindowHours: 0.001 }, { learningWindowHours: 721 }, { learningWindowHours: Number.NaN }, { relearnMinutes: 1.5 }, { retention: { recordsDays: 3651 } },
         { retention: { recordsDays: 1.5 } }, { retention: [] }, { retention: { bogus: 5 } }, { knownBad: 'x' }, { knownBad: ['g'.repeat(64)] }, { knownBad: Array(10_001).fill('a'.repeat(64)) },
+        { ai: { model: 'soul_gateway/old' } }, { ai: { robotId: 'abc' } }, { ai: { ...target, robotId: '../abc' } },
+        { ai: { ...target, model: '-bad' } }, { ai: { ...target, model: 'auto' } }, { ai: { ...target, model: 'bad\n' } },
+        { ai: { ...target, codingAgent: 'pi', model: 'soul-gateway/fast' } }, { ai: { ...target, model: 'x'.repeat(265) } },
         { ai: { model: 5 } }, { ai: { dailyBudget: -1 } }, { ai: { unknown: 1 } }, { email: { recipients: ['a@b.com'] } }, { email: { enabled: true } }, { email: {} }, { email: null }, null, [], { extra: 1 },
     ];
     for (const patch of refused) {

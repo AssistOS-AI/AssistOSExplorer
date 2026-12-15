@@ -163,6 +163,10 @@ ALTER TABLE findings ADD COLUMN context TEXT;`,
         name: 'core-007-known-script-unavailable',
         sql: 'ALTER TABLE known_programs ADD COLUMN script_unavailable TEXT;',
     }),
+    Object.freeze({
+        name: 'core-008-disk-metrics-policy',
+        sql: "ALTER TABLE policy_sent ADD COLUMN disk_metrics TEXT NOT NULL DEFAULT '[]';",
+    }),
 ]);
 
 const SEVERITY_RANK = `CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`;
@@ -717,16 +721,17 @@ export function openStore({
         },
         // The revision is stored before the request leaves, so a lost answer never causes a reused revision. The most recent
         // POLICY_HISTORY revisions are kept, by the time they were sent (after a reset a new revision can be smaller).
-        recordPolicySent({ revision, off, scanPrivateHome, at }) {
+        recordPolicySent({ revision, off, scanPrivateHome, diskMetrics = [], at }) {
             transaction(() => {
-                stmt('INSERT OR REPLACE INTO policy_sent (revision, off, scan_private_home, at) VALUES (?, ?, ?, ?)').run(revision, JSON.stringify(off), JSON.stringify(scanPrivateHome), at);
+                stmt('INSERT OR REPLACE INTO policy_sent (revision, off, scan_private_home, disk_metrics, at) VALUES (?, ?, ?, ?, ?)')
+                    .run(revision, JSON.stringify(off), JSON.stringify(scanPrivateHome), JSON.stringify(diskMetrics), at);
                 stmt('DELETE FROM policy_sent WHERE revision NOT IN (SELECT revision FROM policy_sent ORDER BY at DESC, rowid DESC LIMIT ?)').run(POLICY_HISTORY);
                 store.raisePolicyFloor(revision);
             });
         },
         policySent(revision) {
             const row = stmt('SELECT * FROM policy_sent WHERE revision = ?').get(revision);
-            return row ? { revision: row.revision, off: parse(row.off, []), scanPrivateHome: parse(row.scan_private_home, []), at: row.at } : null;
+            return row ? { revision: row.revision, off: parse(row.off, []), scanPrivateHome: parse(row.scan_private_home, []), diskMetrics: parse(row.disk_metrics, []), at: row.at } : null;
         },
 
         // ----- retention -----

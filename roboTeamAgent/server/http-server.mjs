@@ -723,6 +723,36 @@ export function createRoboTeamServer(options) {
             const actor = requestActor(req, internalToken);
             if (!actor) return sendError(res, 401, 'authenticated Ploinky user is required');
 
+            if (pathname === '/api/security-opinion' && req.method === 'POST') {
+                try {
+                    if (!actor.internal || req.headers['x-roboteam-opinion-origin'] !== 'security-monitor'
+                        || Object.keys(req.headers).some(key => key.startsWith('x-roboteam-user-'))) throw new Error();
+                    const input = await readJsonBody(req);
+                    const { robotId, agent, model, prompt, deadline } = input;
+                    const validModel = typeof model === 'string' && model.length <= 264
+                        && !/^(?:default|auto)$|^soul[-_]gateway\//i.test(model)
+                        && (agent === 'pi' ? /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\/[a-zA-Z0-9][a-zA-Z0-9._+/@-]*$/.test(model)
+                            : agent === 'claude' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\[1m\])?$/.test(model));
+                    const remaining = () => deadline - Date.now();
+                    if (Object.keys(input).sort().join(',') !== 'agent,deadline,model,prompt,robotId'
+                        || typeof robotId !== 'string' || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(robotId)
+                        || !validModel || typeof prompt !== 'string' || !prompt.length || Buffer.byteLength(prompt) > 32768
+                        || !Number.isSafeInteger(deadline) || remaining() <= 0 || remaining() > 20000) throw new Error();
+                    const robot = await robotStore.get(robotId);
+                    if (!robot || remaining() <= 0) throw new Error();
+                    const catalog = await robotModels.list(robot, agent, { timeoutMs: remaining(), noRetry: true, deadline });
+                    if (remaining() <= 0 || catalog.agent !== agent || !Array.isArray(catalog.models)
+                        || !catalog.models.some(item => (typeof item === 'string' ? item : item?.id) === model)) throw new Error();
+                    if (!await robotStore.get(robotId) || remaining() <= 0) throw new Error();
+                    const answer = await runtimeManager.roboWork.call('robot_security_opinion', { robotId, agent, model, prompt, deadline },
+                        { timeoutMs: remaining(), noRetry: true, deadline });
+                    if (remaining() <= 0 || typeof answer?.outputText !== 'string' || answer.outputText.length > 4000) throw new Error();
+                    return sendJson(res, 200, { outputText: answer.outputText });
+                } catch {
+                    return sendJson(res, 400, { error: 'Security opinion unavailable' });
+                }
+            }
+
             if (pathname === '/' && req.method === 'GET') return servePage(res, publicDir, 'index.html', publicBasePath);
             if (pathname === '/config.js' && req.method === 'GET') {
                 res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
