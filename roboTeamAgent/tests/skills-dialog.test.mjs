@@ -31,12 +31,9 @@ test('the manager keeps a discreet add action in the navigation heading and open
     assert.doesNotMatch(manager, /class="repository-row"|Skills in this skillset/);
 });
 
-test('skill names stay inside their skillset, with only ungrouped skills listed separately', () => {
+test('skillsets show their members and all individual skills remain accessible', () => {
     assert.match(manager, /item\.append\(skillList\(set\.skills, `Skills included in/);
-    assert.match(manager, /new Set\(sets\.flatMap\(set => set\.skills\)\)/);
-    assert.match(manager, /repo\.skills\.filter\(skill => !grouped\.has\(skill\.name\)\)/);
-    assert.match(manager, /node\('h4', 'Other skills'/);
-    assert.match(manager, /node\('h4', 'Skills'/);
+    assert.match(manager, /node\('h4', 'Individual skills'/);
     assert.doesNotMatch(manager, /skill\.description/);
     assert.match(manager, /input\.setAttribute\('role', 'switch'\)/);
     assert.match(manager, /input\.disabled = busy \|\| !canAdmin/);
@@ -74,7 +71,8 @@ test('mutations preserve selection, open the newly added source and leave requir
 });
 
 test('the manager uses only existing RoboTeam color tokens and collapses to one column', () => {
-    const styles = css.slice(css.indexOf('.skills-manager-dialog[open]'), css.indexOf('.muted {'));
+    const start = css.indexOf('.skills-manager-dialog[open]');
+    const styles = css.slice(start, css.indexOf('\n.muted {', start));
     assert.doesNotMatch(styles, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(/i);
     assert.match(styles, /background: var\(--surface-soft\)/);
     assert.match(styles, /color: var\(--accent\); background: var\(--bg-active\)/);

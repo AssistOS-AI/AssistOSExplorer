@@ -816,7 +816,7 @@ test('workflow skillset discovery uses what Ploinky lists, identified by reposit
     });
     assert.deepEqual(catalog.diagnostics, [{ repository: 'mixed-repo', message: 'Invalid skillsets.md: bad' }]);
     const ids = catalog.skillsets.filter(set => set.repositoryName !== 'copilot').map(set => [set.id, set.kind, set.repositoryKind]);
-    assert.deepEqual(ids, [['project/review', 'skill', 'skills'], ['mixed-repo/review', 'skill', 'mixed'], ['sets/My set', 'skillset', 'skills']]);
+    assert.deepEqual(ids, [['project/review', 'skill', 'skills'], ['mixed-repo/review', 'skill', 'mixed'], ['sets/My set', 'skillset', 'skills'], ['sets/x', 'skill', 'skills']]);
     assert.ok(catalog.skillsets.some(set => set.id === 'copilot/copilot' && set.repositoryKind === 'builtin'));
     const robot = { id: 'worker', name: 'worker', skillsets: [{ name: 'mixed-repo', source: '/workspace/mixed/skills',
         skills: [{ name: 'review', description: 'Review code.', directory: 'review' }], definitions: [] }] };
@@ -828,6 +828,8 @@ test('a partial set does not match a robot, and neither does a disabled skill', 
     const robot = { id: 'worker', name: 'worker', skillsets: [repo] };
     assert.equal(matchRobot(robot, { skillsets: ['sets/Only x'] }), true);
     assert.equal(matchRobot(robot, { skillsets: ['sets/Both'] }), false);
+    assert.equal(matchRobot(robot, { skillsets: ['sets/x'] }), true);
+    assert.equal(matchRobot(robot, { skillsets: ['sets/y'] }), false);
     const plain = { id: 'plain', name: 'plain', skillsets: [{ name: 'local', source: '/workspace/local', active: ['one'], skills: [{ name: 'one' }, { name: 'two' }], definitions: [] }] };
     assert.equal(matchRobot(plain, { skillsets: ['local/one'] }), true);
     assert.equal(matchRobot(plain, { skillsets: ['local/two'] }), false);
@@ -845,11 +847,11 @@ test('repositories without declared skillsets match and mount individual skills'
     assert.equal(robotSelections({ id: 'default-id', name: 'default', skillsets: [repo] }).some(item => item.id === skillId), true);
 });
 
-test('repositories with declared skillsets expose only their skillsets', () => {
+test('repositories with declared skillsets also expose their individual skills', () => {
     const repo = { name: 'sets', source: '/workspace/sets', skills: [{ name: 'x' }, { name: 'y' }], definitions: [{ name: 'S', skills: ['x'] }] };
     const selections = robotSelections({ id: 'worker-id', name: 'worker', skillsets: [repo] });
-    assert.deepEqual(selections.map(item => item.selector), ['sets/S']);
-    assert.ok(selections.every(item => item.kind === 'skillset'));
+    assert.deepEqual(selections.map(item => item.selector), ['sets/S', 'sets/x', 'sets/y']);
+    assert.deepEqual(selections.map(item => item.kind), ['skillset', 'skill', 'skill']);
 });
 
 test('workflow task selections map skillsets and individual skills to robot selectors', async t => {
@@ -858,7 +860,7 @@ test('workflow task selections map skillsets and individual skills to robot sele
     const source = '/workspace/skills';
     f.robots[1].skillsets = [
         { name: 'named', source: '/workspace/named', skills: [{ name: 'x' }], definitions: [{ name: 'S1', skills: ['x'] }] },
-        { name: 'individual', source, skills: [{ name: 'one' }], definitions: [] },
+        { name: 'individual', source, skills: [{ name: 'one' }], definitions: [{ name: 'One group', skills: ['one'] }] },
     ];
     const setsId = 'named/S1';
     const skillId = 'individual/one';

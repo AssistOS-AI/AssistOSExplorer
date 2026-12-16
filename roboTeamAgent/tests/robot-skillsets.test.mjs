@@ -106,11 +106,13 @@ test('sets toggle their members in the flat list, so shared members leave a neig
     const [reports, reading] = publicRepositories(view)[0].skillsets;
     assert.deepEqual([reports.enabled, reports.partial, reading.enabled, reading.partial], [false, true, false, false]);
     assert.deepEqual(publicSkillsets(view), [], 'discovery omits a partial set');
-    assert.deepEqual(individualSkillRepositories(view), [], 'declared sets never fall back to individual skills');
+    assert.deepEqual(individualSkillRepositories(view)[0].skills.map(skill => skill.name), ['write-doc']);
     await f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Documents/reports', enabled: true });
     view = await f.store.get(f.robot.id);
     assert.deepEqual(publicSkillsets(view).map(set => set.name), ['reports', 'reading']);
-    await assert.rejects(f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Documents/read-pdf', enabled: false }), /skillset controls/);
+    await f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Documents/read-pdf', enabled: false });
+    await assert.rejects(f.capture(f.robot, { skills: ['Documents/read-pdf'] }), /unavailable/);
+    await f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Documents/read-pdf', enabled: true });
     await assert.rejects(f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Documents/reports', enabled: 'false' }), /boolean/);
     await assert.rejects(f.skillsets.setSkillsetEnabled(f.robot.id, { id: 'Missing/reports', enabled: false }), /not found/);
     const other = await f.store.create({ name: 'Other' });

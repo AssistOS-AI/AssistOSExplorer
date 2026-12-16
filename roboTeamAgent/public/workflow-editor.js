@@ -1,5 +1,6 @@
 import { drawBoard, workflowNodeRole, workflowRoleIcons } from './workflow-board.js';
 import { initScheduleFolderPicker } from './schedule-folder-picker.js';
+import { flattenSelections, selectionState, toggleWorkflowSelection, groupedSelections, workflowWithIndividualSkills } from './workflow-skill-selection.js';
 const warningText = 'No robot has these matching skillsets, add or edit a robot to ensure the workflow runs correctly';
 const node = (tag, text, className) => { const element = document.createElement(tag); if (text) element.textContent = text; if (className) element.className = className; return element; };
 const button = (text, action) => { const element = node('button', text, 'button'); element.type = 'button'; element.onclick = action; return element; };
@@ -358,11 +359,13 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
             if (!repositories.has(key)) repositories.set(key, { key, name: set.repositoryName || key, source: '', entries: [] });
             repositories.get(key).entries.push(set);
         }
+        const selectedSkills = () => flattenSelections(selectedIds, catalog);
+        const state = set => selectionState(set, selectedSkills());
         const known = new Set(catalog.map(set => set.id));
         const unavailable = catalogLoaded ? selectedIds.filter(id => !known.has(id)) : [];
         if (unavailable.length) repositories.set('unavailable', { key: 'unavailable', name: 'Unavailable', unavailable: true,
             source: 'Selected earlier but no longer offered by any repository. Uncheck to remove.', entries: unavailable.map(id => ({ id, kind: 'skill', name: skillSelectionLabel(id) })) });
-        let currentRepository = [...repositories.values()].find(repo => repo.entries.some(set => selectedIds.includes(set.id)))?.key
+        let currentRepository = [...repositories.values()].find(repo => repo.entries.some(set => state(set).selected || state(set).partial))?.key
             || repositories.keys().next().value;
         function apply() { changed(); void checkCoverage(); }
         function open() {
@@ -379,7 +382,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
         function renderPills() {
             pills.replaceChildren();
             if (!selectedIds.length) { pills.append(node('span', 'No skills selected.', 'skillset-empty')); return; }
-            for (const id of selectedIds) {
+            for (const id of groupedSelections(selectedIds, catalog)) {
                 const set = catalog.find(item => item.id === id);
                 const label = `${skillSelectionLabel(id, set)}${!set && catalogLoaded ? ' (unavailable)' : ''}`;
                 const pill = node('span', null, 'skillset-pill');
@@ -387,25 +390,26 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
                 const remove = node('button', '×', 'skillset-pill-remove');
                 remove.type = 'button';
                 remove.setAttribute('aria-label', `Remove ${label}`);
-                remove.onclick = () => { const index = selectedIds.indexOf(id); if (index >= 0) selectedIds.splice(index, 1); renderPills(); renderOptions(); apply(); };
+                remove.onclick = () => toggleSelection(id, false);
                 pill.append(remove);
                 pills.append(pill);
             }
         }
         function toggleSelection(id, checked) {
-            const index = selectedIds.indexOf(id);
-            if (checked && index < 0) selectedIds.push(id);
-            if (!checked && index >= 0) selectedIds.splice(index, 1);
+            const entry = catalog.find(item => item.id === id) || { id };
+            selectedIds.splice(0, selectedIds.length, ...toggleWorkflowSelection(selectedIds, entry, checked, catalog));
             renderPills(); renderOptions(); apply();
         }
         function checkbox(set) {
-            const chosen = selectedIds.includes(set.id);
+            const { selected: chosen, partial } = state(set);
             const label = node('label', null, 'skillset-toggle');
             const input = node('input'); input.type = 'checkbox'; input.checked = chosen;
+            input.indeterminate = partial;
+            const status = partial ? 'Partial' : chosen ? 'Selected' : 'Not selected';
             input.dataset.selectionId = set.id;
-            input.setAttribute('aria-label', `${set.name}: ${chosen ? 'selected' : 'not selected'}`);
+            input.setAttribute('aria-label', `${set.name}: ${status.toLowerCase()}`);
             input.onchange = () => toggleSelection(set.id, input.checked);
-            label.append(input, node('span', chosen ? 'Selected' : 'Not selected'));
+            label.append(input, node('span', status));
             return label;
         }
         function members(names) {
@@ -420,7 +424,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
             for (const repo of repositories.values()) {
                 const sets = repo.entries.filter(set => set.kind === 'skillset').length;
                 const skills = repo.entries.length - sets;
-                const chosen = repo.entries.filter(set => selectedIds.includes(set.id)).length;
+                const chosen = groupedSelections(selectedIds, catalog).filter(id => repo.entries.some(set => set.id === id)).length;
                 const option = node('button', null, 'skills-repository-option');
                 option.type = 'button';
                 option.setAttribute('aria-pressed', String(repo.key === currentRepository));
@@ -444,7 +448,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
                 if (sets.length) {
                     detail.append(node('h4', 'Skillsets', 'skills-section-label'));
                     for (const set of sets) {
-                        const item = node('article', null, `skillset-item${selectedIds.includes(set.id) ? '' : ' is-disabled'}`);
+                        const item = node('article', null, `skillset-item${state(set).selected ? '' : ' is-disabled'}`);
                         const top = node('div', null, 'skillset-heading');
                         top.append(node('h5', set.name), checkbox(set));
                         item.append(top);
@@ -464,7 +468,8 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
                 if (!repo.entries.length) detail.append(node('p', 'No skills available.', 'muted'));
             } else detail.append(node('p', 'No skill repositories are available.', 'muted'));
             if (focused) [...detail.querySelectorAll('input[type="checkbox"]')].find(input => input.dataset.selectionId === focused)?.focus();
-            count.textContent = selectedIds.length ? `${selectedIds.length} selected` : 'None selected';
+            const selectedCount = selectedSkills().length;
+            count.textContent = selectedCount ? `${selectedCount} selected` : 'None selected';
         }
         trigger.onclick = () => { if (openSkillDialog?.dialog === dialog) closeSkillDialog(); else open(); };
         dialog.addEventListener('cancel', event => { event.preventDefault(); closeSkillDialog(); });
@@ -816,8 +821,9 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
         if ((location ? !canAdmin : readonly()) || saving || !draftReady()) return;
         saving = true;
         try {
-            if (location) await api('api/roboflow/workflows', { method: 'POST', body: { ...workflowCopy(graph), location } });
-            else await api(graph.id ? `api/roboflow/workflows/${graph.id}` : 'api/roboflow/workflows', { method: graph.id ? 'PUT' : 'POST', body: graph });
+            const definition = workflowWithIndividualSkills(graph, catalog);
+            if (location) await api('api/roboflow/workflows', { method: 'POST', body: { ...workflowCopy(definition), location } });
+            else await api(graph.id ? `api/roboflow/workflows/${graph.id}` : 'api/roboflow/workflows', { method: graph.id ? 'PUT' : 'POST', body: definition });
             onClose();
         } catch (error) {
             if (location) throw error;

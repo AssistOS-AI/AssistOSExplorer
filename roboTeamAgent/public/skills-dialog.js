@@ -167,16 +167,7 @@ export function openSkillsDialog(robot, { api, onChanged, canAdmin }) {
             item.append(skillList(set.skills, `Skills included in ${set.name || set.id}`));
             repositoryPanel.append(item);
         }
-        const grouped = new Set(sets.flatMap(set => set.skills));
-        const otherSkills = repo.skills.filter(skill => !grouped.has(skill.name)).map(skill => skill.name);
-        if (sets.length) {
-            if (otherSkills.length) {
-                repositoryPanel.append(node('h4', 'Other skills', 'skills-section-label'), node('p', 'Not included in the declared skillsets.', 'muted'),
-                    skillList(otherSkills, 'Individual repository skills'));
-            }
-            return;
-        }
-        repositoryPanel.append(node('h4', 'Skills', 'skills-section-label'));
+        repositoryPanel.append(node('h4', 'Individual skills', 'skills-section-label'));
         if (!repo.skills.length) repositoryPanel.append(node('p', 'No skills available.', 'muted'));
         for (const skill of repo.skills) {
             const row = node('div', '', 'individual-skill');
