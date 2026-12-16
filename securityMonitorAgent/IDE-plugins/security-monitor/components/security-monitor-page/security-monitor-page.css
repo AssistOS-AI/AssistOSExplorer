@@ -386,6 +386,7 @@ security-monitor-page .sm-detail:not([hidden]) {
   grid-template-areas:
     "head head"
     "overview overview"
+    "behavior behavior"
     "command command"
     "program runtime"
     "scan ai"
@@ -396,6 +397,7 @@ security-monitor-page .sm-detail:not([hidden]) {
 
 security-monitor-page .sm-detail-head { grid-area: head; }
 security-monitor-page [data-section="overview"] { grid-area: overview; }
+security-monitor-page [data-section="behavior"] { grid-area: behavior; }
 security-monitor-page [data-section="command"] { grid-area: command; }
 security-monitor-page [data-section="program"] { grid-area: program; }
 security-monitor-page [data-section="runtime"] { grid-area: runtime; }
@@ -876,6 +878,7 @@ security-monitor-page .sm-settings .sm-actions .sm-hint {
     grid-template-areas:
       "head"
       "overview"
+      "behavior"
       "command"
       "program"
       "runtime"
@@ -1049,4 +1052,79 @@ security-monitor-page .sm-resource-field .sm-hint {
   security-monitor-page .sm-resource-caption {
     flex-basis: 5.5rem;
   }
+}
+
+security-monitor-page .sm-behavior-row > td {
+  padding: 0.5rem 1rem 1rem;
+  white-space: normal;
+}
+
+security-monitor-page .sm-behavior {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-behavior summary {
+  cursor: pointer;
+  margin-top: var(--space-xs);
+  color: var(--accent);
+  font-weight: var(--font-semibold);
+}
+
+security-monitor-page .sm-behavior-content {
+  color: var(--text);
+  background: var(--surface-soft);
+  border-left: 3px solid var(--accent);
+  padding: var(--space-md) var(--space-lg);
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-behavior-content > button {
+  margin: var(--space-sm) var(--space-sm) 0 0;
+}
+
+security-monitor-page .sm-behavior-content p {
+  margin: 0.4rem 0;
+}
+
+security-monitor-page .sm-behavior-content h4 {
+  margin: 1rem 0 0.35rem;
+}
+
+security-monitor-page .sm-behavior-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+security-monitor-page .sm-behavior-measurements {
+  overflow-x: auto;
+  margin-block: var(--space-sm);
+}
+
+security-monitor-page [data-panel="agents"] .sm-behavior-measurements table {
+  width: 100%;
+  min-width: 900px;
+  background: var(--surface);
+  text-align: left;
+}
+
+security-monitor-page .sm-behavior-measurements th,
+security-monitor-page .sm-behavior-measurements td {
+  padding: var(--space-sm);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+security-monitor-page .sm-behavior-measurements th[scope="row"] {
+  font-size: var(--font-sm);
+  text-transform: none;
+  color: var(--text);
+  text-align: left;
+}
+
+security-monitor-page .sm-behavior summary {
+  white-space: nowrap;
 }

@@ -112,7 +112,7 @@ test('mcp-config.json: every tool is tagged admin, maps TOOL_NAME to its own nam
     const config = JSON.parse(await fs.readFile(path.join(agentRoot, 'mcp-config.json'), 'utf8'));
     const names = config.tools.map((tool) => tool.name);
     const pooled = config.tools.filter((tool) => tool.worker);
-    const readNames = ['status_get', 'findings_list', 'finding_get', 'agents_list', 'programs_list', 'settings_get', 'audit_list'];
+    const readNames = ['status_get', 'findings_list', 'finding_get', 'agents_list', 'programs_list', 'settings_get', 'audit_list', 'behavior_profile_get'];
     assert.deepEqual(pooled.map((tool) => tool.name).sort(), readNames.map((name) => 'security_monitor_' + name).sort());
     assert.ok(pooled.every((tool) => tool.worker === 'securityMonitorReads' && tool.timeoutMs === 30000 && tool.cwd === '/code'));
     assert.equal(config.toolWorkers.securityMonitorReads.size, 1);
@@ -126,15 +126,15 @@ test('mcp-config.json: every tool is tagged admin, maps TOOL_NAME to its own nam
         assert.equal(accessOf(tool.name), 'admin');
     }
     // The contract's tools, none missing (Phase 4 adds evidence_delete, Phase 6 the model tools, through the coordinator).
-    // E-mail alerts are deferred (owner decision 2026-12-11): sixteen tools, none of the notifier's, and no e-mail setting in the schema.
-    assert.equal(config.tools.length, 16);
+    // E-mail alerts are deferred (owner decision 2026-12-11): eighteen tools, none of the notifier's, and no e-mail setting in the schema.
+    assert.equal(config.tools.length, 18);
     assert.equal(names.some((name) => /notif|mail/i.test(name)), false, 'no e-mail tool');
     assert.equal(names.includes('security_monitor_notify_status'), false);
     assert.equal(OPS.security_monitor_notify_status, undefined);
     const update = config.tools.find((tool) => tool.name === 'security_monitor_settings_update');
     assert.equal('email' in update.inputSchema.properties, false, 'the settings schema has no e-mail group');
     assert.doesNotMatch(update.description, /e-?mail|recipient/i);
-    for (const name of ['status_get', 'findings_list', 'finding_get', 'finding_update', 'agents_list', 'agent_monitoring_set', 'agent_mode_set', 'agent_learn_again', 'programs_list', 'program_remove', 'settings_get', 'settings_update', 'audit_list']) {
+    for (const name of ['status_get', 'findings_list', 'finding_get', 'finding_update', 'agents_list', 'agent_monitoring_set', 'agent_mode_set', 'agent_learn_again', 'programs_list', 'program_remove', 'settings_get', 'settings_update', 'audit_list', 'behavior_profile_get', 'behavior_profile_update']) {
         assert.ok(names.includes(`security_monitor_${name}`), name);
     }
 });

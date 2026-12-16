@@ -17,6 +17,8 @@ export const TOOLS = Object.freeze({
     settingsGet: 'security_monitor_settings_get',
     settingsUpdate: 'security_monitor_settings_update',
     aiModelsList: 'security_monitor_ai_models_list',
+    behaviorGet: 'security_monitor_behavior_profile_get',
+    behaviorUpdate: 'security_monitor_behavior_profile_update',
 });
 
 export const FINDING_STATUSES = Object.freeze(['open', 'acknowledged', 'dismissed', 'false_positive']);
@@ -131,6 +133,8 @@ export function normalizeFinding(raw) {
         status: text(finding.status),
         title: text(finding.title),
         facts: {
+            episodeId: text(facts.episodeId),
+            behavior: finding.rule === 'behavior-anomaly' ? facts : null,
             which: text(facts.which), reason: text(facts.reason),
             metric: text(facts.metric), value: number(facts.value), threshold: number(facts.threshold), unit: text(facts.unit),
             sustainSeconds: number(facts.sustainSeconds), observedSeconds: number(facts.observedSeconds), partial: facts.partial === true,
@@ -286,6 +290,7 @@ export function normalizeStatus(payload) {
         openFindings: normalizeOpenFindings(status.openFindings),
         banners: list(status.banners).map((banner) => ({ code: text(object(banner).code) })),
         ai: { state: text(object(status.ai).state), model: text(object(status.ai).model), dropped: number(object(status.ai).dropped) ?? 0 },
+        behavior: { warning: text(object(status.behavior).warning) },
     };
 }
 

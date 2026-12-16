@@ -1,5 +1,5 @@
 import {
-    FINDINGS_LIMIT, FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFindings,
+    FINDINGS_LIMIT, FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFinding, normalizeFindings,
 } from './security-monitor-contract.js';
 import { agentLabel, button, clear, el, factList } from './security-monitor-dom.js';
 import {
@@ -83,6 +83,7 @@ export class SecurityMonitorFindings {
         this.controller = null;
         this.loadFailed = false;
         this.signature = '';
+        this.externalSelection = null;
     }
 
     initialize() {
@@ -116,6 +117,7 @@ export class SecurityMonitorFindings {
 
     // Hiding the tab stops the refresh and drops a list request that is still open. A stop flow is not touched.
     deactivate() {
+        this.externalRequest = null;
         this.loadToken += 1;
         this.controller?.abort();
         this.controller = null;
@@ -133,6 +135,24 @@ export class SecurityMonitorFindings {
             if (controller?.signal.aborted || token !== this.loadToken) return;
             // Filtered again here: the list shown is the list asked for, whatever the tool returned.
             this.findings = normalizeFindings(payload).filter((finding) => finding.status === filter).sort(compareFindings);
+            if (this.externalSelection && this.selectedId === this.externalSelection.id) {
+                const id = this.externalSelection.id;
+                const listed = this.findings.find((finding) => finding.id === id);
+                if (listed) this.externalSelection = null;
+                else {
+                    try {
+                        const result = await this.callMonitor(TOOLS.findingGet, { id });
+                        if (controller?.signal.aborted || token !== this.loadToken || this.selectedId !== id) return;
+                        const refreshed = normalizeFinding(result.finding);
+                        if (refreshed.id !== id || refreshed.status !== filter) { this.externalSelection = null; this.clearSelection(); }
+                        else this.externalSelection = refreshed;
+                    } catch {
+                        if (controller?.signal.aborted || token !== this.loadToken || this.selectedId !== id) return;
+                        this.externalSelection = null; this.clearSelection();
+                        this.setStatus('The linked finding could not be refreshed.');
+                    }
+                }
+            }
             // Keep a group open across refreshes even if its earliest member changed status.
             const previous = this.groups;
             this.groups = coverageGroups(this.findings);
@@ -161,6 +181,8 @@ export class SecurityMonitorFindings {
 
     select(filter) {
         if (!FINDING_STATUSES.includes(filter) || filter === this.filter) return;
+        this.externalRequest = null;
+        this.externalSelection = null;
         this.filter = filter;
         this.resetPage([]);
         this.renderFilters();
@@ -168,6 +190,9 @@ export class SecurityMonitorFindings {
     }
 
     resetPage(cursors) {
+        this.externalRequest = null;
+        this.externalSelection = null;
+        this.loadToken += 1;
         this.cursors = cursors;
         this.lastSummary = '';
         this.clearSelection();
@@ -211,6 +236,7 @@ export class SecurityMonitorFindings {
         if (!this.rows) return;
         const focused = this.rows.querySelector('.sm-link:focus')?.closest('tr').dataset;
         const rows = [];
+        if (this.externalSelection && this.selectedId === this.externalSelection.id && !this.findings.some(f => f.id === this.selectedId)) rows.push(this.row(this.externalSelection));
         for (const finding of this.findings) {
             const group = this.groups.get(finding.id);
             if (!group) rows.push(this.row(finding));
@@ -286,6 +312,8 @@ export class SecurityMonitorFindings {
     }
 
     open(id) {
+        this.externalRequest = null;
+        this.externalSelection = null;
         this.clearSelection();
         this.selectedId = id;
         this.renderRows();
@@ -293,6 +321,27 @@ export class SecurityMonitorFindings {
         const trigger = this.rows?.querySelector('.selected .sm-link');
         trigger?.focus({ preventScroll: true });
         trigger?.scrollIntoView({ block: 'nearest' });
+    }
+
+    async openById(id) {
+        const request = this.externalRequest = Symbol();
+        try {
+            const result = await this.callMonitor(TOOLS.findingGet, { id });
+            if (this.externalRequest !== request) return;
+            const finding = normalizeFinding(result.finding);
+            if (!finding.id || finding.id !== id) throw new Error('Finding unavailable');
+            this.loadToken += 1;
+            this.filter = FINDING_STATUSES.includes(finding.status) ? finding.status : 'open';
+            this.resetPage([]);
+            this.renderFilters();
+            this.externalSelection = finding;
+            this.selectedId = id;
+            this.renderRows();
+            this.renderDetail();
+            await this.load({ quiet: true });
+        } catch {
+            if (this.externalRequest === request) this.setStatus('The finding could not be loaded.');
+        }
     }
 
     clearSelection() {
@@ -303,6 +352,8 @@ export class SecurityMonitorFindings {
 
     close() {
         const id = this.selectedId;
+        this.externalRequest = null;
+        this.externalSelection = null;
         this.clearSelection();
         this.renderRows();
         this.renderDetail();
@@ -310,7 +361,7 @@ export class SecurityMonitorFindings {
     }
 
     selected() {
-        return this.findings.find((finding) => finding.id === this.selectedId) || null;
+        return this.findings.find((finding) => finding.id === this.selectedId) || (this.externalSelection?.id === this.selectedId ? this.externalSelection : null);
     }
 
     renderDetail() {
@@ -331,6 +382,7 @@ export class SecurityMonitorFindings {
         clear(this.detail,
             this.header(finding),
             this.overview(finding),
+            this.behaviorSection(finding),
             this.commandSection(finding.program.cmd),
             this.programSection(finding),
             this.runtimeSection(finding),
@@ -346,6 +398,39 @@ export class SecurityMonitorFindings {
             note.setSelectionRange(editing.selectionStart, editing.selectionEnd, editing.selectionDirection);
             note.scrollTop = editing.scrollTop;
         }
+    }
+
+    behaviorSection(finding) {
+        if (finding.rule !== 'behavior-anomaly') return null;
+        const section = el('section', { className: 'sm-section', data: { section: 'behavior' } },
+            el('h3', { text: 'Behavior change' }),
+            el('p', { text: 'Sustained measurements exceeded the approved profile. This aggregate is not an individual process.' }),
+            factList(describeFacts(finding.facts.behavior, { maxEntries: 100, maxDepth: 5 })));
+        if (!finding.facts.episodeId) return section;
+        const detail = el('div');
+        section.append(button('Show concurrent changes', async () => {
+            detail.textContent = 'Loading episode…';
+            try {
+                const result = await this.callMonitor(TOOLS.behaviorGet, { agent: finding.agent, episodeId: finding.facts.episodeId });
+                if (this.selectedId !== finding.id) return;
+                const episode = result.episode || {};
+                const content = [];
+                if (episode.reviewRequired) content.push(el('p', { className: 'sm-warn', text: 'Historical evidence requires review because coverage was later found incomplete.' }));
+                if (episode.concurrentTruncated) content.push(el('p', { text: 'Only the first 32 matching entries are shown.' }));
+                for (const id of (Array.isArray(episode.relatedFindingIds) ? episode.relatedFindingIds : []).slice(0, 8)) {
+                    if (typeof id === 'string') content.push(button(`Related finding ${id}`, () => this.openById(id)));
+                }
+                for (const item of (Array.isArray(episode.concurrent) ? episode.concurrent : []).slice(0, 32)) {
+                    content.push(el('h4', { text: 'Concurrent changes' }), el('p', { text: `${item.metric || 'Metric'} at ${formatTime(item.minute)} · ${item.eligible ?? 'unknown'} agents had usable data` }));
+                    for (const member of (Array.isArray(item.members) ? item.members : []).slice(0, 32)) {
+                        if (typeof member.findingId === 'string') content.push(button(`${member.agent || 'Agent'} finding`, () => this.openById(member.findingId)));
+                        else content.push(el('p', { text: `${member.agent || 'Agent'}: observation only` }));
+                    }
+                }
+                clear(detail, content.length ? content : el('p', { text: 'No concurrent changes or related findings.' }));
+            } catch { if (this.selectedId === finding.id) detail.textContent = 'Episode could not be loaded.'; }
+        }), detail);
+        return section;
     }
 
     // The toolbar of the expanded finding: its actions, then Close. The state is in the summary below.

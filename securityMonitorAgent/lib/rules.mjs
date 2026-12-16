@@ -320,7 +320,8 @@ export function createCpuWindow({ windowMs = R6_WINDOW_MS, thresholdSeconds = R6
     let undo = null;
     let oldLatest = 0;
     function remember(key) {
-        if (undo && !undo.has(key)) undo.set(key, series.has(key) ? series.get(key).map((point) => ({ ...point })) : null);
+        // Points are immutable. Pruning, resets and additions mutate only the list.
+        if (undo && !undo.has(key)) undo.set(key, series.get(key)?.slice() ?? null);
     }
 
     function prune(points) {

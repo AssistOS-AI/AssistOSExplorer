@@ -9,6 +9,113 @@
   },
   "tools": [
     {
+      "name": "security_monitor_behavior_profile_get",
+      "worker": "securityMonitorReads",
+      "title": "Security Monitor Behavior Profile Get",
+      "description": "Read a monitored agent’s behavior profile, coverage, drift and recent episodes.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 255
+          },
+          "episodeId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_behavior_profile_get"
+      }
+    },
+    {
+      "name": "security_monitor_behavior_profile_update",
+      "title": "Security Monitor Behavior Profile Update",
+      "description": "Change behavior observation for one agent at the reviewed revision. Alert activation requires a released pilot.",
+      "command": "sh",
+      "args": [
+        "tools/security_monitor_tool.sh"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 30000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 255
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "discard",
+              "activate",
+              "shadow",
+              "resume",
+              "rollback",
+              "off"
+            ]
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "features": {
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "arrivals",
+                "processes",
+                "cpu",
+                "rss",
+                "relationships"
+              ]
+            }
+          },
+          "autoOpinion": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent",
+          "action",
+          "expectedRevision"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "admin"
+      ],
+      "env": {
+        "TOOL_NAME": "security_monitor_behavior_profile_update"
+      }
+    },
+    {
       "name": "security_monitor_status_get",
       "worker": "securityMonitorReads",
       "title": "Security Monitor Status Get",

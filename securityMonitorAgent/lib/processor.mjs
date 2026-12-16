@@ -11,6 +11,7 @@
 import { MS_HOUR, MS_MINUTE, LIMITS, QUALIFIED_AGENT, SELF_AGENT } from './settings.mjs';
 import { METRICS, METRIC_KEYS, evaluateResources, summarizeCoverage } from './resourceAlerts.mjs';
 import { FILE_COVERAGE_CLEARED_META } from './store.mjs';
+import { createBehavior } from './behavior/coordinator.mjs';
 import { samePolicyLists } from './streamClient.mjs';
 
 export const SETTLE_MS = 5000;
@@ -102,6 +103,8 @@ export function createProcessor({
     settleMs = SETTLE_MS,
     limits = LIMITS,
     onPolicyEcho = () => {},
+    behaviorRelease = {},
+    onBehaviorInvalidated = () => {},
     // Called after a batch (or a settle pass) has been committed, with the program findings that are new or whose severity
     // was raised: `[{ id, agent, rule, created, raised }]`. Nothing here may block or fail the record path.
     onFindings = () => {},
@@ -174,28 +177,46 @@ export function createProcessor({
     let collecting = null;
     // Findings raised in the transaction that is open; they are announced once it has committed and dropped on a rollback.
     const emitted = new Map();
+    const behavior = store.db?.prepare("SELECT 1 FROM sqlite_master WHERE name='behavior_agents'").get() ? createBehavior({
+        store, now, getAgent: ref => agents.get(ref), livePrograms: () => live.values(), settings: () => settings,
+        isKnown: (ref, program) => known.get(ref)?.byKey.has(baseline.programKey(program)) === true,
+        emit: event => emitted.set(event.id, event), release: behaviorRelease, invalidated: onBehaviorInvalidated,
+    }) : null;
 
     function touchEntry(entry) {
-        if (journal && entry && !journal.entries.has(entry)) journal.entries.set(entry, structuredClone(entry));
+        if (!journal || !entry || journal.entries.has(entry)) return;
+        // A snapshot can cover thousands of unchanged processes. Published metadata is
+        // replaced as a whole by adoptPublished, and applyFingerprint replaces the file
+        // object. Keep the prior file references and copy only mutable state for rollback.
+        journal.entries.set(entry, {
+            ...entry, program: { ...entry.program }, fp: { ...entry.fp },
+            findingIds: new Set(entry.findingIds),
+            resources: entry.resources && structuredClone(entry.resources),
+        });
     }
     function beginMemory() {
-        journal = { maps: new Map(), entries: new Map(), cursor, cursorDirty, lastRecordAt, stats: { ...stats },
+        journal = { maps: new Map(), entries: new Map(), cpuValues: new Map(), cursor, cursorDirty, lastRecordAt, stats: { ...stats },
             collecting, coverage: structuredClone(coverage),
             stopped: structuredClone(stopped), unsettled: structuredClone(unsettled) };
         cpu.beginTransaction?.();
         scans?.beginTransaction?.();
+        behavior?.beginTransaction();
     }
     function commitMemory() {
         cpu.commitTransaction?.();
         scans?.commitTransaction?.();
+        behavior?.commitTransaction();
         journal = null;
     }
     function rollbackMemory() {
+        behavior?.rollbackTransaction();
         scans?.rollbackTransaction?.();
         cpu.rollbackTransaction?.();
         const saved = journal;
         journal = null;
         for (const [entry, prior] of saved.entries) Object.assign(entry, prior);
+        // A later record may have taken a full snapshot after the first CPU-only update.
+        for (const [entry, seconds] of saved.cpuValues) entry.cpuSeconds = seconds;
         for (const [map, changes] of saved.maps) map.restore(changes);
         cursor = saved.cursor; cursorDirty = saved.cursorDirty; lastRecordAt = saved.lastRecordAt;
         Object.assign(stats, saved.stats);
@@ -1160,12 +1181,21 @@ export function createProcessor({
         cpu.add(samples, Number.isFinite(record.sampledAt) ? record.sampledAt : at);
         for (const sample of samples) {
             const entry = live.get(`${sample[0]}:${sample[1]}:${sample[2]}`);
-            touchEntry(entry);
-            if (entry && Number.isFinite(sample[3])) entry.cpuSeconds = sample[3];
-            if (!entry || !isMonitored(entry.agent)) continue;
-            if (resourcesEnabled) observeResources(entry, sample, record, at);
+            if (!entry) continue;
+            // Most samples change only this scalar. Avoid copying all command, file and owner
+            // metadata for every running program every ten seconds.
+            if (Number.isFinite(sample[3])) {
+                if (!journal.entries.has(entry) && !journal.cpuValues.has(entry)) journal.cpuValues.set(entry, entry.cpuSeconds);
+                entry.cpuSeconds = sample[3];
+            }
+            if (!isMonitored(entry.agent)) continue;
+            if (resourcesEnabled) {
+                touchEntry(entry);
+                observeResources(entry, sample, record, at);
+            }
             if (!entry.finalized || !entry.outsideNormal || entry.r6Raised) continue;
             if (!cpu.busy({ pid: sample[0], start: sample[1] })) continue;
+            touchEntry(entry);
             const row = agentRow(entry.agent, at);
             const ctx = ctxFor(entry.agent, entry.program, row);
             const facts = { cpuSeconds: sample[3], windowSeconds: 300 };
@@ -1193,6 +1223,7 @@ export function createProcessor({
                 case 'usage': onUsage(record, at); break;
                 default: break;
             }
+            behavior?.observe(record, { unnumbered: meta?.unnumbered, policyMatches: samePolicyLists });
         } finally {
             // The first hello of a connection carries a position, not a sequence number, and an unsupported hello carries
             // none. A record that a rule could not handle is skipped for good: it would fail the same way again.
@@ -1228,7 +1259,7 @@ export function createProcessor({
         commitMemory();
         announce();
         const clock = Math.max(lastRecordAt, now());
-        if (clock - lastLimitCheck >= checkEveryMs) maintain(clock);
+        if (clock - lastLimitCheck >= checkEveryMs) maintain(clock, { fitProfiles: false });
     }
 
     // Programs whose fingerprints did not arrive are judged with what they have.
@@ -1260,9 +1291,10 @@ export function createProcessor({
     }
 
     // Storage limit, then (when asked) retention.
-    function maintain(at = now(), { retain = false } = {}) {
+    function maintain(at = now(), { retain = false, fitProfiles = true } = {}) {
         lastLimitCheck = at;
         const result = {};
+        behavior?.maintain(now(), { fitProfiles });
         if (retain) result.removed = store.retain(settings.retention, at);
         const trimmedBefore = store.storageInfo.trimmed;
         const usage = store.enforceLimit();
@@ -1312,6 +1344,7 @@ export function createProcessor({
     loadState();
 
     return {
+        behavior,
         processBatch,
         tick,
         maintain,

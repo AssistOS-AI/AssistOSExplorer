@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createBehaviorOpinion } from '../lib/behavior/opinion.mjs';
 // The core process: the only one that opens the database. It runs the stream client, the processor, the maintenance
 // timers and the IPC server through which the tool scripts and the scanner reach it. E-mail alerts are deferred (owner
 // decision 2026-12-11): the core builds no notifier context and reads no notifier health.
@@ -17,14 +18,14 @@ import { OPS, accessOf } from '../lib/ops/index.mjs';
 import { createProcessor, foreignPolicyEvent } from '../lib/processor.mjs';
 import { diskMetrics } from '../lib/resourceAlerts.mjs';
 import { LIMITS, MS_HOUR, databasePath, selfAgent } from '../lib/settings.mjs';
-import { openStore } from '../lib/store.mjs';
+import { openStore, parseFindingId } from '../lib/store.mjs';
 import { createStreamClient } from '../lib/streamClient.mjs';
 
 const log = (message) => console.error(`[security-monitor] ${message}`);
 
 // At most this many findings wait for an opinion; the rest can be asked for by hand (`security_monitor_ai_opinion_request`).
 const AI_QUEUE_LIMIT = 100;
-const automaticOpinionEligible = (finding) => finding && !SCAN_ENTRY_KINDS.includes(finding.rule)
+const automaticOpinionEligible = (finding) => finding && finding.rule !== 'behavior-anomaly' && !SCAN_ENTRY_KINDS.includes(finding.rule)
     && !(finding.rule === 'program-unverifiable' && finding.facts?.reason === 'known-path-fingerprint-unavailable');
 const AI_ACTOR = Object.freeze({ kind: 'internal', name: 'ai' });
 // Operations that never touch what the processor keeps in memory: a failure in them does not call for a rebuild of it.
@@ -60,6 +61,7 @@ export async function startCore({
     scanOptions = {},
     // The test adapters exercise the same queue and budget without a robot account.
     aiAdapters = null,
+    behaviorRelease = { alerts: false, ai: false },
 } = {}) {
     const ruleModule = rules || await import('../lib/rules.mjs');
     const baselineModule = baseline || await import('../lib/baseline.mjs');
@@ -68,7 +70,10 @@ export async function startCore({
     let stopping = false;
     const startedAt = now();
     const aiPending = new Map();
+    const manualRequests = new Map();
     let aiRun = null;
+    let aiCurrent = null;
+    let behaviorOpinion = null;
     // Opinions that were not queued because too many were waiting (since the core started); the page says so.
     let aiDropped = 0;
     let aiAbort = new AbortController();
@@ -80,8 +85,8 @@ export async function startCore({
     const adapters = aiAdapters || createAchillesAdapters({ env });
     const budgetStore = { tryReserve: (day, limit) => store.tryReserveAiCall(day, limit) };
     // Each request keeps the cancellation signal and budget of its own selection.
-    const makeAi = () => createAiOpinion({
-        ...adapters, signal: aiAbort.signal,
+    const makeAi = (signal) => createAiOpinion({
+        ...adapters, signal: signal ? AbortSignal.any([aiAbort.signal, signal]) : aiAbort.signal,
         budgetStore, dailyBudget: processor.settings.ai.dailyBudget, now,
     });
     // One coordinator for the processor's hook and the scanner ops, with the options of this process, before anything can ask for it.
@@ -92,7 +97,11 @@ export async function startCore({
         onFindings: (events) => { scanOptions.onFindings?.(events); scheduleOpinions(events); },
     });
     const processor = createProcessor({
-        scans,
+        scans, behaviorRelease,
+        onBehaviorInvalidated: (agent) => {
+            for (const [id, event] of aiPending) if (event.rule === 'behavior-anomaly' && event.agent === agent) aiPending.delete(id);
+            behaviorOpinion?.cancel(agent);
+        },
         store, rules: ruleModule, baseline: baselineModule, self: selfAgent(env), now, limits, ...(settleMs === undefined ? {} : { settleMs }),
         // The Router lost the list, or one that is not ours is in force: say ours again. A Router without a list restarted and
         // accepts any revision: the floor starts over (a foreign revision that left no room is forgotten with it).
@@ -150,7 +159,19 @@ export async function startCore({
         store.setFindingField(finding.id, 'ai', finding.ai ?? null);
     });
 
+    behaviorOpinion = createBehaviorOpinion({
+        store, processor, now, getTarget: () => aiTarget(processor.settings.ai), makeAi,
+        pending: id => aiPending.has(id) || aiCurrent === id || manualRequests.has(id),
+        audit: (actor, action, detail) => {
+            const by = auditIdentity(actor);
+            store.addAudit({ at: now(), actorId: by.id, actorName: by.name, action, subject: String(detail.id), detail: {} });
+        },
+    });
     async function opineOne(id) {
+        if (store.getFinding(id)?.rule === 'behavior-anomaly') {
+            if (behaviorRelease.ai === true) await behaviorOpinion.request(id, { automatic: true });
+            return;
+        }
         const target = aiTarget(processor.settings.ai);
         if (!target || stopping) return;
         const finding = getFinding(id);
@@ -176,9 +197,10 @@ export async function startCore({
         if (aiRun || stopping) return;
         aiRun = (async () => {
             while (aiPending.size && !stopping) {
-                const [id] = aiPending.keys();
+                const id = [...aiPending.keys()].find(key => aiPending.get(key).rule !== 'behavior-anomaly') ?? aiPending.keys().next().value;
                 aiPending.delete(id);
-                try { await opineOne(id); } catch (error) { log(`AI opinion failed: ${error?.code || error?.name || 'error'}`); }
+                aiCurrent = id;
+                try { await opineOne(id); } catch (error) { log(`AI opinion failed: ${error?.code || error?.name || 'error'}`); } finally { aiCurrent = null; }
             }
         })().finally(() => {
             aiRun = null;
@@ -192,10 +214,21 @@ export async function startCore({
     function scheduleOpinions(events) {
         if (stopping || !processor.settings.ai.model) return;
         for (const event of events) {
+            if (event.rule === 'behavior-anomaly') {
+                if (behaviorRelease.ai !== true || !event.opinionEligible || aiPending.has(event.id)
+                    || [...aiPending.values()].some(item => item.rule === 'behavior-anomaly')
+                    || aiPending.size >= AI_QUEUE_LIMIT || !behaviorOpinion.eligible(event.id, true)) continue;
+                aiPending.set(event.id, event);
+                continue;
+            }
             if (!(event.created || event.raised) || aiPending.has(event.id)) continue;
             const finding = store.getFinding(event.id);
             if (!automaticOpinionEligible(finding) || (finding.severity !== 'medium' && finding.severity !== 'low')) continue;
-            if (aiPending.size >= AI_QUEUE_LIMIT) { aiDropped += 1; continue; }
+            if (aiPending.size >= AI_QUEUE_LIMIT) {
+                const behaviorId = [...aiPending.keys()].find(key => aiPending.get(key).rule === 'behavior-anomaly');
+                if (behaviorId !== undefined) aiPending.delete(behaviorId);
+                else { aiDropped += 1; continue; }
+            }
             aiPending.set(event.id, event);
         }
         pump();
@@ -224,15 +257,25 @@ export async function startCore({
             getFinding,
             saveFinding,
             getAiTarget: () => aiTarget(processor.settings.ai),
+            behaviorOpinionRequest: behaviorRelease.ai === true ? (id) => behaviorOpinion.request(id, { actor }) : null,
             targetChanged,
             aiStats: () => ({ dropped: aiDropped }),
         };
+        const manualId = op === 'security_monitor_ai_opinion_request' && typeof args.id === 'string' && args.id.length > 0 && args.id.length <= 15
+            ? String(parseFindingId(args.id)) : null;
+        if (manualId) manualRequests.set(manualId, (manualRequests.get(manualId) || 0) + 1);
         try {
             return await handler(args, ctx);
         } catch (error) {
             // A failed write leaves the in-memory copies ahead of the database: rebuild them.
             if (!leavesProcessorAlone(op) && (!error?.code || String(error.code).startsWith('ERR_SQLITE'))) processor.reloadState();
             throw error;
+        } finally {
+            if (manualId) {
+                const remaining = manualRequests.get(manualId) - 1;
+                if (remaining) manualRequests.set(manualId, remaining);
+                else manualRequests.delete(manualId);
+            }
         }
     }
 

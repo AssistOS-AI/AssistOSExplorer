@@ -85,6 +85,7 @@ export async function settingsUpdate(args, ctx) {
             }
         }
         if (changed.some((key) => !key.startsWith('privateHomeScan:'))) ctx.store.writeSettings(next);
+        if (changed.includes('knownBad')) ctx.processor.behavior?.checkSettings(next);
         if (changed.length) ctx.audit(ctx.actor, 'settings.update', { subject: 'settings', changed });
     });
     ctx.processor.setSettings(next);

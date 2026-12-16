@@ -34,7 +34,7 @@ securityMonitorAgent is the administrator-only Security Monitor. It consumes Plo
 
 ## Runtime Defaults
 
-`manifest.json` uses the pinned `docker.io/assistos/security-monitor` image (YARA-X 1.25.0 and a filtered YARA Forge core package), starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `roboTeamAgent global no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. On an image without `yr` and rules the scanner reports itself unavailable. `mcp-config.json` declares sixteen tools.
+`manifest.json` uses the pinned `docker.io/assistos/security-monitor` image (YARA-X 1.25.0 and a filtered YARA Forge core package), starts `node /code/server/supervisor.mjs`, declares `routerAccess.workspaceProcesses`, enables `roboTeamAgent global no-wait`, and sets `SECURITY_MONITOR_DATA_ROOT` to the automatic private home `/root`. `mcp-config.json` declares the `security_monitor_*` tools, all tagged `admin`, run through `tools/security_monitor_tool.sh`. The supervisor starts the core and the scanner. On an image without `yr` and rules the scanner reports itself unavailable. `mcp-config.json` declares eighteen tools.
 
 ## Key Paths
 

@@ -28,6 +28,8 @@ The affected actor is an administrator who needs to trust that silence means not
 
 The affected actor is an administrator who needs few, explainable findings. Each program record triggers the processor to drop records of switched-off owners, apply the fixed rules R1 to R10 and the added checks, consult the normal list, request a scan for a newly seen fingerprint, and store a finding with a rule, a severity, the program, its owner and its evidence. A repeat for the same agent, rule and program updates a counter instead of adding a row. During a learning window every program becomes normal while the rules and the scanner still apply. The observable result is an open finding with a severity of High, Medium or Low, a scan result when one exists, and an optional explanation from the robot, coding agent and model the administrator selected. The governing boundary is that program names and command lines are attacker-chosen text, so a match raises a finding, no rule treats a familiar name as proof of innocence, and the AI may only raise a severity.
 
+Administrators can opt a monitored agent into behavioral observation and inspect profile readiness and coverage. Shadow comparison does not publish behavioral alerts. Production alert activation remains gated off.
+
 Automatic [second opinions](wiki.html#definition-second-opinion) focus on program behavior. A scan failure consumes no automatic review budget. An independent alert on the same program remains eligible.
 
 ### Administrator response

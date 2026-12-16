@@ -78,9 +78,11 @@ export async function agentMonitoringSet(args, ctx) {
         if (args.enabled) patch.learningUntil = Math.max(Number(ctx.processor.agents.get(agent)?.learningUntil) || 0, at + ctx.processor.settings.relearnMinutes * MS_MINUTE);
         if (args.enabled) patch.learningReason = 'monitoring-switched-on';
         const updated = ctx.processor.agents.update(agent, patch);
+        if (!args.enabled) ctx.processor.behavior?.switchOff(agent);
         ctx.audit(ctx.actor, args.enabled ? 'agent.monitoring_on' : 'agent.monitoring_off', { subject: agent, agent });
         return updated;
     });
+    ctx.processor.behavior?.afterChange(agent, true);
     if (!args.enabled) ctx.processor.agentSwitchedOff(agent);
     else ctx.processor.agentSwitchedOn(agent);
     const policy = await ctx.publishPolicy();
@@ -103,12 +105,17 @@ export function agentModeSet(args, ctx) {
     if (!Object.keys(patch).length) throw fail('bad_request', 'Nothing to change.');
     assertRowAllowed(ctx, [agent]);
     const at = ctx.now();
+    const prior = ctx.processor.agents.get(agent);
+    const affectsProfile = (patch.mode !== undefined && prior?.mode !== patch.mode) ||
+        (patch.exceptions !== undefined && JSON.stringify(prior?.exceptions) !== JSON.stringify(patch.exceptions));
     const row = ctx.store.transaction(() => {
         ctx.processor.agents.ensure(agent, at);
         const updated = ctx.processor.agents.update(agent, patch);
+        if (affectsProfile) ctx.processor.behavior?.controlsChanged(agent);
         ctx.audit(ctx.actor, 'agent.mode_set', { subject: agent, agent, ...patch });
         return updated;
     });
+    if (affectsProfile) ctx.processor.behavior?.afterChange(agent);
     return { agent: present(row, { knownCount: ctx.processor.known.count(agent), at }) };
 }
 
@@ -120,9 +127,11 @@ export function agentLearnAgain(args, ctx) {
         ctx.processor.agents.ensure(agent, at);
         const until = at + ctx.processor.settings.relearnMinutes * MS_MINUTE;
         const updated = ctx.processor.agents.update(agent, { learningUntil: until, learningReason: 'admin-learn-again' });
+        ctx.processor.behavior?.controlsChanged(agent);
         ctx.audit(ctx.actor, 'agent.learn_again', { subject: agent, agent, until });
         return updated;
     });
+    ctx.processor.behavior?.afterChange(agent);
     return { agent: present(row, { knownCount: ctx.processor.known.count(agent), at }) };
 }
 

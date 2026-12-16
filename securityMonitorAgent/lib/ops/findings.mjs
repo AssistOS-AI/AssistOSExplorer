@@ -84,7 +84,7 @@ export function findingUpdate(args, ctx) {
                 break;
             }
             case 'stop_requested':
-                if (NO_STOP.has(finding.agent) || finding.owner?.canary === true) throw fail('stop_not_allowed', 'There is no stop action for this finding.');
+                if (finding.rule === 'behavior-anomaly' || NO_STOP.has(finding.agent) || finding.owner?.canary === true) throw fail('stop_not_allowed', 'There is no stop action for this finding.');
                 requestId = randomUUID();
                 // Noted now, from the monitor's own view: a target that is already gone cannot be proven stopped by its absence.
                 targetAbsent = ctx.processor.stopTargetAbsent(finding.agent, finding.owner?.instance, at) === true;
@@ -92,6 +92,7 @@ export function findingUpdate(args, ctx) {
                 store.setFindingStop(id, { requestId, requestedAt: at, requestedBy: by.name, requestedById: by.id, target: finding.owner, outcome: null, outcomeAt: null, ...(targetAbsent ? { targetAbsent } : {}) });
                 break;
             case 'stop_outcome': {
+                if (finding.rule === 'behavior-anomaly') throw fail('stop_not_allowed', 'There is no stop action for this finding.');
                 if (!finding.stop) throw fail('no_stop_requested', 'No stop was requested for this finding.');
                 if (!STOP_OUTCOMES.includes(args.outcome)) throw fail('bad_request', 'The outcome is not one of the known stop outcomes.');
                 requestId = args.requestId;

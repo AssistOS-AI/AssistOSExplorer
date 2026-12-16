@@ -188,6 +188,7 @@ function stopIdentityValue(value) {
 
 // Whether a finding gets a stop button, and the exact request when it does. Fail closed: every doubt is a reason.
 export function stopEligibility(finding) {
+    if (finding?.rule === 'behavior-anomaly') return { allowed: false, reason: 'A behavior episode summarizes an agent, not an individual process. Open a related finding to investigate it.' };
     const owner = finding?.owner || {};
     const kind = text(owner.kind);
     if (kind === 'ploinky' || text(finding?.agent) === 'ploinky') return { allowed: false, reason: NO_BUTTON_REASONS.ploinky };
@@ -294,6 +295,7 @@ export function healthConditions(status, { now, fetchedAt, fetchError = null } =
         conditions.push({ id: 'unreachable', level: 'error', text: `The Security Monitor did not answer: ${displaySafe(fetchError, 300)}. What is shown below may be out of date.` });
     }
     if (!status) return conditions;
+    if (status.behavior?.warning) conditions.push({ id: 'behavior', level: 'warn', text: `Behavior observation: ${displaySafe(status.behavior.warning, 300)}` });
     if (status.banners?.some((banner) => banner.code === 'policy-not-applied')) {
         conditions.push({ id: 'policy-not-applied', level: 'error', text: 'The monitoring switch list in force was not set by the monitor: agents may be watched or unwatched against your settings until Ploinky’s Router restarts.' });
     }

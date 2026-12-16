@@ -98,6 +98,7 @@ export function statusGet(_args, ctx) {
             openFindings: store.countOpenFindingsBySeverity(),
             learning: agents.filter((agent) => Number(agent.learningUntil) > at).map((agent) => ({ agent: agent.agent, until: agent.learningUntil })),
             processor: processor.status(),
+            behavior: processor.behavior?.health(),
             resourceCoverage: processor.resourceCoverage(client.policy?.diskUnsupported),
             banners: bannersFor({ stream, deployment: { supported: deployment.supported !== false, reason: deployment.reason }, coverage, fileCoverage, storage, scanner, ai, policy: client.policy, processor: processor.status() }),
         },

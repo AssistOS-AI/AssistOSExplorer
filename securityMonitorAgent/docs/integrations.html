@@ -31,6 +31,7 @@
       <p>The optional AI second opinion calls <code>LLMAgent.complete</code> with a custom invoker to RoboTeam's <code>robot_security_opinion</code>. RoboWork runs a restricted text-only CLI using the robot's own native login, an empty workspace, and no tools, skills or MCP. Only Claude Code and Pi with safe text controls are supported; there is no ordinary task or fallback route. This is the only LLM access authorized by <a href="specsLoader.html?spec=DS001-coding-style.md">DS001</a>.</p>
       <h2>Boundary</h2>
       <p>The repository does not establish a public browser route or direct runtime-port contract for this agent. Consumers must use the configured MCP tools through Ploinky.</p>
+      <h2>Behavior profile access</h2><p>The Explorer page reads behavior profile state through administrator tools and submits audited changes using the current revision. The same verified non-guest administrator boundary applies to direct tool calls. No additional Router grant is required. Behavior observation consumes the existing inventory stream and does not request file contents or additional scanner work.</p><p>The gated behavior opinion uses the existing restricted model route and only a bounded masked episode summary. It cannot change a profile, lower severity, dismiss or close a finding. Production behavior opinions are disabled.</p>
     </div>
   </main>
   <footer class="site-footer" data-include="partials/footer.html"></footer>

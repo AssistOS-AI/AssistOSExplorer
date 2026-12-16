@@ -6,6 +6,7 @@
 // The scanner's `scanner_*` operations are of the second kind and never reachable by a user. E-mail alerts are deferred
 // (owner decision 2026-12-11): the notifier's operations (lib/ops/notify.mjs) and the `security_monitor_notify_status` tool
 // are not registered.
+import { behaviorOps } from './behavior.mjs';
 import { agentsOps } from './agents.mjs';
 import { aiOps } from './ai.mjs';
 import { auditOps } from './audit.mjs';
@@ -19,6 +20,7 @@ export const OPS = Object.freeze({
     ...statusOps,
     ...findingsOps,
     ...agentsOps,
+    ...behaviorOps,
     ...programsOps,
     ...settingsOps,
     ...auditOps,

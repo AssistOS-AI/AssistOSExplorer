@@ -42,6 +42,12 @@ export const LIMITS = Object.freeze({
     maxKnownProgramsPerAgent: 5000,
 });
 
+// Release switches are injected by isolated tests only. Administrators may start shadow observation.
+export const BEHAVIOR_LIMITS = Object.freeze({
+    agents: 32, identities: 256, pairs: 256, bytes: 32 * 1024 * 1024,
+    collectHours: 72, minMinutes: 2880, minDays: 3, driftMinutes: 960, maxAgeDays: 30, rollbackDays: 7,
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
     learningWindowHours: 24,
     relearnMinutes: 60,

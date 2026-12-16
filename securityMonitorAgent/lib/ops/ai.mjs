@@ -23,6 +23,11 @@ export async function aiOpinionRequest(args, ctx) {
     if (typeof id !== 'string' || !id || id.length > 128) throw fail('bad_request', 'finding id required');
     const finding = await ctx.getFinding(id);
     if (!finding) throw fail('not_found', 'finding not found');
+    if (finding.rule === 'behavior-anomaly') {
+        if (!ctx.behaviorOpinionRequest) return { ok: false, unavailable: AI_UNAVAILABLE_REASONS.INVALID_FINDING };
+        if (finding.severity === 'high') return { ok: true, already_high: true, finding: publishedFinding(finding) };
+        return ctx.behaviorOpinionRequest(finding.id);
+    }
     const target = ctx.getAiTarget();
     if (!target) return { ok: false, unavailable: AI_UNAVAILABLE_REASONS.NO_MODEL };
     // The opinion can only raise a severity, and a High finding has none above it: no model call, no budget spent, no audit
