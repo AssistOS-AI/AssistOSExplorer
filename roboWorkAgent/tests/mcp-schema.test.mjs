@@ -65,7 +65,7 @@ async function service(t) {
         resources: [{ type: 'file', metadata: { labels: ['one'], enabled: true } }], paths: [cwd], origin: { nested: { value: null } } } }],
     gui: { mode: 'browser', cwd, allowReplace: false },
     tag: { kind: 'copilot', producer: { pid: 123, startStamp: '456' }, nested: { values: [null, 1, true, 'text'] } } };
-    return { paths, runs, call, input, guiCalls, launches, payloads };
+    return { paths, runs, call, input, guiCalls, launches, payloads, port: server.address().port };
 }
 
 test('published compiler preserves run inputs through the real tool entry and resident validation', async t => {
@@ -200,13 +200,11 @@ test('a plain grant inside the workspace becomes an export over it, and one in .
     assert.deepEqual(args.slice(at - 1, at + 4), ['--folder', shared, 'at', shared, 'expose']);
 });
 
-test('the document operation accepts only a sealed payload through the internal tool boundary', async t => {
-    const { call, launches } = await service(t);
-    const input = { payload: 'synthetic-opaque-envelope' };
-    assert.deepEqual(schema('document_run').parse(input), input);
-    assert.equal(schema('document_run').safeParse({ cwd: '/work' }).success, false);
-    await assert.rejects(call('document_run', input, { invocation: { sub: 'user:reader',
-        actor: { kind: 'user', id: 'user:reader' } } }), { code: 'CALLER_REFUSED' });
-    await assert.rejects(call('document_run', input), { code: 'DOCUMENT_UNAVAILABLE' });
+test('retired document tool is absent from both the published schema and the resident service', async t => {
+    const { port, launches } = await service(t);
+    assert.equal(config.tools.some(tool => tool.name === 'document_run'), false);
+    await assert.rejects(invoke({ tool: 'document_run', input: {}, metadata }, 'document_run', {
+        env: { ROBOWORK_INTERNAL_TOKEN: 'fixture-capability', ROBOWORK_SERVICE_PORT: String(port) },
+    }), { code: 'UNKNOWN_TOOL' });
     assert.equal(launches.length, 0);
 });

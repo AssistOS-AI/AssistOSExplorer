@@ -5,8 +5,6 @@ import { RobotPaths } from './robot-paths.mjs';
 import { ToolCache, toolCacheInternals } from './tool-cache.mjs';
 import { RuntimeBundle } from './runtime-bundle.mjs';
 import { RobotManager } from './robot-manager.mjs';
-import { createDocumentRuns } from './document-runs.mjs';
-import { soulGatewayConnection } from './soul-gateway-connection.mjs';
 import { RunManager } from './run-manager.mjs';
 import { EnvironmentManager } from './environment.mjs';
 import { createHomeOperations } from './home-op.mjs';
@@ -89,14 +87,7 @@ const codingReadiness = createCodingReadiness({ prepare: () => prepareCodingEnvi
 }) });
 const terminal = createTerminalProfiles({ workerControl, paths, robots, toolCache, homeOperation, environment, runtimeBundle, codingReadiness });
 const opinions = new SecurityOpinions(robots);
-const documents = createDocumentRuns({ dataDir: paths.dataDir, robots, connection: {
-    async request(operation, payload, signal) {
-        const gateway = await soulGatewayConnection();
-        if (!gateway) throw new Error('Document inference unavailable');
-        return gateway.request(operation, payload, signal);
-    },
-} });
-const server = createRoboWorkServer({ robots, opinions, runs, documents, environment, gui, terminal, internalToken, publicBasePath: PUBLIC_BASE_PATH,
+const server = createRoboWorkServer({ robots, opinions, runs, environment, gui, terminal, internalToken, publicBasePath: PUBLIC_BASE_PATH,
     proxyHttp: proxySessionHttp, proxyWebSocket: proxySessionWebSocket });
 server.listen(Number(process.env.ROBOWORK_SERVICE_PORT || 3001), process.env.ROBOWORK_SERVICE_HOST || '0.0.0.0', () => {
     console.log('RoboWork service ready');
@@ -126,7 +117,7 @@ async function close() {
         codingReadiness.close();
         csvMailGit?.close();
         csvMailGit?.closeAllConnections();
-        server.close(); await opinions.close(); await documents.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();
+        server.close(); await opinions.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();
     })();
     return closing;
 }

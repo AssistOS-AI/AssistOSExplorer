@@ -1,0 +1,66 @@
+{
+  "tools": [
+    {
+      "name": "inputGuard_inspect_input",
+      "description": "Inspect an authenticated caller\u2019s workflow objective or check a queued ScriptaHub submission.",
+      "command": "node",
+      "args": [
+        "tools/inputGuard.mjs"
+      ],
+      "cwd": "/code",
+      "timeoutMs": 70000,
+      "tags": [
+        "internal"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "inspect",
+              "discard",
+              "scan",
+              "describe"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "objectiveSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "contractVersion": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "identity": {
+            "type": "object"
+          },
+          "context": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
