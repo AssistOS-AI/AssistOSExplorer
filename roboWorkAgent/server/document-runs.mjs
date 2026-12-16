@@ -3,7 +3,7 @@ import { mkdir, realpath, lstat, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { documentDenied, exactKeys, hashDocument, loadDocumentConfig, openDocumentRequest } from './document-wire.mjs';
+import { documentDenied, exactKeys, hashDocument, loadDocumentConfig, openDocumentRequest, manuscriptGraphDigest, manuscriptLimits, validManuscriptFields, validManuscriptPart } from './document-wire.mjs';
 import { runDocumentSandbox } from './document-sandbox.mjs';
 
 const SUBJECT = 'agent:AchillesIDE/roboTeamAgent';
@@ -39,6 +39,11 @@ export function createDocumentRuns({ dataDir, robots, connection, sandbox = runD
         db = new DatabaseSync(file);
         db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, scope TEXT NOT NULL, revoked INTEGER NOT NULL, operation TEXT, request_hash TEXT, state TEXT, draft TEXT)");
         db.exec('CREATE TABLE IF NOT EXISTS submissions (submission_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, scope TEXT NOT NULL, generation INTEGER NOT NULL, revoked INTEGER NOT NULL, binding TEXT)');
+        db.exec(`CREATE TABLE IF NOT EXISTS manuscript_ops (
+            run_id TEXT NOT NULL, idx INTEGER NOT NULL, operation TEXT NOT NULL, request_hash TEXT NOT NULL,
+            bytes INTEGER NOT NULL, state TEXT NOT NULL, result TEXT,
+            PRIMARY KEY(run_id,idx), UNIQUE(run_id,operation))`);
+        db.exec("UPDATE manuscript_ops SET state='interrupted' WHERE state='running'");
         // A crash cannot safely establish whether inference completed. Never repeat it.
         db.exec("UPDATE runs SET state='interrupted' WHERE state='running'");
     })();
@@ -59,6 +64,35 @@ export function createDocumentRuns({ dataDir, robots, connection, sandbox = runD
             if (!entry.revoked || claims.generation !== entry.generation + 1 || (binding && entry.binding && binding !== entry.binding)) denied();
             db.prepare('UPDATE submissions SET run_id=?,scope=?,generation=?,revoked=0,binding=? WHERE submission_id=?').run(claims.runId, scope, claims.generation, entry.binding || binding, claims.submissionId);
         }
+    }
+    const validOutput = (value, limit) => typeof value === 'string' && value.isWellFormed()
+        && Boolean(value.trim()) && Buffer.byteLength(value) <= limit;
+    async function inferInSandbox({ claims, config, refresh, check, limit, input }) {
+        const controller = new AbortController();
+        controllers.set(claims.runId, controller);
+        let checking = false, calls = 0, brokerResult;
+        const timer = setInterval(() => {
+            if (checking) return;
+            checking = true;
+            refresh().then(check).catch(() => controller.abort()).finally(() => { checking = false; });
+        }, 250);
+        try {
+            if (typeof robots?.require !== 'function') denied();
+            await robots.require(claims.robotId);
+            const result = await sandbox({ ...input, signal: controller.signal, infer: async (prompt, signal) => {
+                if (++calls !== 1 || !signal || signal.aborted || controller.signal.aborted) denied();
+                await refresh(); check();
+                const response = await connection.request('chat', { model: config.model, messages: [{ role: 'user', content: prompt }], stream: false }, signal);
+                await refresh(); check();
+                const message = response?.choices?.[0]?.message;
+                if (signal.aborted || message?.tool_calls || message?.function_call || !validOutput(message?.content, limit)) denied();
+                brokerResult = message.content;
+                return brokerResult;
+            } });
+            if (calls !== 1 || controller.signal.aborted || !validOutput(result, limit) || result !== brokerResult) denied();
+            await refresh(); check();
+            return result;
+        } finally { clearInterval(timer); controllers.delete(claims.runId); }
     }
     async function dispatch(input) {
         try {
@@ -82,10 +116,62 @@ export function createDocumentRuns({ dataDir, robots, connection, sandbox = runD
                     if (existing) db.prepare('UPDATE runs SET revoked=1, draft=NULL WHERE run_id=?').run(claims.runId);
                     else db.prepare('INSERT INTO runs (run_id,scope,revoked) VALUES (?,?,1)').run(claims.runId, scope);
                     db.prepare('UPDATE submissions SET revoked=1 WHERE submission_id=?').run(claims.submissionId);
+                    db.prepare("UPDATE manuscript_ops SET state='revoked', result=NULL WHERE run_id=?").run(claims.runId);
                     db.exec('COMMIT');
                 } catch (error) { db.exec('ROLLBACK'); throw error; }
                 controllers.get(claims.runId)?.abort();
                 return opened.respond(v2 ? { receiptVersion: 2, revoked: true } : { revoked: true });
+            }
+            if (config.graphDigest === manuscriptGraphDigest) {
+                const part = claims.action === 'readPart';
+                if ((!part && claims.action !== 'finish') || !exactKeys(args, part ? ['binding', 'index', 'text', 'fields'] : ['binding', 'fields'])
+                    || !validManuscriptFields(args.binding, args.fields) || (part && !validManuscriptPart(args.binding, args.index, args.text))
+                    || typeof config.model !== 'string' || !config.model || config.model.length > 256 || !connection?.request) denied();
+                const idx = part ? args.index : args.binding.partDigests.length;
+                const requestHash = hashDocument({ scope, action: claims.action, args, policyId: claims.policyId, graphDigest: claims.graphDigest });
+                await refresh();
+                let existing, notes;
+                db.exec('BEGIN IMMEDIATE');
+                try {
+                    fence(claims, scope, hashDocument(args.binding));
+                    const run = row(claims.runId);
+                    if (run && (run.scope !== scope || run.revoked)) denied();
+                    if (!run) db.prepare('INSERT INTO runs (run_id,scope,revoked) VALUES (?,?,0)').run(claims.runId, scope);
+                    existing = db.prepare('SELECT * FROM manuscript_ops WHERE run_id=? AND idx=?').get(claims.runId, idx);
+                    if (existing && (existing.operation !== claims.operationId || existing.request_hash !== requestHash || existing.state !== 'complete')) denied();
+                    if (!existing) {
+                        const previous = db.prepare('SELECT idx, state, bytes, result FROM manuscript_ops WHERE run_id=? ORDER BY idx').all(claims.runId);
+                        if (previous.length !== idx || previous.some((item, index) =>
+                            item.idx !== index || item.state !== 'complete' || !validOutput(item.result, manuscriptLimits.note))) denied();
+                        const bytes = part ? Buffer.byteLength(args.text) : 0;
+                        if (previous.reduce((total, item) => total + item.bytes, bytes) > manuscriptLimits.text) denied();
+                        if (!part) notes = previous.map(item => item.result);
+                        db.prepare("INSERT INTO manuscript_ops VALUES (?,?,?,?,?,'running',NULL)")
+                            .run(claims.runId, idx, claims.operationId, requestHash, bytes);
+                    }
+                    db.exec('COMMIT');
+                } catch (error) { db.exec('ROLLBACK'); throw error; }
+                const check = () => {
+                    const run = row(claims.runId);
+                    const op = db.prepare('SELECT * FROM manuscript_ops WHERE run_id=? AND idx=?').get(claims.runId, idx);
+                    if (!run || run.revoked || run.scope !== scope || !op || op.state !== 'running') denied();
+                };
+                const limit = part ? manuscriptLimits.note : 65536;
+                if (existing) {
+                    await refresh();
+                    const run = row(claims.runId);
+                    if (!run || run.revoked || run.scope !== scope || !validOutput(existing.result, limit)) denied();
+                    return opened.respond(part ? { accepted: true } : { draft: existing.result });
+                }
+                const result = await inferInSandbox({ claims, config, refresh, check, limit,
+                    input: { mode: part ? 'part' : 'final', fields: args.fields, text: args.text, notes } });
+                db.exec('BEGIN IMMEDIATE');
+                try {
+                    check();
+                    db.prepare("UPDATE manuscript_ops SET state='complete',result=? WHERE run_id=? AND idx=?").run(result, claims.runId, idx);
+                    db.exec('COMMIT');
+                } catch (error) { db.exec('ROLLBACK'); throw error; }
+                return opened.respond(part ? { accepted: true } : { draft: result });
             }
             if (!exactKeys(args, ['binding', 'fields']) || !exactKeys(args.binding, ['taskId', 'bookId', 'executionId', 'sourceDigest'])
                 || !['taskId', 'bookId', 'executionId'].every(key => ID.test(args.binding[key])) || !DIGEST.test(args.binding.sourceDigest)
@@ -107,32 +193,12 @@ export function createDocumentRuns({ dataDir, robots, connection, sandbox = runD
                 db.exec('COMMIT');
             } catch (error) { db.exec('ROLLBACK'); throw error; }
             if (existing) { await refresh(); const latest = row(claims.runId); if (!latest || latest.revoked || latest.state !== 'complete' || latest.scope !== scope) denied(); return opened.respond({ draft: latest.draft }); }
-            const controller = new AbortController(); controllers.set(claims.runId, controller);
-            let checking = false;
-            const authorityTimer = setInterval(() => {
-                if (checking) return;
-                checking = true;
-                refresh().then(() => current(claims, scope)).catch(() => controller.abort()).finally(() => { checking = false; });
-            }, 250);
-            try {
-                if (typeof robots?.require !== 'function') denied();
-                await robots.require(claims.robotId);
-                const draft = await sandbox({ fields: args.fields, signal: controller.signal, infer: async (prompt, signal) => {
-                    await refresh(); current(claims, scope);
-                    const response = await connection.request('chat', { model: config.model, messages: [{ role: 'user', content: prompt }], stream: false }, signal);
-                    await refresh(); current(claims, scope);
-                    if (signal.aborted || response?.choices?.[0]?.message?.tool_calls || response?.choices?.[0]?.message?.function_call) denied();
-                    const content = response?.choices?.[0]?.message?.content;
-                    if (typeof content !== 'string' || !content.trim() || Buffer.byteLength(content) > 65536) denied();
-                    return content;
-                } });
-                if (typeof draft !== 'string' || !draft.trim() || Buffer.byteLength(draft) > 65536) denied();
-                await refresh();
-                db.exec('BEGIN IMMEDIATE');
-                try { current(claims, scope); db.prepare("UPDATE runs SET state='complete', draft=? WHERE run_id=?").run(draft, claims.runId); db.exec('COMMIT'); }
-                catch (error) { db.exec('ROLLBACK'); throw error; }
-                return opened.respond({ draft });
-            } finally { clearInterval(authorityTimer); controllers.delete(claims.runId); }
+            const check = () => current(claims, scope);
+            const draft = await inferInSandbox({ claims, config, refresh, check, limit: 65536, input: { fields: args.fields } });
+            db.exec('BEGIN IMMEDIATE');
+            try { check(); db.prepare("UPDATE runs SET state='complete', draft=? WHERE run_id=?").run(draft, claims.runId); db.exec('COMMIT'); }
+            catch (error) { db.exec('ROLLBACK'); throw error; }
+            return opened.respond({ draft });
         } catch { throw documentDenied(); }
     }
     async function close() {

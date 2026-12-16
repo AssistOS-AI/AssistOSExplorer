@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { documentDenied, exactKeys, hashDocument, loadDocumentConfig, sealDocumentRequest } from './document-wire.mjs';
+import { documentDenied, exactKeys, hashDocument, loadDocumentConfig, manuscriptGraphDigest, manuscriptLimits,
+    sealDocumentRequest, validManuscriptBinding, validManuscriptFields, validManuscriptPart } from './document-wire.mjs';
 import { loadAgentClient } from './run-client.mjs';
+
+export { manuscriptGraphDigest };
 
 // This graph is controller code. The workspace graph, task text and model have no say in its transitions.
 export const documentGraphDigest = hashDocument({
@@ -29,7 +32,7 @@ async function sendOperation(agent, tool, input) {
 }
 
 function verifiedConfiguration(config) {
-    requireValid(config && config.version === 1 && config.graphDigest === documentGraphDigest
+    requireValid(config && config.version === 1 && [documentGraphDigest, manuscriptGraphDigest].includes(config.graphDigest)
         && validId(config.policyId) && validId(config.robotId) && Array.isArray(config.submissionIds)
         && config.submissionIds.every(validId) && config.libraryKey !== config.readerKey
         && typeof config.controllerKey === 'string' && config.controllerKey.startsWith('-----BEGIN PRIVATE KEY-----'));
@@ -133,7 +136,10 @@ export class DocumentController {
             : current.state === 'reading' && config.submissionIds.includes(current.submission_id)
                 && current.settings_hash === hashDocument(config)));
         const [agent, audience, tool] = destinations[destination];
-        const operationId = hashDocument(revoking ? [id, destination, action, 2] : [id, destination, action]);
+        const key = [id, destination, action];
+        if (revoking) key.push(2);
+        if (action === 'readPart') key.push(args.index);
+        const operationId = hashDocument(key);
         const peer = { ...config, channelKey: destination === 'reader' ? config.readerKey : config.libraryKey };
         const request = sealDocumentRequest({ config: peer, audience, tool, action, scope: JSON.parse(current.scope),
             args, operationId, now: this.now() });
@@ -144,23 +150,47 @@ export class DocumentController {
         return response;
     }
 
+    async readProposal(id, binding) {
+        const source = await this.invoke(id, 'library', 'read', { binding });
+        requireValid(exactKeys(source, ['fields']) && source.fields && Object.getPrototypeOf(source.fields) === Object.prototype
+            && Object.values(source.fields).every(value => typeof value === 'string'));
+        const manifest = JSON.stringify({ fields: source.fields, files: [] });
+        requireValid(Buffer.byteLength(manifest) <= 65536 && createHash('sha256').update(manifest).digest('hex') === binding.sourceDigest);
+        return this.invoke(id, 'reader', 'read', { binding, fields: source.fields });
+    }
+
+    async readManuscript(id, binding) {
+        let fields;
+        let bytes = 0;
+        // The two services retain receipts. Replaying a part after a pause never needs
+        // manuscript text or intermediate notes in the controller database.
+        for (let index = 0; index < binding.partDigests.length; index++) {
+            const part = await this.invoke(id, 'library', 'readPart', { binding, index });
+            requireValid(exactKeys(part, ['fields', 'text']) && validManuscriptFields(binding, part.fields)
+                && validManuscriptPart(binding, index, part.text));
+            bytes += Buffer.byteLength(part.text);
+            requireValid(bytes <= manuscriptLimits.text);
+            fields = part.fields;
+            const receipt = await this.invoke(id, 'reader', 'readPart', { binding, index, fields, text: part.text });
+            requireValid(exactKeys(receipt, ['accepted']) && receipt.accepted === true);
+        }
+        return this.invoke(id, 'reader', 'finish', { binding, fields });
+    }
+
     async process(id) {
         this.database.db.prepare("UPDATE document_turns SET state='reading',updated_at=? WHERE id=? AND state IN ('reserved','paused','reading')")
             .run(this.now(), id);
         const receipt = await this.invoke(id, 'library', 'claim', {});
         const { draftDigest, ...binding } = receipt;
-        verifyBinding(binding);
+        const manuscript = (await this.settings()).graphDigest === manuscriptGraphDigest;
+        if (manuscript) requireValid(validManuscriptBinding(binding));
+        else verifyBinding(binding);
         const current = this.row(id);
         requireValid(!current.binding || hashDocument(JSON.parse(current.binding)) === hashDocument(binding));
         this.database.db.prepare("UPDATE document_turns SET binding=? WHERE id=? AND state='reading'").run(JSON.stringify(binding), id);
         let committed = draftDigest;
         if (committed === undefined) {
-            const source = await this.invoke(id, 'library', 'read', { binding });
-            requireValid(exactKeys(source, ['fields']) && source.fields && Object.getPrototypeOf(source.fields) === Object.prototype
-                && Object.values(source.fields).every(value => typeof value === 'string'));
-            const manifest = JSON.stringify({ fields: source.fields, files: [] });
-            requireValid(Buffer.byteLength(manifest) <= 65536 && createHash('sha256').update(manifest).digest('hex') === binding.sourceDigest);
-            const reply = await this.invoke(id, 'reader', 'read', { binding, fields: source.fields });
+            const reply = manuscript ? await this.readManuscript(id, binding) : await this.readProposal(id, binding);
             requireValid(exactKeys(reply, ['draft']) && typeof reply.draft === 'string' && reply.draft.trim()
                 && Buffer.byteLength(reply.draft) <= 65536);
             const saved = await this.invoke(id, 'library', 'storeDraft', { binding, draft: reply.draft });

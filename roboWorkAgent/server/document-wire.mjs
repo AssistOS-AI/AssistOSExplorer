@@ -11,6 +11,10 @@ const targets = new Map([
     ['agent:AchillesIDE/roboWorkAgent', ['document_run', 'read', 'revoke']],
     ['agent:ScriptaHubAgent/scriptahubAgent', ['scriptahub_document_operation', 'claim', 'read', 'storeDraft', 'revoke']],
 ]);
+const manuscriptTargets = new Map([
+    ['agent:AchillesIDE/roboWorkAgent', ['document_run', 'readPart', 'finish', 'revoke']],
+    ['agent:ScriptaHubAgent/scriptahubAgent', ['scriptahub_document_operation', 'claim', 'readPart', 'storeDraft', 'revoke']],
+]);
 const ids = ['runId', 'phaseId', 'robotId', 'runtimeTaskId', 'submissionId'];
 const scopeKeys = [...ids, 'generation'];
 const claimKeys = [...scopeKeys, 'version', 'issuer', 'subject', 'audience', 'tool', 'action', 'operationId',
@@ -40,6 +44,31 @@ function canonical(value, depth = 0) {
 }
 
 export const hashDocument = value => createHash('sha256').update(canonical(value)).digest('hex');
+
+export const manuscriptLimits = Object.freeze({ fields: 16384, part: 49152, parts: 44, text: 2097152, note: 1024 });
+export const manuscriptGraphDigest = hashDocument({
+    version: 1, queue: 'add-books', kind: 'manuscript', extraction: 'pdf-docx-text-v1',
+    limits: manuscriptLimits, targets: Object.fromEntries(manuscriptTargets), publication: false,
+});
+
+export function validManuscriptBinding(binding) {
+    return exactKeys(binding, ['taskId', 'bookId', 'executionId', 'sourceDigest', 'kind', 'fieldsDigest', 'partDigests'])
+        && binding.kind === 'manuscript' && [binding.taskId, binding.bookId, binding.executionId].every(isId)
+        && isDigest(binding.sourceDigest) && isDigest(binding.fieldsDigest) && Array.isArray(binding.partDigests)
+        && binding.partDigests.length > 0 && binding.partDigests.length <= manuscriptLimits.parts
+        && binding.partDigests.every(isDigest);
+}
+
+export function validManuscriptFields(binding, fields) {
+    return validManuscriptBinding(binding) && plain(fields) && Object.values(fields).every(value => typeof value === 'string')
+        && Buffer.byteLength(JSON.stringify(fields)) <= manuscriptLimits.fields && hashDocument(fields) === binding.fieldsDigest;
+}
+
+export function validManuscriptPart(binding, index, text) {
+    return validManuscriptBinding(binding) && Number.isSafeInteger(index) && index >= 0 && index < binding.partDigests.length
+        && typeof text === 'string' && text.length > 0 && text.isWellFormed() && Buffer.byteLength(text) <= manuscriptLimits.part
+        && hashDocument(text) === binding.partDigests[index];
+}
 
 export async function loadDocumentConfig(file) {
     let fd;
@@ -86,7 +115,7 @@ function unpack(input, key, label) {
 }
 
 function check(claims, config, subject, audience, tool, now) {
-    const allowed = targets.get(audience);
+    const allowed = (config.graphDigest === manuscriptGraphDigest ? manuscriptTargets : targets).get(audience);
     requireValid(exactKeys(claims, claimKeys) && claims.version === 1 && claims.issuer === 'controller'
         && subject === subjectId && claims.subject === subject && claims.audience === audience && tool === allowed?.[0]
         && claims.tool === tool && allowed.slice(1).includes(claims.action)

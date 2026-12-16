@@ -34,13 +34,28 @@ The shared proxy pool lives in the optional [proxyAgent](https://github.com/Assi
 
 **Import CSV** in the Robots tab lets administrators create robots from a CSV of email addresses. Only the email column is kept; passwords and other columns are dropped in the browser. RoboTeam creates one robot per new address, named exactly by the address, and skips addresses that already name a robot. A robot named by an address owns that mailbox: its Browser and Desktop tasks are told that the address is theirs and that a person signs the mailbox in to the robot's Chromium; robots never receive passwords and must not sign in or recover the mailbox themselves. See [DS009](docs/specs/DS009-robot-email-identity.md) and [Email robots](docs/operations.html#emails).
 
-## Isolated proposal drafts
+## Private ScriptaHub drafts
 
-The document reader is an opt-in Linux pilot for new, preselected ScriptaHub book proposals. It accepts a clean, inspected set of string fields up to 64 KiB with no attachments, borrowed editions or annotations. The reader runs one fixed task inside Bubblewrap. It has no workspace, shell, direct network, general tool channel or publishing authority. RoboWork brokers the model request through Soul Gateway. The ordinary workflow launcher and scheduled jobs keep their existing permissions.
+A directly authenticated administrator can reserve a new ScriptaHub submission for a private draft. This Linux pilot is off by default. Use synthetic submissions, test accounts and isolated storage. Normal admission and funding rules still apply. The private draft leaves the ordinary task queued and excluded from normal processing. It cannot settle credits, publish or start an ordinary robot.
 
-Use only synthetic proposals with test accounts and isolated storage. The normal admission and funding rules still apply. The private draft does not advance the ordinary queued task, settle credits or produce a published book. The pilot has no publisher or automatic migration of existing work.
+Choose one workflow for all three services. Finish or revoke outstanding runs and resolve pending intake under its original settings before changing workflows. The original proposal configuration grants no access to manuscripts.
 
-All three services need separate private, regular JSON files with mode `0600` in their own service storage, outside robot and workspace mounts. The pilot is off by default. Provision trust separately from workspace configuration. All files use `version` 1, the same `policyId` and the controller's `graphDigest`. To inspect that digest from this directory, run `node --input-type=module -e "import {documentGraphDigest} from './server/document-action-scope.mjs'; console.log(documentGraphDigest)"`.
+| Workflow | Eligible input | Result |
+| --- | --- | --- |
+| `documentGraphDigest` | One inspected book proposal with up to 64 KiB of string fields and no attachments | A private proposal draft |
+| `manuscriptGraphDigest` | One inspected manuscript with 1–8 PDF or DOCX files in upload order, up to 50 MB each and 100 MB combined, and up to 16 KiB of form fields | A private editorial draft based on all text sections |
+
+Both workflows require an automatic firewall pass. Borrowed editions, annotations and changes to existing books are ineligible. A manuscript can include a separate cover. The firewall checks it and ScriptaHub verifies its fingerprint. The reader receives only text and form fields. ScriptaHub extracts each PDF page or the Word document body, including tables. Scans without selectable page text need OCR before submission. The reader does not interpret images, Word headers, comments, notes or layout.
+
+ScriptaHub limits extracted text to 2 MiB including document separators. It refuses incomplete extraction or excess text. RoboWork makes one model request per section of up to 48 KiB, then one request to combine the ordered notes. A manuscript can require up to 45 model requests. Choose a model with enough context for these inputs. Every request runs through a fixed worker in Bubblewrap and a broker in RoboWork. No worker has a workspace, shell, direct network, general tool channel or publishing authority. Ordinary workflows and scheduled jobs keep their existing permissions.
+
+To inspect both configuration digests, run this command from `roboTeamAgent`.
+
+```sh
+node --input-type=module -e "import {documentGraphDigest, manuscriptGraphDigest} from './server/document-action-scope.mjs'; console.log({documentGraphDigest, manuscriptGraphDigest})"
+```
+
+All three services need separate private, regular JSON files with mode `0600` in service storage, outside robot and workspace mounts. Set `version` to 1, use the same `policyId` and set `graphDigest` to the chosen digest in all three files. Select submission IDs before upload. Provision trust separately from workspace configuration.
 
 | Service and default file | Additional settings |
 | --- | --- |
@@ -50,7 +65,9 @@ All three services need separate private, regular JSON files with mode `0600` in
 
 Only a directly signed administrator can use `POST /api/roboflow/document-runs`. Send `action` equal to `reserve` with `submissionId` to obtain a run ID before dispatch, or `start` with the same input to run immediately. Use `status`, `resume` or `revoke` with `runId`. Only run ID, state and generation are returned with the success flag. A paused run can retry using its receipts. If a run stays in `revoking`, restore receiver connectivity and the original trust settings, then resume. A replacement needs both version 2 acknowledgements and confirmation that ScriptaHub has no stored draft. A save that succeeded before a lost reply or cancellation completes the original run. If a peer is unavailable or returns an older receipt, the turn stays in recovery.
 
-From the Explorer repository root, `ROBOWORK_REQUIRE_BWRAP=1 node --test tests/integration/document-isolation.test.mjs` exercises the real Linux reader with a test model connection and ephemeral keys. It requires the ScriptaHub and Ploinky checkouts alongside Explorer or their paths in `SCRIPTAHUB_ROOT` and `PLOINKY_ROOT`.
+On a paused manuscript, resume reuses completed section receipts. An interrupted model request with an unknown outcome requires revocation before a replacement. A successful save leaves only the private draft in ScriptaHub and clears the active text sections and reader notes on revocation. The status route never returns these contents.
+
+From the Explorer root on an isolated Linux host, run `ROBOWORK_REQUIRE_BWRAP=1 node --test tests/integration/document-isolation.test.mjs tests/integration/manuscript-reader.test.mjs roboWorkAgent/tests/document-*.test.mjs`. This requires Bubblewrap, flock, Python 3, Poppler, and sibling ScriptaHub and Ploinky checkouts or their paths in `SCRIPTAHUB_ROOT` and `PLOINKY_ROOT`. The tests use synthetic keys, scan decisions and model replies.
 
 ## RoboFlow team workflows
 

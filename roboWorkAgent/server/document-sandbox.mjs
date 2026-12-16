@@ -3,10 +3,12 @@ import { promisify } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { manuscriptLimits } from './document-wire.mjs';
 
 const exec = promisify(execFile);
 const LIMIT = 65536;
 const WIRE_LIMIT = 262144;
+const MANUSCRIPT_WIRE_LIMIT = 524288;
 const worker = fileURLToPath(new URL('../scripts/document-worker.mjs', import.meta.url));
 const unavailable = () => new Error('Document sandbox unavailable');
 
@@ -23,10 +25,16 @@ async function dependencies(binary) {
     return files;
 }
 
-export async function runDocumentSandbox({ fields, infer, signal }) {
+export async function runDocumentSandbox({ fields, mode = 'proposal', text, notes, infer, signal }) {
     if (process.platform !== 'linux' || !fields || Object.getPrototypeOf(fields) !== Object.prototype || typeof infer !== 'function'
-        || Object.values(fields).some(value => typeof value !== 'string') || Buffer.byteLength(JSON.stringify(fields)) > LIMIT
+        || Object.values(fields).some(value => typeof value !== 'string')
+        || Buffer.byteLength(JSON.stringify(fields)) > (mode === 'proposal' ? LIMIT : manuscriptLimits.fields)
+        || !['proposal', 'part', 'final'].includes(mode)
+        || (mode === 'part' && (typeof text !== 'string' || !text.length || !text.isWellFormed() || Buffer.byteLength(text) > manuscriptLimits.part))
+        || (mode === 'final' && (!Array.isArray(notes) || !notes.length || notes.length > manuscriptLimits.parts
+            || notes.some(note => typeof note !== 'string' || !note.isWellFormed() || !note.trim() || Buffer.byteLength(note) > manuscriptLimits.note)))
         || signal?.aborted) throw unavailable();
+    const wireLimit = mode === 'proposal' ? WIRE_LIMIT : MANUSCRIPT_WIRE_LIMIT;
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
@@ -60,13 +68,13 @@ export async function runDocumentSandbox({ fields, infer, signal }) {
             child.on('close', () => { if (!settled) fail(); });
             child.stdout.on('data', chunk => {
                 buffer += chunk;
-                if (Buffer.byteLength(buffer) > WIRE_LIMIT) return fail();
+                if (Buffer.byteLength(buffer) > wireLimit) return fail();
                 let newline;
                 while ((newline = buffer.indexOf('\n')) !== -1) {
                     const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
                     let msg;
                     try { msg = JSON.parse(line); } catch { return fail(); }
-                    if (stage === 0 && msg && Object.keys(msg).length === 1 && typeof msg.prompt === 'string' && Buffer.byteLength(msg.prompt) <= WIRE_LIMIT) {
+                    if (stage === 0 && msg && Object.keys(msg).length === 1 && typeof msg.prompt === 'string' && Buffer.byteLength(msg.prompt) <= wireLimit) {
                         stage = 1;
                         Promise.resolve().then(() => infer(msg.prompt, controller.signal)).then(draft => {
                             if (typeof draft !== 'string' || !draft.trim() || Buffer.byteLength(draft) > LIMIT || controller.signal.aborted) return fail();
@@ -80,7 +88,7 @@ export async function runDocumentSandbox({ fields, infer, signal }) {
                 }
             });
             child.stdin.on('error', fail);
-            child.stdin.write(JSON.stringify({ fields }) + '\n');
+            child.stdin.write(JSON.stringify(mode === 'proposal' ? { fields } : { mode, fields, ...(mode === 'part' ? { text } : { notes }) }) + '\n');
         });
         return result;
     } catch { throw unavailable(); }
