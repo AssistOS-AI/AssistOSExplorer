@@ -12,7 +12,7 @@ const headers = () => ({ 'x-ploinky-auth-info': authHeader('actor', ['admin']) }
 
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'roboflow-pages-'));
-    const robotStore = new RobotStore({ dataDir: path.join(root, 'data') });
+    const robotStore = new RobotStore({ dataDir: path.join(root, 'data'), roboWork: { call: async () => ({}) } });
     await robotStore.initialize(); await robotStore.ensureDefaultRobot();
     const runtimeManager = { workspaceRoot: root, status: () => ({ state: 'stopped' }), resolveCwd: async () => root,
         startTask(robot, type, request) { return { taskId: request.runtimeTaskId, state: 'queued' }; }, stopTask() {}, activePort: () => null };
@@ -62,6 +62,7 @@ test('flow type pages are served for new and existing editors', async t => {
         assert.equal(response.status, 200, url);
         const html = await response.text();
         assert.match(html, /editor\.js/);
+        assert.match(html, /id="workflowInputGuard"[^>]*> Input Guard/);
         assert.match(html, /flow-types/);
         assert.match(html, /id="breadcrumbLeaf"/);
         assert.match(html, /<base href="\/rt\/">/);
@@ -86,7 +87,7 @@ test('the flow type generation step is a separate page', async t => {
 
 test('page modules are served as javascript', async t => {
     const request = await fixture(t);
-    for (const asset of ['/flows.js', '/editor.js', '/generate.js', '/roboflow.js', '/roboflow-api.js', '/workflow-phase-list.js', '/workflow-execution-state.js', '/securityFirewall-review.js', '/app.js', '/dashboard-tabs.js', '/robot-controls.js', '/page-navigation.js']) {
+    for (const asset of ['/flows.js', '/editor.js', '/generate.js', '/roboflow.js', '/roboflow-api.js', '/workflow-phase-list.js', '/workflow-execution-state.js', '/inputGuard-review.js', '/app.js', '/dashboard-tabs.js', '/robot-controls.js', '/page-navigation.js']) {
         const response = await request(asset);
         assert.equal(response.status, 200, asset);
         assert.match(response.headers.get('content-type') || '', /javascript/, asset);

@@ -206,24 +206,24 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
     // administrator can still copy them with Save as. A workflow from a workspace file shows its path.
     const saveAsButton = document.querySelector('#workflowSaveAsButton');
     const source = document.querySelector('#workflowSource');
-    const securityFirewallSwitch = document.querySelector('#workflowSecurityFirewall');
-    const securityFirewallStatus = document.querySelector('#workflowSecurityFirewallStatus');
-    function showSecurityFirewall() {
-        if (!securityFirewallSwitch) return;
-        securityFirewallSwitch.checked = graph.securityFirewallEnabled !== false;
-        securityFirewallSwitch.disabled = !canAdmin || !graph.id;
-        securityFirewallStatus.textContent = securityFirewallSwitch.checked ? 'Checks user input before the robot starts.' : 'securityFirewall is disabled for this workflow.';
+    const inputGuardSwitch = document.querySelector('#workflowInputGuard');
+    const inputGuardStatus = document.querySelector('#workflowInputGuardStatus');
+    function showInputGuard() {
+        if (!inputGuardSwitch) return;
+        inputGuardSwitch.checked = graph.inputGuardEnabled !== false;
+        inputGuardSwitch.disabled = !canAdmin || !graph.id;
+        inputGuardStatus.textContent = inputGuardSwitch.checked ? 'Checks user input before the robot starts.' : 'Input Guard is disabled for this workflow.';
     }
-    if (securityFirewallSwitch) securityFirewallSwitch.onchange = async () => {
-        const enabled = securityFirewallSwitch.checked;
-        const confirmed = enabled || confirm('Disable securityFirewall for this workflow? Future runs can receive user text and files without securityFirewall checks for malware or prohibited content.');
-        if (!confirmed) { showSecurityFirewall(); return; }
-        securityFirewallSwitch.disabled = true;
+    if (inputGuardSwitch) inputGuardSwitch.onchange = async () => {
+        const enabled = inputGuardSwitch.checked;
+        const confirmed = enabled || confirm('Disable Input Guard for this workflow? Future runs can receive user text and files without Input Guard checks for malware or prohibited content.');
+        if (!confirmed) { showInputGuard(); return; }
+        inputGuardSwitch.disabled = true;
         try {
-            const result = await api(`api/roboflow/workflows/${graph.id}/securityFirewall`, { method: 'PUT', body: { enabled, confirmed } });
-            graph.securityFirewallEnabled = result.enabled;
+            const result = await api(`api/roboflow/workflows/${graph.id}/inputGuard`, { method: 'PUT', body: { enabled, confirmed } });
+            graph.inputGuardEnabled = result.enabled;
         } catch (error) { showError(error); }
-        finally { showSecurityFirewall(); }
+        finally { showInputGuard(); }
     };
     const fileLocation = document.querySelector('#flowLocation');
     const folderPicker = saveAsButton && initScheduleFolderPicker({ api, input: fileLocation, prefix: 'flow', relative: true,
@@ -766,7 +766,7 @@ export function createWorkflowEditor({ api, onClose = leaveEditor }) {
             source.hidden = !graph.source?.path;
             source.textContent = graph.source?.path ? `Source: ${graph.source.path}` : '';
         }
-        showSecurityFirewall();
+        showInputGuard();
         showTaskEditor(false); render();
         try { const result = await api('api/roboflow/skillsets'); catalog = result.skillsets; catalogLoaded = true; render(); if (result.diagnostics.length) message.textContent = result.diagnostics.map(item => item.message).join('\n'); } catch (error) { showError(error); }
         try { environments = (await api('api/roboflow/environments')).environments || []; renderTaskEditor(); } catch { environments = []; }

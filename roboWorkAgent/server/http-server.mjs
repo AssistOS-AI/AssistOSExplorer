@@ -19,7 +19,7 @@ async function readBody(req, maximum = 2 * 1024 * 1024) {
     return Buffer.concat(chunks);
 }
 
-export function createRoboWorkServer({ robots, opinions, runs, documents, environment, gui = null, terminal = null, internalToken,
+export function createRoboWorkServer({ robots, opinions, runs, environment, gui = null, terminal = null, internalToken,
     publicBasePath = '/base-agent-additional-server/roboWorkAgent/3001/', proxyHttp, proxyWebSocket }) {
     const operations = {
         robot_security_opinion: (value, response) => opinions.request(value, response),
@@ -31,10 +31,6 @@ export function createRoboWorkServer({ robots, opinions, runs, documents, enviro
         robot_git_credentials_status: value => robots.gitCredentialsStatus(value),
         robot_git_credentials_set: value => robots.gitCredentialsSet(value),
         robot_git_credentials_delete: value => robots.gitCredentialsDelete(value),
-        document_run: value => {
-            if (!documents) throw fail('DOCUMENT_UNAVAILABLE', 'Document reader unavailable', 503);
-            return documents.dispatch(value);
-        },
         run_start: value => runs.start(value), run_read: value => runs.read(value), run_input: value => runs.input(value),
         run_stop: value => runs.stop(value), run_list: value => runs.list(value), run_release: value => runs.release(value),
         environment_list: () => environment.list(),

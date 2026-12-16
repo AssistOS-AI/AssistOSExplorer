@@ -16,12 +16,6 @@ The dashboard requests `GET /api/robots?limit=10&offset=0` and follows `nextOffs
 The Robots tab includes a searchable Can run workflow selector for every authorized viewer. Selecting a workflow keeps only robots listed in its server-derived `compatibleRobotIds`, combined with name, login and coding-agent filters. The selection is stored in the `workflow` URL parameter and cleared by All workflows or Clear filters. Compatibility applies to every loaded batch without requesting all robot status or login data at once. Pending, failed or missing workflow metadata never falls back to showing all robots under an active selection; catalog failure offers retry. The catalog uses the existing authenticated workflow-list route and exposes no additional login or private-home data.
 
 
-### Protected document authority
-
-The direct, signed administrator principal can request a private document turn. User-delegated agent calls, ordinary tool relays and robot messages cannot issue grants. The controller binds each operation to its reviewed fixed graph, registration, generation, policy, source, service and arguments. Only the private controller holds its Ed25519 signing key. It uses independent AES-256-GCM channel keys with ScriptaHub and RoboWork. No key or plaintext grant belongs in a robot home, tool result, working folder or task log.
-
-The reservation is independent of the ordinary workflow firewall switch. A disabled or incomplete inspection cannot enroll a new protected book. Unrelated ordinary work retains its existing access. The protected route grants no publishing or repository rights.
-
 ### Robot execution authority
 
 Every RoboWork tool requires the exact AgentServer-verified RoboTeam identity acting for itself, without user delegation. Robot code receives no Ploinky environment copy or signing credential. Run callback capabilities authorize only the current run and the controller's bounded allowlist. Filesystem masks, a narrowed ALA host view, private procfs and private pasta networks prevent direct sibling-home and service-loopback access. Explicit loopback MCP endpoints on RoboTeam or RoboWork are unreachable; only a run's own GUI MCP port is forwarded. A workflow prompt can indirectly influence another robot. An administrator's plain RoboWork terminal can access every home.

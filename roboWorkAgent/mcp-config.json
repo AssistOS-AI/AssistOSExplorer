@@ -1,21 +1,6 @@
 {
   "tools": [
     {
-      "name": "document_run",
-      "description": "Internal signed document reader operation.",
-      "command": "node",
-      "args": ["tools/robowork.mjs", "document_run"],
-      "cwd": "/code",
-      "tags": ["internal"],
-      "timeoutMs": 110000,
-      "inputSchema": {
-        "type": "object",
-        "properties": { "payload": { "type": "string", "maxLength": 525000 } },
-        "required": ["payload"],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "robot_ensure",
       "description": "Internal robot runtime operation: robot_ensure.",
       "command": "node",

@@ -57,7 +57,7 @@ export async function probeAgentLifecycle({ client, workingFolder, onDiagnostic,
 }
 
 // These controller-only operations must never be reached via a skill, even through an agent alias.
-const reserved = new Set(['document_run', 'scriptahub_document_operation', 'workflow_intake_admit', 'securityfirewall_inspect_input']);
+const reserved = new Set(['workflow_intake_admit', 'inputguard_inspect_input', 'securityfirewall_inspect_input']);
 const reservedTool = tool => reserved.has(tool.trim().toLowerCase());
 export async function createPloinkyTaskContext({ context, robotId = null, robotName = null, workspaceRoot = null, lifecycleClient = null,
     env = process.env, onTask, createClient = null }) {

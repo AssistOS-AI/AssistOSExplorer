@@ -2,6 +2,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { WORKFLOW_ID_PATTERN } from './constants.mjs';
 import { ensureDirectory } from './storage.mjs';
+import { workflowIntakeProvider } from './inputGuard-state.mjs';
 import { WorkflowFiles } from './workflow-files.mjs';
 import { normalizeWorkflow, invalid, slugifyWorkflow, workflowCatalogEntry, workflowDefaultObjective, assertSavable } from './graph.mjs';
 export { normalizeWorkflow, slugifyWorkflow, workflowCatalogEntry };
@@ -115,8 +116,9 @@ export class WorkflowRegistry {
         if (!entry) return null;
         const previous = this.presentEntry(entry);
         if (input.revision !== previous.revision) throw conflict('workflow changed; reload before saving');
+        const provider = workflowIntakeProvider(input);
         const graph = normalizeWorkflow({ ...input, defaultObjective: editedObjective(input, previous),
-            securityFirewallInput: input.securityFirewallInput === undefined ? previous.securityFirewallInput : input.securityFirewallInput }, { id });
+            inputGuardInput: provider === undefined ? previous.inputGuardInput : provider }, { id });
         assertSavable(graph);
         const written = await this.files.write(entry, graph);
         if (written.error) throw invalid(written.error);

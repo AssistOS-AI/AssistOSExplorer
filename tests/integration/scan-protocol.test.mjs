@@ -1,3 +1,4 @@
+import { createPloinkyTaskContext } from '../../roboTeamAgent/copilot/src/lib/ploinky/ploinkyTaskContext.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -5,20 +6,20 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { importFromSibling } from '../helpers/sibling-roots.mjs';
-import { WorkflowSecurityFirewall } from '../../roboTeamAgent/server/roboflow/securityFirewall.mjs';
-import { requestV2, v2Directory, sealCore, validateContext } from '../../securityFirewallAgent/tools/scan-v2.mjs';
-import { writeScanResult } from '../../securityFirewallAgent/tools/scan-queue.mjs';
+import { WorkflowInputGuard } from '../../roboTeamAgent/server/roboflow/inputGuard.mjs';
+import { requestV2, v2Directory, sealCore, validateContext } from '../../inputGuardAgent/tools/scan-v2.mjs';
+import { writeScanResult } from '../../inputGuardAgent/tools/scan-queue.mjs';
 
 const hub = name => importFromSibling('ScriptaHubAgent', 'scriptahubAgent', name + '.mjs');
-const { inspectSubmission } = await hub('securityFirewall-scan');
+const { inspectSubmission } = await hub('inputGuard-scan');
 const { processQuarantine, writeQuarantineControl, decideQuarantine } = await hub('submission-quarantine');
 const { DashboardStore } = await hub('dashboard-store');
 const { sealRecord } = await hub('record-integrity');
 
 test('real submission contexts admit translation and librarian feedback with brief roles', async t => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'firewall-kinds-')));
-    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'e'.repeat(64);
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'input-guard-kinds-')));
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'e'.repeat(64);
     const previousKey = process.env.SCRIPTA_RECORD_KEY;
     process.env.SCRIPTA_RECORD_KEY = randomUUID();
     const store = new DashboardStore(dir);
@@ -26,11 +27,11 @@ test('real submission contexts admit translation and librarian feedback with bri
         store.close();
         if (previousKey === undefined) delete process.env.SCRIPTA_RECORD_KEY;
         else process.env.SCRIPTA_RECORD_KEY = previousKey;
-        if (previous === undefined) delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-        else process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous;
+        if (previous === undefined) delete process.env.INPUT_GUARD_ANALYSIS_ID;
+        else process.env.INPUT_GUARD_ANALYSIS_ID = previous;
         await fs.rm(dir, { recursive: true, force: true });
     });
-    const roots = { submissions: path.join(dir, 'scans'), input: path.join(dir, 'security-firewall-input') };
+    const roots = { submissions: path.join(dir, 'scans'), input: path.join(dir, 'input-guard-input') };
     const caller = 'agent:ScriptaHubAgent/scriptahubAgent';
     const lock = process.platform === 'linux' ? undefined : async (_dir, callback) => callback();
     const owner = { id: 'user:author', email: 'author@example.test' };
@@ -73,22 +74,22 @@ test('real submission contexts admit translation and librarian feedback with bri
 });
 
 test('both consumers negotiate a scanner generation and keep observations outside their decisions', async t => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'firewall-protocol-')));
-    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'input-guard-protocol-')));
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
     const secret = process.env.SCRIPTA_RECORD_KEY;
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'e'.repeat(64);
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'e'.repeat(64);
     process.env.SCRIPTA_RECORD_KEY = randomUUID();
     const store = new DashboardStore(dir);
     t.after(async () => {
         store.close();
-        if (previous === undefined) delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-        else process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous;
+        if (previous === undefined) delete process.env.INPUT_GUARD_ANALYSIS_ID;
+        else process.env.INPUT_GUARD_ANALYSIS_ID = previous;
         if (secret === undefined) delete process.env.SCRIPTA_RECORD_KEY;
         else process.env.SCRIPTA_RECORD_KEY = secret;
         await fs.rm(dir, { recursive: true, force: true });
     });
     const roots = { objectives: path.join(dir, 'objectives'), submissions: path.join(dir, 'submissions'),
-        input: path.join(dir, 'security-firewall-input') };
+        input: path.join(dir, 'input-guard-input') };
     const lock = process.platform === 'linux' ? undefined : async (_dir, callback) => callback();
     const calls = [];
     // Only the classifier is a fixture. The real server rechecks the staged manifest, identity and sealed result.
@@ -105,11 +106,11 @@ test('both consumers negotiate a scanner generation and keep observations outsid
     };
     const robot = 'agent:AchillesIDE/roboTeamAgent';
     const prepare = wire(robot, roots.objectives);
-    const firewall = new WorkflowSecurityFirewall({ file: path.join(dir, 'controller.sqlite') },
+    const guard = new WorkflowInputGuard({ file: path.join(dir, 'controller.sqlite') },
         (_agent, _tool, request) => prepare(request));
-    const reference = await firewall.quarantine('Translate a short text');
-    assert.equal((await firewall.inspectObjective(reference)).state, 'pending');
-    assert.deepEqual(await firewall.inspectObjective(reference), { state: 'passed', findings: [] });
+    const reference = await guard.quarantine('Translate a short text');
+    assert.equal((await guard.inspectObjective(reference)).state, 'pending');
+    assert.deepEqual(await guard.inspectObjective(reference), { state: 'passed', findings: [] });
     assert.equal(calls[0].context.sources[0].role, 'objective');
 
     const owner = { id: 'user:author', email: 'author@example.test' };
@@ -144,4 +145,50 @@ test('both consumers negotiate a scanner generation and keep observations outsid
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM changes').get().n, 1);
     await assert.rejects(decideQuarantine({ ...args, user: { id: 'user:admin', roles: ['admin'] },
         submissionId: id, decision: 'reject', reviewId: 'stale' }), { status: 409 });
+});
+
+test('callbacks reject reserved operations and untracked tasks before creating a client', async () => {
+    const clients = [];
+    const context = await createPloinkyTaskContext({ context: { workingDir: '/work' }, robotId: 'example',
+        createClient: async agent => {
+            clients.push(agent);
+            return { callToolWithoutWait: async () => ({ metadata: { taskId: 'known' } }),
+                getTaskStatus: async () => ({ status: 'running' }) };
+        } });
+    for (const tool of ['workflow_intake_admit', 'inputGuard_inspect_input', ' INPUTGUARD_INSPECT_INPUT ', 'securityFirewall_inspect_input']) {
+        await assert.rejects(context.dispatch({ path: '/agent-call', body: { agent: 'alias', tool } }), { statusCode: 403 });
+    }
+    await assert.rejects(context.dispatch({ path: '/task-status', body: { agent: 'other', taskId: 'unknown' } }));
+    await assert.rejects(context.dispatch({ path: '/task-started', body: { task: { agentName: 'other', taskId: 'unknown', toolName: 'forged' } } }));
+    assert.deepEqual(clients, []);
+    await context.dispatch({ path: '/agent-call', body: { agent: 'ordinary', tool: 'allowed' } });
+    assert.equal((await context.dispatch({ path: '/task-status', body: { agent: 'ordinary', taskId: 'known' } })).status, 'running');
+    await assert.rejects(context.dispatch({ path: '/task-status', body: { agent: 'alias', taskId: 'known' } }));
+    assert.deepEqual(clients, ['ordinary']);
+});
+
+test('the scanner and objective consumer preserve old pins and reject conflicting pins', async t => {
+    const keys = ['INPUT_GUARD_ANALYSIS_ID', 'SECURITY_FIREWALL_ANALYSIS_ID'];
+    for (const key of keys) {
+        const previous = process.env[key];
+        t.after(() => {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+        });
+    }
+    const { v2Policy } = await import('../../inputGuardAgent/tools/scan-v2.mjs');
+    const guard = new WorkflowInputGuard({ file: '/unused' }, async (agent, tool, input) => {
+        assert.equal(agent, 'inputGuardAgent');
+        assert.equal(tool, 'inputGuard_inspect_input');
+        assert.equal(input.action, 'describe');
+        return v2Policy();
+    });
+    guard.objective = async () => 'A garden book';
+    const id = randomUUID();
+    delete process.env.INPUT_GUARD_ANALYSIS_ID;
+    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'a'.repeat(64);
+    assert.equal((await guard.objectiveIdentity({ id })).identity.analysisId, 'a'.repeat(64));
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'b'.repeat(64);
+    assert.throws(v2Policy);
+    await assert.rejects(guard.objectiveIdentity({ id }));
 });

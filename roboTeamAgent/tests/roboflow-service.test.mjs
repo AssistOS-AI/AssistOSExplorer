@@ -177,16 +177,16 @@ test('runtime failures and errors outside response validation do not request res
 
 test('a pinned policy change invalidates both decisions and rechecks without downgrading the objective', async t => {
     const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
-    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
     t.after(() => {
-        if (previous === undefined) delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-        else process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous;
+        if (previous === undefined) delete process.env.INPUT_GUARD_ANALYSIS_ID;
+        else process.env.INPUT_GUARD_ANALYSIS_ID = previous;
     });
     const scans = [];
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'a'.repeat(64);
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, request) => {
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'a'.repeat(64);
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, request) => {
         if (request.action === 'describe') return describeScanPolicy({
-            revision: 'technical-editorial-v1', analysisId: process.env.SECURITY_FIREWALL_ANALYSIS_ID,
+            revision: 'technical-editorial-v1', analysisId: process.env.INPUT_GUARD_ANALYSIS_ID,
         });
         if (request.action !== 'prepare') return { ok: true };
         scans.push(request.contractVersion);
@@ -197,28 +197,28 @@ test('a pinned policy change invalidates both decisions and rechecks without dow
     await f.service.createWorkflow(graph());
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'A new book', untrustedObjective: true });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
-    const review = async () => (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    const review = async () => (await f.service.getFlow(flow.id, { includeInputGuardContext: true })).inputGuardReview;
     const old = await review();
     assert.ok(old.reviewId);
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'b'.repeat(64);
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'b'.repeat(64);
     for (const decision of ['approve', 'reject']) {
-        await assert.rejects(f.service.reviewSecurityFirewall(flow.id, decision, 'admin', old.reviewId), { statusCode: 409 });
+        await assert.rejects(f.service.reviewInputGuard(flow.id, decision, 'admin', old.reviewId), { statusCode: 409 });
     }
     assert.equal((await review()).recheckRequired, true);
-    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+    await f.service.reviewInputGuard(flow.id, 'recheck', 'admin');
     const next = await review();
     assert.ok(next.reviewId && next.reviewId !== old.reviewId);
     assert.deepEqual(scans, [2, 2]);
     // An interruption can leave an approved review durable before dispatch resumes.
-    await f.service.store.update(flow.id, current => { current.securityFirewallReview.status = 'approved'; });
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'c'.repeat(64);
+    await f.service.store.update(flow.id, current => { current.inputGuardReview.status = 'approved'; });
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'c'.repeat(64);
     await f.service.resumeFlow(flow.id);
     const retried = await review();
     assert.equal(retried.status, 'pending');
     assert.ok(retried.reviewId && retried.reviewId !== next.reviewId);
     assert.deepEqual(scans, [2, 2, 2]);
-    delete process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+    delete process.env.INPUT_GUARD_ANALYSIS_ID;
+    await f.service.reviewInputGuard(flow.id, 'recheck', 'admin');
     assert.equal((await f.service.store.get(flow.id)).status, 'paused');
     assert.deepEqual(scans, [2, 2, 2]);
     assert.equal(f.started.length, 0);
@@ -326,7 +326,7 @@ test('cycles create distinct tasks, preserve only final response history and bra
     assert.equal(completed.status, 'completed'); assert.equal(completed.result, 'Accepted');
     assert.deepEqual(completed.instances.map(instance => instance.taskId), ['a', 'b', 'a', 'c']);
     const tables = f.service.database.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name).sort();
-    assert.deepEqual(tables, ['task_instances', 'workflow_runs', 'workflow_schedules', 'workflow_security_firewall_disabled']);
+    assert.deepEqual(tables, ['task_instances', 'workflow_input_guard_disabled', 'workflow_runs', 'workflow_schedules']);
     const stored = f.service.database.db.prepare('SELECT record FROM task_instances').all().map(row => row.record).join();
     assert.ok(!stored.includes('Revised')); assert.ok(!stored.includes('SECRET INTERMEDIATE'));
 });
@@ -549,12 +549,12 @@ test('Markdown child plans run in order, pass prior results and follow the saved
 test('a delegated workflow runs its declared input provider before dispatching its robot', async t => {
     let response = { state: 'unavailable' };
     const calls = [];
-    const f = await fixture(t, { securityFirewallCall: async (...args) => {
+    const f = await fixture(t, { inputGuardCall: async (...args) => {
         calls.push(args);
         return response;
     } });
     await f.service.createWorkflow({ id: 'child', name: 'Child', description: 'Child workflow', entryTaskId: 'one',
-        tasks: [task('one')], edges: [], securityFirewallInput: { agent: 'inputAgent', queue: 'child' } });
+        tasks: [task('one')], edges: [], inputGuardInput: { agent: 'inputAgent', queue: 'child' } });
     await f.service.createWorkflow({ id: 'parent', name: 'Parent', description: 'Parent workflow', entryTaskId: 'creator',
         tasks: [task('creator', { creator: true }), task('end')],
         edges: [{ id: 'delegate', sourceTaskId: 'creator', targetTaskId: 'run-workflows' }, { id: 'after', sourceTaskId: 'run-workflows', targetTaskId: 'end' }] });
@@ -564,7 +564,7 @@ test('a delegated workflow runs its declared input provider before dispatching i
     const waiting = await f.service.getFlow(childId);
     assert.equal(waiting.status, 'paused');
     assert.equal(waiting.instances[0].taskId, waiting.graph.entryTaskId);
-    assert.equal(waiting.graph.tasks[0].kind, 'securityFirewall');
+    assert.equal(waiting.graph.tasks[0].kind, 'inputGuard');
     const expectedCall = ['inputAgent', 'workflow_intake_admit', { workflowId: 'child', queue: 'child', inspect: true }];
     assert.deepEqual(calls, [expectedCall]);
     assert.equal(f.started.length, 1);
@@ -1578,14 +1578,14 @@ test('robot execution history includes successful workflow phases and manual con
     assert.equal(result.entries[1].state, 'completed');
 });
 
-test('securityFirewall polls the same objective scan and a user pause prevents dispatch', async t => {
+test('Input Guard polls the same objective scan and a user pause prevents dispatch', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'Review the introductory chapter';
     const digest = createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex');
     const calls = [];
     const firstPoll = Promise.withResolvers();
     let passed = false;
-    const f = await fixture(t, { securityFirewallPollMs: 5, securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardPollMs: 5, inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'discard') return { ok: true };
         assert.equal(input.action, 'prepare');
         calls.push(input.id);
@@ -1609,13 +1609,13 @@ test('securityFirewall polls the same objective scan and a user pause prevents d
 
 test('termination retains a busy objective scan and retries its original identity after the pin changes', async t => {
     const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
-    const prior = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
+    const prior = process.env.INPUT_GUARD_ANALYSIS_ID;
     const analysisId = 'a'.repeat(64);
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = analysisId;
-    t.after(() => prior === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = prior);
+    process.env.INPUT_GUARD_ANALYSIS_ID = analysisId;
+    t.after(() => prior === undefined ? delete process.env.INPUT_GUARD_ANALYSIS_ID : process.env.INPUT_GUARD_ANALYSIS_ID = prior);
     const calls = [];
     let busy = true;
-    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardPollMs: 60000, inputGuardCall: async (_agent, _tool, input) => {
         calls.push(input);
         if (input.action === 'describe') return describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
         if (input.action === 'prepare') return sealScanResult(input.identity, { state: 'pending', findings: [], pendingChecks: [] });
@@ -1626,11 +1626,11 @@ test('termination retains a busy objective scan and retries its original identit
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Private objective', untrustedObjective: true });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     const saved = await f.service.store.get(flow.id);
-    assert.ok(f.service.securityFirewallPolls.has(flow.id));
+    assert.ok(f.service.inputGuardPolls.has(flow.id));
     const reference = saved.quarantine.scanReferences[0];
     assert.equal(reference.identity.analysisId, analysisId);
     await f.service.pauseFlow(flow.id);
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'b'.repeat(64);
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'b'.repeat(64);
     await f.service.terminateFlow(flow.id);
     assert.deepEqual((await f.service.store.get(flow.id)).quarantine.scanReferences, [reference]);
     await assert.rejects(fs.access(path.join(f.root, 'quarantine', reference.id)));
@@ -1645,7 +1645,7 @@ test('termination retains a busy objective scan and retries its original identit
 test('termination of a pre-upgrade v2 objective retries its saved hash without the original file', async t => {
     const calls = [];
     let busy = true;
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'discard') { calls.push(input); return { ok: !busy }; }
         throw Error('Scanner unavailable');
     } });
@@ -1671,12 +1671,12 @@ test('termination of a pre-upgrade v2 objective retries its saved hash without t
 
 test('a resumed legacy v2 objective keeps its mixed-version cleanup until termination', async t => {
     const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
-    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-    t.after(() => previous === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous);
-    const analysisId = process.env.SECURITY_FIREWALL_ANALYSIS_ID = 'c'.repeat(64);
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
+    t.after(() => previous === undefined ? delete process.env.INPUT_GUARD_ANALYSIS_ID : process.env.INPUT_GUARD_ANALYSIS_ID = previous);
+    const analysisId = process.env.INPUT_GUARD_ANALYSIS_ID = 'c'.repeat(64);
     const discarded = [];
     let offline = true;
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (offline) throw Error('Scanner unavailable');
         if (input.action === 'describe') return describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
         if (input.action === 'prepare') return sealScanResult(input.identity, { state: 'passed', findings: [], pendingChecks: [] });
@@ -1699,14 +1699,14 @@ test('a resumed legacy v2 objective keeps its mixed-version cleanup until termin
 
 test('a failed prepare after a pin change cannot hide an older v2 scan from termination', async t => {
     const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
-    const previous = process.env.SECURITY_FIREWALL_ANALYSIS_ID;
-    t.after(() => previous === undefined ? delete process.env.SECURITY_FIREWALL_ANALYSIS_ID : process.env.SECURITY_FIREWALL_ANALYSIS_ID = previous);
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
+    t.after(() => previous === undefined ? delete process.env.INPUT_GUARD_ANALYSIS_ID : process.env.INPUT_GUARD_ANALYSIS_ID = previous);
     const old = 'a'.repeat(64), next = 'b'.repeat(64);
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = old;
+    process.env.INPUT_GUARD_ANALYSIS_ID = old;
     const prepares = [], discards = [];
-    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardPollMs: 60000, inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'describe') return describeScanPolicy({
-            revision: 'technical-editorial-v1', analysisId: process.env.SECURITY_FIREWALL_ANALYSIS_ID,
+            revision: 'technical-editorial-v1', analysisId: process.env.INPUT_GUARD_ANALYSIS_ID,
         });
         if (input.action === 'prepare') {
             prepares.push(input.identity.analysisId);
@@ -1722,7 +1722,7 @@ test('a failed prepare after a pin change cannot hide an older v2 scan from term
     await f.service.pauseFlow(flow.id);
     // Simulate the durable snapshot written before the scanner stored flow references.
     await f.service.store.update(flow.id, current => { delete current.quarantine.scanReferences; });
-    process.env.SECURITY_FIREWALL_ANALYSIS_ID = next;
+    process.env.INPUT_GUARD_ANALYSIS_ID = next;
     await f.service.resumeFlow(flow.id);
     assert.deepEqual(prepares, [old, next]);
     assert.deepEqual(discards, []);
@@ -1740,7 +1740,7 @@ test('a failed prepare after a pin change cannot hide an older v2 scan from term
 
 test('termination discards a legacy objective by id without an active poll', async t => {
     const calls = [];
-    const f = await fixture(t, { securityFirewallPollMs: 60000, securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardPollMs: 60000, inputGuardCall: async (_agent, _tool, input) => {
         calls.push(input);
         if (input.action === 'prepare') return { id: input.id, state: 'pending' };
         if (input.action === 'discard') return { ok: true };
@@ -1752,25 +1752,25 @@ test('termination discards a legacy objective by id without an active poll', asy
     await f.service.pauseFlow(flow.id);
     await f.service.store.update(flow.id, current => { delete current.quarantine.scanReferences; });
     const id = (await f.service.store.get(flow.id)).quarantine.id;
-    clearTimeout(f.service.securityFirewallPolls.get(flow.id));
-    f.service.securityFirewallPolls.delete(flow.id);
+    clearTimeout(f.service.inputGuardPolls.get(flow.id));
+    f.service.inputGuardPolls.delete(flow.id);
     await f.service.terminateFlow(flow.id);
     assert.deepEqual(calls.filter(call => call.action === 'discard'), [{ action: 'discard', id }]);
     assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
 });
 
-test('securityFirewall inspects the exact quarantined objective before any robot receives it', async t => {
+test('Input Guard inspects the exact quarantined objective before any robot receives it', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'Private submitted workflow text';
     let resolveScan;
     const pending = new Promise(resolve => { resolveScan = resolve; });
     let inspected;
     const inspectedPromise = new Promise(resolve => { inspected = resolve; });
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'prepare') {
             assert.equal(input.fields.objective, objective);
-            assert.equal(_agent, 'securityFirewallAgent');
-            assert.equal(_tool, 'securityFirewall_inspect_input');
+            assert.equal(_agent, 'inputGuardAgent');
+            assert.equal(_tool, 'inputGuard_inspect_input');
             return { id: input.id };
         }
         if (input.action === 'inspect') {
@@ -1785,7 +1785,7 @@ test('securityFirewall inspects the exact quarantined objective before any robot
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
     await inspectedPromise;
     try {
-        assert.equal(flow.graph.tasks[0].name, 'securityFirewall');
+        assert.equal(flow.graph.tasks[0].name, 'Input Guard');
         assert.equal(f.started.length, 0);
         const snapshot = await f.service.store.get(flow.id);
         assert.equal(JSON.stringify(snapshot).includes(objective), false);
@@ -1797,24 +1797,24 @@ test('securityFirewall inspects the exact quarantined objective before any robot
     assert.deepEqual(progressed.instances.map(item => item.state), ['completed', 'queued']);
 });
 
-test('securityFirewall policy defaults to enabled and requires an explicit confirmation to disable it', async t => {
-    const f = await fixture(t, { securityFirewallCall: async () => { throw Error('Disabled securityFirewall was called'); } });
+test('Input Guard policy defaults to enabled and requires an explicit confirmation to disable it', async t => {
+    const f = await fixture(t, { inputGuardCall: async () => { throw Error('Disabled Input Guard was called'); } });
     await f.service.createWorkflow(graph());
-    assert.equal(f.service.securityFirewall.enabled('example'), true);
-    assert.throws(() => f.service.securityFirewall.configure('example', { enabled: false }, 'admin'), /Confirm/);
-    f.service.securityFirewall.configure('example', { enabled: false, confirmed: true }, 'admin');
-    const objective = 'Private disabled-securityFirewall request';
+    assert.equal(f.service.inputGuard.enabled('example'), true);
+    assert.throws(() => f.service.inputGuard.configure('example', { enabled: false }, 'admin'), /Confirm/);
+    f.service.inputGuard.configure('example', { enabled: false, confirmed: true }, 'admin');
+    const objective = 'Private request with Input Guard disabled';
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     assert.equal(f.started.length, 1);
     assert.equal(JSON.stringify(await f.service.store.get(flow.id)).includes(objective), false);
-    assert.equal((await f.service.getFlow(flow.id)).securityFirewallEnabled, false);
+    assert.equal((await f.service.getFlow(flow.id)).inputGuardEnabled, false);
 });
 
-test('securityFirewall records deferred queue items across cursors and still dispatches the workflow', async t => {
+test('Input Guard records deferred queue items across cursors and still dispatches the workflow', async t => {
     const calls = [];
     const cursors = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', undefined];
-    const f = await fixture(t, { securityFirewallCall: async (agent, tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (agent, tool, input) => {
         assert.equal(agent, 'scriptahubAgent');
         assert.equal(tool, 'workflow_intake_admit');
         const index = calls.push(input.after) - 1;
@@ -1825,23 +1825,23 @@ test('securityFirewall records deferred queue items across cursors and still dis
                 : index === 1 ? [{ submissionId: cursors[1], state: 'review', title: 'Review title',
                     findings: [{ field: 'titles', message: 'Inconclusive classification' }] }] : [] };
     } });
-    const securityFirewallInput = { agent: 'scriptahubAgent', queue: 'add-books' };
-    const created = await f.service.createWorkflow({ ...graph(), securityFirewallInput });
-    assert.deepEqual(created.securityFirewallInput, securityFirewallInput);
+    const inputGuardInput = { agent: 'scriptahubAgent', queue: 'add-books' };
+    const created = await f.service.createWorkflow({ ...graph(), inputGuardInput });
+    assert.deepEqual(created.inputGuardInput, inputGuardInput);
     const edited = await f.service.updateWorkflow(created.id, { ...graph(), revision: created.revision });
-    assert.deepEqual(edited.securityFirewallInput, securityFirewallInput);
+    assert.deepEqual(edited.inputGuardInput, inputGuardInput);
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Process admitted books' });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     assert.deepEqual(calls, [undefined, ...cursors.slice(0, 2)]);
     const { instances } = await f.service.getFlow(flow.id);
     assert.equal(instances[0].state, 'completed');
-    assert.equal(instances[0].securityFirewallDeferred, 3);
-    assert.equal(instances[0].securityFirewallAwaitingReview, 3);
-    assert.equal(instances[0].securityFirewallRejected, 1);
-    const { firewallSummaries } = await import('../server/roboflow/securityFirewall-report.mjs');
+    assert.equal(instances[0].inputGuardDeferred, 3);
+    assert.equal(instances[0].inputGuardAwaitingReview, 3);
+    assert.equal(instances[0].inputGuardRejected, 1);
+    const { inputGuardSummaries } = await import('../server/roboflow/inputGuard-report.mjs');
     const stored = await f.service.store.get(flow.id);
-    assert.doesNotMatch(JSON.stringify(stored.securityFirewallIntakeReviewItems), /one[.]pdf|two[.]pdf|Review title/);
-    const report = admin => firewallSummaries(stored, instances[0], admin);
+    assert.doesNotMatch(JSON.stringify(stored.inputGuardIntakeReviewItems), /one[.]pdf|two[.]pdf|Review title/);
+    const report = admin => inputGuardSummaries(stored, instances[0], admin);
     assert.doesNotMatch(JSON.stringify(await report(false)), /one.pdf|Review title/);
     const { summaries } = await report(true);
     assert.ok(summaries.every(item => item.plainText));
@@ -1851,10 +1851,10 @@ test('securityFirewall records deferred queue items across cursors and still dis
     assert.equal(f.started.length, 1);
 });
 
-test('securityFirewall review excerpts are private, digest-bound and cleared when terminating', async t => {
+test('Input Guard review excerpts are private, digest-bound and cleared when terminating', async t => {
     const objective = 'Private text including <em>flagged wording</em>';
     const { createHash } = await import('node:crypto');
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         const { action } = input;
         if (action === 'prepare') return { id: input.id };
         if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence',
@@ -1868,35 +1868,35 @@ test('securityFirewall review excerpts are private, digest-bound and cleared whe
     const stored = await f.service.store.get(flow.id);
     assert.equal(stored.status, 'paused');
     assert.ok(!JSON.stringify(stored).includes(objective));
-    const review = async () => (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    const review = async () => (await f.service.getFlow(flow.id, { includeInputGuardContext: true })).inputGuardReview;
     assert.deepEqual((await review()).excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
     for (const view of [await f.service.getFlow(flow.id), ...(await f.service.listFlows())]) {
-        assert.equal(view.securityFirewallReview.excerpts, undefined);
-        assert.equal(view.securityFirewallReviewRanges, undefined);
+        assert.equal(view.inputGuardReview.excerpts, undefined);
+        assert.equal(view.inputGuardReviewRanges, undefined);
         assert.equal(view.quarantine, undefined);
     }
     const filename = path.join(f.root, 'quarantine', stored.quarantine.id);
     await fs.writeFile(filename, 'Changed content');
     assert.equal((await review()).excerpts, undefined);
-    const firewall = f.service.securityFirewall;
-    const discard = firewall.discard.bind(firewall);
-    firewall.discard = async () => { throw Object.assign(Error('Try again'), { code: 'EBUSY' }); };
+    const guard = f.service.inputGuard;
+    const discard = guard.discard.bind(guard);
+    guard.discard = async () => { throw Object.assign(Error('Try again'), { code: 'EBUSY' }); };
     await f.service.terminateFlow(flow.id);
     assert.deepEqual((await f.service.store.get(flow.id)).quarantine, stored.quarantine);
     assert.equal((await review()).status, 'cancelled');
     assert.equal((await review()).excerpts, undefined);
-    assert.equal((await f.service.store.get(flow.id)).securityFirewallReviewRanges, undefined);
-    firewall.discard = discard;
+    assert.equal((await f.service.store.get(flow.id)).inputGuardReviewRanges, undefined);
+    guard.discard = discard;
     await f.service.terminateFlow(flow.id);
     await assert.rejects(fs.stat(filename), { code: 'ENOENT' });
     assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
     assert.equal(f.started.length, 0);
 });
 
-test('securityFirewall shows the quarantined objective only to admins when a classifier gives no range', async t => {
+test('Input Guard shows the quarantined objective only to admins when a classifier gives no range', async t => {
     const objective = 'Private text including <em>user markup</em>';
     const { createHash } = await import('node:crypto');
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         const { action } = input;
         if (action === 'prepare') return { id: input.id };
         if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'classification-uncertain' }],
@@ -1906,31 +1906,39 @@ test('securityFirewall shows the quarantined objective only to admins when a cla
     await f.service.createWorkflow(graph());
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
-    const adminView = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
-    assert.equal(adminView.securityFirewallReview.objective, objective);
-    assert.deepEqual(adminView.securityFirewallReview.excerpts, []);
-    assert.equal((await f.service.getFlow(flow.id)).securityFirewallReview.objective, undefined);
-    assert.equal((await f.service.store.get(flow.id)).securityFirewallReview.objective, undefined);
+    const adminView = await f.service.getFlow(flow.id, { includeInputGuardContext: true });
+    assert.equal(adminView.inputGuardReview.objective, objective);
+    assert.deepEqual(adminView.inputGuardReview.excerpts, []);
+    assert.equal((await f.service.getFlow(flow.id)).inputGuardReview.objective, undefined);
+    assert.equal((await f.service.store.get(flow.id)).inputGuardReview.objective, undefined);
     await fs.writeFile(path.join(f.root, 'quarantine', (await f.service.store.get(flow.id)).quarantine.id), 'Changed content');
-    assert.equal((await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview.objective, undefined);
-    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin'));
+    assert.equal((await f.service.getFlow(flow.id, { includeInputGuardContext: true })).inputGuardReview.objective, undefined);
+    await assert.rejects(() => f.service.reviewInputGuard(flow.id, 'approve', 'admin'));
 });
 
-test('securityFirewall preserves administrator overrides stored before the rename', async t => {
+test('Input Guard preserves administrator overrides stored before the rename', async t => {
     const f = await fixture(t);
     f.service.database.db.exec(`CREATE TABLE workflow_watchdog_disabled (
         workflow_id TEXT PRIMARY KEY, actor TEXT NOT NULL, changed_at TEXT NOT NULL);
-        INSERT INTO workflow_watchdog_disabled VALUES ('example', 'admin', '2026-12-11T00:00:00Z');`);
+        INSERT INTO workflow_watchdog_disabled VALUES ('example', 'admin', '2026-12-11T00:00:00Z');
+        CREATE TABLE workflow_security_firewall_disabled (
+            workflow_id TEXT PRIMARY KEY, actor TEXT NOT NULL, changed_at TEXT NOT NULL);
+        INSERT INTO workflow_security_firewall_disabled VALUES ('book', 'operator', '2026-12-14T00:00:00Z');`);
     f.service.database.close();
-    assert.equal(f.service.securityFirewall.enabled('example'), false);
-    assert.equal(f.service.database.db.prepare("SELECT actor FROM workflow_security_firewall_disabled WHERE workflow_id='example'").get().actor, 'admin');
+    assert.equal(f.service.inputGuard.enabled('book'), false);
+    assert.equal(f.service.database.db.prepare("SELECT actor FROM workflow_input_guard_disabled WHERE workflow_id='book'").get().actor, 'operator');
+    f.service.inputGuard.configure('book', { enabled: true }, 'operator');
+    f.service.database.close();
+    assert.equal(f.service.inputGuard.enabled('example'), false);
+    assert.equal(f.service.database.db.prepare("SELECT actor FROM workflow_input_guard_disabled WHERE workflow_id='example'").get().actor, 'admin');
     assert.equal(f.service.database.db.prepare("SELECT name FROM sqlite_schema WHERE name='workflow_watchdog_disabled'").get(), undefined);
+    assert.equal(f.service.inputGuard.enabled('book'), true);
 });
 
 test('a pending review can continue from a workflow snapshot saved before the rename', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'Private text containing an editorial signal';
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'prepare') return { id: input.id };
         if (input.action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence' }],
             digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
@@ -1940,13 +1948,13 @@ test('a pending review can continue from a workflow snapshot saved before the re
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     const stored = await f.service.store.get(flow.id);
-    stored.watchdogReview = stored.securityFirewallReview;
+    stored.watchdogReview = stored.inputGuardReview;
     delete stored.watchdogReview.reviewId;
     delete stored.watchdogReview.version;
     delete stored.watchdogReview.resultDigest;
-    stored.watchdogEnabled = stored.securityFirewallEnabled;
-    delete stored.securityFirewallReview;
-    delete stored.securityFirewallEnabled;
+    stored.watchdogEnabled = stored.inputGuardEnabled;
+    delete stored.inputGuardReview;
+    delete stored.inputGuardEnabled;
     stored.graph.entryTaskId = 'roboflow-watchdog';
     Object.assign(stored.graph.tasks[0], { id: 'roboflow-watchdog', kind: 'watchdog', name: 'Watchdog' });
     Object.assign(stored.graph.edges[0], { id: 'roboflow-watchdog-pass', sourceTaskId: 'roboflow-watchdog' });
@@ -1954,27 +1962,27 @@ test('a pending review can continue from a workflow snapshot saved before the re
     f.service.database.transaction(() => f.service.store.saveSync(stored));
     const pending = await f.service.getFlow(flow.id);
     assert.equal(pending.status, 'paused');
-    assert.equal(pending.securityFirewallReview.status, 'pending');
-    assert.equal(pending.graph.entryTaskId, 'roboflow-security-firewall');
+    assert.equal(pending.inputGuardReview.status, 'pending');
+    assert.equal(pending.graph.entryTaskId, '_roboflow-input-guard');
     assert.equal(pending.instances[0].id, stored.instances[0].id);
     assert.equal(f.started.length, 0);
-    await assert.rejects(() => f.service.resumeFlow(flow.id), /securityFirewall review/);
-    const legacy = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
-    assert.equal(legacy.securityFirewallReview.recheckRequired, true);
+    await assert.rejects(() => f.service.resumeFlow(flow.id), /Input Guard review/);
+    const legacy = await f.service.getFlow(flow.id, { includeInputGuardContext: true });
+    assert.equal(legacy.inputGuardReview.recheckRequired, true);
     assert.equal((await f.service.store.get(flow.id)).revision, pending.revision);
-    await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
-    const review = (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview;
+    await f.service.reviewInputGuard(flow.id, 'recheck', 'admin');
+    const review = (await f.service.getFlow(flow.id, { includeInputGuardContext: true })).inputGuardReview;
     assert.ok(review.reviewId);
-    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin'), { statusCode: 409 });
-    await f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin', review.reviewId);
+    await assert.rejects(() => f.service.reviewInputGuard(flow.id, 'recheck', 'admin'), { statusCode: 409 });
+    await f.service.reviewInputGuard(flow.id, 'approve', 'admin', review.reviewId);
     assert.equal(f.started.length, 1);
-    await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, 'approve', 'admin', review.reviewId), { statusCode: 409 });
+    await assert.rejects(() => f.service.reviewInputGuard(flow.id, 'approve', 'admin', review.reviewId), { statusCode: 409 });
 });
 
 test('objective review decisions require the current binding and intact bytes', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'An objective requiring editorial review';
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'prepare') return { id: input.id };
         if (input.action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence' }],
             digest: createHash('sha256').update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
@@ -1985,21 +1993,21 @@ test('objective review decisions require the current binding and intact bytes', 
         const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
         while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
         const before = await f.service.store.get(flow.id);
-        const binding = (await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true })).securityFirewallReview.reviewId;
+        const binding = (await f.service.getFlow(flow.id, { includeInputGuardContext: true })).inputGuardReview.reviewId;
         for (const invalidBinding of [undefined, 'wrong']) {
-            await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', invalidBinding), { statusCode: 409 });
-            assert.deepEqual((await f.service.store.get(flow.id)).securityFirewallReview, before.securityFirewallReview);
+            await assert.rejects(() => f.service.reviewInputGuard(flow.id, decision, 'admin', invalidBinding), { statusCode: 409 });
+            assert.deepEqual((await f.service.store.get(flow.id)).inputGuardReview, before.inputGuardReview);
         }
-        assert.equal((await f.service.getFlow(flow.id)).securityFirewallReview.reviewId, undefined);
-        assert.equal((await f.service.listFlows()).find(item => item.id === flow.id).securityFirewallReview.reviewId, undefined);
+        assert.equal((await f.service.getFlow(flow.id)).inputGuardReview.reviewId, undefined);
+        assert.equal((await f.service.listFlows()).find(item => item.id === flow.id).inputGuardReview.reviewId, undefined);
         const filename = path.join(f.root, 'quarantine', before.quarantine.id);
         await fs.writeFile(filename, 'Changed objective');
-        await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding), { statusCode: 409 });
-        assert.deepEqual((await f.service.store.get(flow.id)).securityFirewallReview, before.securityFirewallReview);
+        await assert.rejects(() => f.service.reviewInputGuard(flow.id, decision, 'admin', binding), { statusCode: 409 });
+        assert.deepEqual((await f.service.store.get(flow.id)).inputGuardReview, before.inputGuardReview);
         await fs.writeFile(filename, objective);
-        await f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding);
-        assert.equal((await f.service.store.get(flow.id)).securityFirewallReview.status, decision === 'approve' ? 'approved' : 'rejected');
-        await assert.rejects(() => f.service.reviewSecurityFirewall(flow.id, decision, 'admin', binding), { statusCode: 409 });
+        await f.service.reviewInputGuard(flow.id, decision, 'admin', binding);
+        assert.equal((await f.service.store.get(flow.id)).inputGuardReview.status, decision === 'approve' ? 'approved' : 'rejected');
+        await assert.rejects(() => f.service.reviewInputGuard(flow.id, decision, 'admin', binding), { statusCode: 409 });
     }
 });
 
@@ -2007,7 +2015,7 @@ test('legacy unbound reviews recover through a fresh objective scan', async t =>
     const { createHash } = await import('node:crypto');
     const objective = 'Legacy review objective';
     let outcome = 'review';
-    const f = await fixture(t, { securityFirewallCall: async (_agent, _tool, input) => {
+    const f = await fixture(t, { inputGuardCall: async (_agent, _tool, input) => {
         if (input.action === 'prepare') return { id: input.id };
         if (input.action === 'inspect') {
             if (outcome === 'unavailable') throw Error('offline');
@@ -2023,24 +2031,24 @@ test('legacy unbound reviews recover through a fresh objective scan', async t =>
         const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective, untrustedObjective: true });
         while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
         await f.service.store.update(flow.id, current => {
-            current.securityFirewallReview.status = legacy;
-            delete current.securityFirewallReview.reviewId;
-            delete current.securityFirewallReview.version;
-            delete current.securityFirewallReview.resultDigest;
+            current.inputGuardReview.status = legacy;
+            delete current.inputGuardReview.reviewId;
+            delete current.inputGuardReview.version;
+            delete current.inputGuardReview.resultDigest;
         });
         outcome = scan;
         const count = f.started.length;
         if (legacy === 'pending') {
-            const view = await f.service.getFlow(flow.id, { includeSecurityFirewallContext: true });
-            assert.equal(view.securityFirewallReview.recheckRequired, true);
+            const view = await f.service.getFlow(flow.id, { includeInputGuardContext: true });
+            assert.equal(view.inputGuardReview.recheckRequired, true);
             assert.equal(await fs.readFile(path.join(f.root, 'quarantine', (await f.service.store.get(flow.id)).quarantine.id), 'utf8'), objective);
-            await f.service.reviewSecurityFirewall(flow.id, 'recheck', 'admin');
+            await f.service.reviewInputGuard(flow.id, 'recheck', 'admin');
         } else await f.service.resumeFlow(flow.id);
         while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
         const after = await f.service.store.get(flow.id);
         if (scan === 'review') {
-            assert.equal(after.securityFirewallReview.status, 'pending');
-            assert.ok(after.securityFirewallReview.reviewId);
+            assert.equal(after.inputGuardReview.status, 'pending');
+            assert.ok(after.inputGuardReview.reviewId);
             assert.equal(f.started.length, count);
         } else if (scan === 'passed') assert.equal(f.started.length, count + 1);
         else {
@@ -2048,4 +2056,49 @@ test('legacy unbound reviews recover through a fresh objective scan', async t =>
             assert.equal(after.status, scan === 'rejected' ? 'failed' : 'paused');
         }
     }
+});
+
+test('Input Guard restores a private review and deferred counts without changing its decision identity', async t => {
+    const f = await fixture(t);
+    const provider = { agent: 'scriptahubAgent', queue: 'add-books' };
+    const prior = 'roboflow-security-firewall';
+    assert.doesNotThrow(() => normalizeWorkflow({ ...graph(), tasks: [...graph().tasks, task('roboflow-input-guard')] }));
+    assert.throws(() => normalizeWorkflow({ ...graph(), tasks: [...graph().tasks, task('_roboflow-input-guard')] }));
+    const old = {
+        id: 'legacy', status: 'paused', revision: 3, securityFirewallInput: provider, securityFirewallEnabled: true,
+        securityFirewallReview: { reviewId: 'private-id', status: 'pending', instanceId: 'existing-step' },
+        securityFirewallReviewRanges: [{ start: 5, end: 15 }],
+        securityFirewallIntakeReviewItems: [{ id: 'private-item' }],
+        graph: { ...graph(), entryTaskId: prior, securityFirewallInput: provider, layout: { [prior]: { x: 1, y: 2 } } },
+        instances: [{ id: 'existing-step', taskId: prior, sequence: 0, securityFirewallDeferred: 2,
+            securityFirewallAwaitingReview: 3, securityFirewallRejected: 1 }],
+    };
+    // Both names were valid user-defined IDs before this upgrade.
+    old.graph.tasks.push(task('roboflow-input-guard'));
+    old.graph.edges.push({ id: 'roboflow-input-guard-pass', sourceTaskId: 'b', targetTaskId: 'roboflow-input-guard' });
+    old.graph.tasks.unshift({ id: prior, name: 'securityFirewall', kind: 'securityFirewall' });
+    old.graph.edges.unshift({ id: prior + '-pass', sourceTaskId: prior, targetTaskId: 'a' });
+    f.service.database.transaction(() => f.service.store.saveSync(old));
+    const restored = await f.service.store.get(old.id);
+    assert.deepEqual(normalizeWorkflow({ ...graph(), securityFirewallInput: provider }).inputGuardInput, provider);
+    assert.equal(restored.graph.tasks.at(-1).id, 'roboflow-input-guard');
+    assert.equal(restored.graph.edges.at(-1).targetTaskId, 'roboflow-input-guard');
+    assert.equal(new Set(restored.graph.tasks.map(task => task.id)).size, restored.graph.tasks.length);
+    assert.equal(new Set(restored.graph.edges.map(edge => edge.id)).size, restored.graph.edges.length);
+    assert.deepEqual(restored.inputGuardInput, provider);
+    assert.deepEqual(restored.graph.inputGuardInput, provider);
+    assert.equal(restored.inputGuardEnabled, true);
+    assert.deepEqual(restored.inputGuardReview, old.securityFirewallReview);
+    assert.deepEqual(restored.inputGuardReviewRanges, old.securityFirewallReviewRanges);
+    assert.deepEqual(restored.inputGuardIntakeReviewItems, old.securityFirewallIntakeReviewItems);
+    assert.deepEqual(restored.graph.layout['_roboflow-input-guard'], { x: 1, y: 2 });
+    assert.equal(restored.graph.entryTaskId, '_roboflow-input-guard');
+    assert.equal(restored.graph.tasks[0].kind, 'inputGuard');
+    assert.equal(restored.graph.edges[0].id, '_roboflow-input-guard-pass');
+    assert.equal(restored.graph.edges[0].sourceTaskId, restored.graph.entryTaskId);
+    assert.deepEqual(restored.instances[0], { id: 'existing-step', taskId: restored.graph.entryTaskId, sequence: 0,
+        inputGuardDeferred: 2, inputGuardAwaitingReview: 3, inputGuardRejected: 1 });
+    f.service.database.transaction(() => f.service.store.saveSync(restored));
+    assert.deepEqual(await f.service.store.get(old.id), restored);
+    assert.doesNotMatch(JSON.stringify(restored), /securityFirewall|roboflow-security-firewall/);
 });
