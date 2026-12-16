@@ -270,11 +270,11 @@ security-monitor-page .sm-findings th:first-child {
   padding-left: var(--space-2xl);
 }
 
-security-monitor-page [data-finding-id] td {
+security-monitor-page :is([data-finding-id], [data-coverage-group]) td {
   padding-block: var(--space-sm);
 }
 
-security-monitor-page [data-finding-id] td:first-child::before {
+security-monitor-page :is([data-finding-id], [data-coverage-group]) td:first-child::before {
   content: '';
   display: inline-block;
   width: 6px;
@@ -285,6 +285,15 @@ security-monitor-page [data-finding-id] td:first-child::before {
   transform: rotate(-45deg);
 }
 
+security-monitor-page tr.sm-coverage-group {
+  background: color-mix(in srgb, var(--warning) 7%, var(--surface));
+}
+
+security-monitor-page tr.sm-coverage-member td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 55%, var(--surface));
+}
+
+security-monitor-page tr.sm-coverage-group:has([aria-expanded="true"]) td:first-child::before,
 security-monitor-page tr.selected td:first-child::before {
   transform: rotate(45deg);
 }
@@ -309,7 +318,7 @@ security-monitor-page tr.sm-row-high td:first-child {
   box-shadow: inset 3px 0 0 var(--danger);
 }
 
-security-monitor-page [data-finding-id]:hover,
+security-monitor-page :is([data-finding-id], [data-coverage-group]):hover,
 security-monitor-page tr.selected {
   background: var(--bg);
 }
@@ -928,7 +937,7 @@ security-monitor-page .sm-settings .sm-actions .sm-hint {
     display: block;
   }
 
-  security-monitor-page .sm-findings tr[data-finding-id] {
+  security-monitor-page .sm-findings tr:is([data-finding-id], [data-coverage-group]) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: var(--space-xs) var(--space-sm);
@@ -936,21 +945,21 @@ security-monitor-page .sm-settings .sm-actions .sm-hint {
     border-bottom: 1px solid var(--border);
   }
 
-  security-monitor-page [data-finding-id] td {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td {
     border: 0;
     padding: 0;
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(3) {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(3) {
     grid-column: 2;
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(4)::before {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(4)::before {
     content: 'Seen ';
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(4),
-  security-monitor-page [data-finding-id] td:last-child {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(4),
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:last-child {
     color: var(--text-soft);
     font-size: var(--font-xs);
   }

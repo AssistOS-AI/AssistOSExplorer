@@ -12,7 +12,7 @@ import { createAiOpinion } from '../lib/aiOpinion.mjs';
 import { fail } from '../lib/errors.mjs';
 import { IPC_ADMIN_SECRET_ENV, IPC_INTERNAL_SECRET_ENV, IPC_SOCKET_ENV, startIpcServer } from '../lib/ipc.mjs';
 import { PHASE_MIGRATIONS } from '../lib/migrations.mjs';
-import { scansFor } from '../lib/scanner/coordinator.mjs';
+import { SCAN_ENTRY_KINDS, scansFor } from '../lib/scanner/coordinator.mjs';
 import { OPS, accessOf } from '../lib/ops/index.mjs';
 import { createProcessor, foreignPolicyEvent } from '../lib/processor.mjs';
 import { diskMetrics } from '../lib/resourceAlerts.mjs';
@@ -24,6 +24,8 @@ const log = (message) => console.error(`[security-monitor] ${message}`);
 
 // At most this many findings wait for an opinion; the rest can be asked for by hand (`security_monitor_ai_opinion_request`).
 const AI_QUEUE_LIMIT = 100;
+const automaticOpinionEligible = (finding) => finding && !SCAN_ENTRY_KINDS.includes(finding.rule)
+    && !(finding.rule === 'program-unverifiable' && finding.facts?.reason === 'known-path-fingerprint-unavailable');
 const AI_ACTOR = Object.freeze({ kind: 'internal', name: 'ai' });
 // Operations that never touch what the processor keeps in memory: a failure in them does not call for a rebuild of it.
 const leavesProcessorAlone = (op) => ['security_monitor_ai_models_list', 'security_monitor_ai_opinion_request'].includes(op);
@@ -153,7 +155,7 @@ export async function startCore({
         if (!target || stopping) return;
         const finding = getFinding(id);
         // A finding that is High has nothing an opinion could raise: it costs no call.
-        if (!finding || finding.severity === 'high') return;
+        if (!automaticOpinionEligible(finding) || finding.severity === 'high') return;
         const ai = makeAi();
         const opinion = await ai.opine(finding, target);
         if (stopping || ai.signal.aborted) return;
@@ -191,8 +193,8 @@ export async function startCore({
         if (stopping || !processor.settings.ai.model) return;
         for (const event of events) {
             if (!(event.created || event.raised) || aiPending.has(event.id)) continue;
-            const severity = store.getFinding(event.id)?.severity;
-            if (severity !== 'medium' && severity !== 'low') continue;
+            const finding = store.getFinding(event.id);
+            if (!automaticOpinionEligible(finding) || (finding.severity !== 'medium' && finding.severity !== 'low')) continue;
             if (aiPending.size >= AI_QUEUE_LIMIT) { aiDropped += 1; continue; }
             aiPending.set(event.id, event);
         }

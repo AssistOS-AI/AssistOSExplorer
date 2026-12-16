@@ -43,7 +43,7 @@ export const STOP_OUTCOMES = Object.freeze({
 });
 
 export const args = Object.freeze({
-    findingsList: (status) => ({ status, limit: FINDINGS_LIMIT }),
+    findingsList: (status, before) => ({ status, limit: FINDINGS_LIMIT, ...(before ? { before } : {}) }),
     findingUpdate: (id, action, extra = {}) => ({ id, action, ...extra }),
     monitoringSet: (agent, enabled) => ({ agent, enabled: enabled === true }),
     // R6 has a switch of its own in the monitor's store (`r6Enabled`) and is also a rule id: it is sent both ways.
@@ -131,6 +131,7 @@ export function normalizeFinding(raw) {
         status: text(finding.status),
         title: text(finding.title),
         facts: {
+            which: text(facts.which), reason: text(facts.reason),
             metric: text(facts.metric), value: number(facts.value), threshold: number(facts.threshold), unit: text(facts.unit),
             sustainSeconds: number(facts.sustainSeconds), observedSeconds: number(facts.observedSeconds), partial: facts.partial === true,
             names: list(facts.names).slice(0, 2).map(text).filter(Boolean),

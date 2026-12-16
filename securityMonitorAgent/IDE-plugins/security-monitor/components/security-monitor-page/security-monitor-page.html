@@ -56,6 +56,7 @@
                     </div>
                     <article class="sm-detail" data-role="finding-detail" aria-label="Finding details" hidden></article>
                 </div>
+                <div class="sm-pager" data-role="findings-pager" hidden></div>
             </section>
 
             <section class="monitor-panel" data-panel="agents" id="sm-panel-agents" role="tabpanel" aria-labelledby="sm-tab-agents" hidden>
@@ -125,7 +126,7 @@
                         <label>Model
                             <select class="form-input" data-role="settings-ai-model"></select>
                         </label>
-                        <p class="sm-hint">The model receives masked finding details. It can explain a finding or raise its severity. It cannot lower the severity or close the finding.</p>
+                        <p class="sm-hint">Automatic review sends masked details of new or escalated Low and Medium findings about program behavior. Scan coverage failures and private files skipped by policy do not use the automatic review budget. The model can explain a finding or raise its severity. It cannot lower the severity or close the finding.</p>
                         <p class="sm-hint" data-role="settings-ai-hint" role="status"></p>
                     </section>
                     <section class="sm-settings-group">

@@ -384,6 +384,55 @@ export function compareFindings(left, right) {
     return (new Date(right.lastAt).getTime() || 0) - (new Date(left.lastAt).getTime() || 0);
 }
 
+export function isScanCoverageFinding({ rule, facts }) {
+    return ['scan-refused', 'scan-unavailable', 'scan-private-location'].includes(rule)
+        || (rule === 'program-unverifiable' && facts.reason === 'known-path-fingerprint-unavailable');
+}
+
+function isUnverifiedMount(file) {
+    return file.unavailable === 'restricted' && file.unavailableReason === 'mount origin could not be verified' && !file.sha256;
+}
+
+// Use the original evidence. The latest scan on a repeated finding can concern a different attempt.
+function mountFailure(finding) {
+    const { severity, agent, rule, program, facts } = finding;
+    if (severity !== 'medium' || !agent.trim() || !isScanCoverageFinding(finding)) return false;
+    if (rule === 'scan-refused') {
+        return facts.reason === 'restricted' && ['exe', 'script'].includes(facts.which) && isUnverifiedMount(program[facts.which]);
+    }
+    if (rule !== 'program-unverifiable') return false;
+    const missing = [program.exe, program.script].filter(file => file.unavailable);
+    return missing.length > 0 && missing.every(isUnverifiedMount);
+}
+
+// Within a single status page, group first observations spanning at most one Router proof wait.
+// A repeat updates lastAt and count but cannot pull a later incident into an old one.
+const MOUNT_WINDOW_MS = 120_000;
+
+export function coverageGroups(findings) {
+    const candidates = findings.filter(mountFailure).map(finding => ({
+        finding, at: typeof finding.firstAt === 'string' ? Date.parse(finding.firstAt) : finding.firstAt,
+    })).filter(item => Number.isFinite(item.at)).sort((a, b) => a.at - b.at);
+    const groups = new Map();
+    for (let i = 0; i < candidates.length;) {
+        const start = candidates[i].at;
+        const members = [];
+        while (i < candidates.length && candidates[i].at <= start + MOUNT_WINDOW_MS) {
+            members.push(candidates[i++].finding);
+        }
+        const agents = new Set(members.map(f => f.agent)).size;
+        if (agents < 2) continue;
+        const group = {
+            key: String(start), agents, firstAt: start, members: [], expanded: false,
+            count: members.reduce((sum, f) => sum + f.count, 0),
+        };
+        for (const member of members) groups.set(member.id, group);
+    }
+    // Keep the tool's order, including its ID tie-breaker when several sightings share the same time.
+    for (const finding of findings) groups.get(finding.id)?.members.push(finding);
+    return groups;
+}
+
 export function agentDisplayName(ref) {
     const value = text(ref);
     if (value === 'ploinky') return 'Ploinky (its own programs)';

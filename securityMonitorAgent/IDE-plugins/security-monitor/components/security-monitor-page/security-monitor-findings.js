@@ -1,9 +1,9 @@
 import {
-    FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFindings,
+    FINDINGS_LIMIT, FINDING_STATUSES, NOTE_MAX_LENGTH, STOP_OUTCOMES, TOOLS, args, normalizeFindings,
 } from './security-monitor-contract.js';
 import { agentLabel, button, clear, el, factList } from './security-monitor-dom.js';
 import {
-    STOP_MESSAGES, agentDisplayName, compareFindings, describeFacts, displaySafe, formatTime,
+    STOP_MESSAGES, agentDisplayName, compareFindings, coverageGroups, describeFacts, displaySafe, formatTime, isScanCoverageFinding,
     programNameAlert, scanFacts, stopEligibility, stopOutcomeMessage, stopState,
 } from './security-monitor-model.js';
 import { runStop } from './security-monitor-stop.js';
@@ -72,6 +72,9 @@ export class SecurityMonitorFindings {
         this.unschedule = unschedule;
         this.filter = 'open';
         this.findings = [];
+        this.cursors = [];
+        this.loadToken = 0;
+        this.groups = new Map();
         this.selectedId = null;
         this.drafts = new Map();
         this.flows = new Map();
@@ -85,6 +88,8 @@ export class SecurityMonitorFindings {
     initialize() {
         this.filters = role(this.root, 'findings-filters');
         this.rows = role(this.root, 'findings-rows');
+        this.pager = role(this.root, 'findings-pager');
+        this.pagerSignature = '';
         this.empty = role(this.root, 'findings-empty');
         this.detail = role(this.root, 'finding-detail');
         this.detailRow = null;
@@ -95,6 +100,7 @@ export class SecurityMonitorFindings {
     // The tab becomes visible: load now, then refresh until it is hidden.
     async activate() {
         this.deactivate();
+        if (this.cursors.length) this.resetPage([]);
         const controller = new AbortController();
         this.controller = controller;
         await this.load();
@@ -110,6 +116,7 @@ export class SecurityMonitorFindings {
 
     // Hiding the tab stops the refresh and drops a list request that is still open. A stop flow is not touched.
     deactivate() {
+        this.loadToken += 1;
         this.controller?.abort();
         this.controller = null;
         if (this.timer !== null) this.unschedule(this.timer);
@@ -117,21 +124,35 @@ export class SecurityMonitorFindings {
     }
 
     async load({ quiet = false } = {}) {
+        const token = ++this.loadToken;
         const controller = this.controller;
         const filter = this.filter;
         if (!quiet) this.setStatus('Loading findings…');
         try {
-            const payload = await this.callMonitor(TOOLS.findingsList, args.findingsList(filter), controller ? { signal: controller.signal } : undefined);
-            if (controller?.signal.aborted || filter !== this.filter) return;
+            const payload = await this.callMonitor(TOOLS.findingsList, args.findingsList(filter, this.cursors.at(-1)), controller ? { signal: controller.signal } : undefined);
+            if (controller?.signal.aborted || token !== this.loadToken) return;
             // Filtered again here: the list shown is the list asked for, whatever the tool returned.
             this.findings = normalizeFindings(payload).filter((finding) => finding.status === filter).sort(compareFindings);
+            // Keep a group open across refreshes even if its earliest member changed status.
+            const previous = this.groups;
+            this.groups = coverageGroups(this.findings);
+            for (const [id, group] of this.groups) {
+                if (id === this.selectedId || previous.get(id)?.expanded) group.expanded = true;
+            }
+            const recovered = this.loadFailed;
             this.loadFailed = false;
             this.renderRows();
             this.renderDetail();
+            this.renderPager();
             const label = filter === 'false_positive' ? 'false positive' : `${STATUS_LABELS[filter].toLowerCase()} finding`;
-            if (!quiet) this.setStatus(`${this.findings.length} ${label}${this.findings.length === 1 ? '' : 's'}.`);
+            const shown = this.findings.length;
+            const partial = this.cursors.length || shown === FINDINGS_LIMIT;
+            const grouped = this.groups.size ? ` · ${this.groups.size} grouped by scan coverage` : '';
+            const summary = `${shown} ${label}${shown === 1 ? '' : 's'}${partial ? ' on this page' : ''}${grouped}.`;
+            if (!quiet || recovered || (this.lastSummary && this.lastSummary !== summary)) this.setStatus(summary);
+            this.lastSummary = summary;
         } catch (error) {
-            if (controller?.signal.aborted) return;
+            if (controller?.signal.aborted || token !== this.loadToken) return;
             this.loadFailed = true;
             this.setStatus(LOAD_FAILED);
             this.renderRows();
@@ -141,12 +162,40 @@ export class SecurityMonitorFindings {
     select(filter) {
         if (!FINDING_STATUSES.includes(filter) || filter === this.filter) return;
         this.filter = filter;
+        this.resetPage([]);
+        this.renderFilters();
+        void this.load();
+    }
+
+    resetPage(cursors) {
+        this.cursors = cursors;
+        this.lastSummary = '';
         this.clearSelection();
         this.findings = [];
-        this.renderFilters();
+        this.groups.clear();
         this.renderRows();
         this.renderDetail();
-        void this.load();
+        this.renderPager();
+        const viewport = this.rows?.closest?.('.table-wrap');
+        if (viewport) viewport.scrollTop = 0;
+    }
+
+    renderPager() {
+        if (!this.pager) return;
+        const last = this.findings.at(-1)?.id;
+        const next = this.findings.length === FINDINGS_LIMIT && !this.cursors.includes(last);
+        const signature = JSON.stringify([this.cursors.length, next, next && last]);
+        if (signature === this.pagerSignature) return;
+        this.pagerSignature = signature;
+        this.pager.hidden = !this.cursors.length && !next;
+        const go = (cursors) => {
+            this.resetPage(cursors);
+            return this.load();
+        };
+        clear(this.pager,
+            el('span', { className: 'sm-hint', text: `Page ${this.cursors.length + 1} · Coverage groups include only findings on this page.` }),
+            button('Previous', () => go(this.cursors.slice(0, -1)), { disabled: !this.cursors.length }),
+            button('Next', () => go([...this.cursors, last]), { disabled: !next }));
     }
 
     renderFilters() {
@@ -160,9 +209,17 @@ export class SecurityMonitorFindings {
 
     renderRows() {
         if (!this.rows) return;
-        const focusedId = this.rows.querySelector('.sm-link:focus')?.closest('tr').dataset.findingId;
-        const index = this.findings.findIndex((finding) => finding.id === this.selectedId);
-        const rows = this.findings.map((finding) => this.row(finding));
+        const focused = this.rows.querySelector('.sm-link:focus')?.closest('tr').dataset;
+        const rows = [];
+        for (const finding of this.findings) {
+            const group = this.groups.get(finding.id);
+            if (!group) rows.push(this.row(finding));
+            else if (finding === group.members[0]) {
+                rows.push(this.groupRow(group));
+                if (group.expanded) rows.push(...group.members.map(member => this.row(member)));
+            }
+        }
+        const index = rows.findIndex(row => row.dataset.findingId === this.selectedId);
         if (index < 0 || !this.detail) {
             this.clearSelection();
             clear(this.rows, rows);
@@ -176,23 +233,42 @@ export class SecurityMonitorFindings {
             } else {
                 for (const row of [...this.rows.children]) if (row !== this.detailRow) row.remove();
             }
-            this.detailRow.className = `sm-detail-row${this.findings[index].severity === 'high' ? ' sm-detail-high' : ''}`;
+            this.detailRow.className = `sm-detail-row${this.selected().severity === 'high' ? ' sm-detail-high' : ''}`;
             this.detailRow.before(...rows.slice(0, index + 1));
             this.rows.append(...rows.slice(index + 1));
         }
-        if (focusedId) {
-            rows.find((row) => row.dataset.findingId === focusedId)?.querySelector('button').focus({ preventScroll: true });
+        if (focused) {
+            const key = focused.coverageGroup ? 'coverageGroup' : 'findingId';
+            rows.find(row => row.dataset[key] === focused[key])?.querySelector('button').focus({ preventScroll: true });
         }
         if (this.empty) {
             this.empty.hidden = this.findings.length > 0;
-            this.empty.textContent = this.loadFailed ? LOAD_FAILED : EMPTY[this.filter];
+            this.empty.textContent = this.loadFailed ? LOAD_FAILED : this.cursors.length ? 'No more findings on this page.' : EMPTY[this.filter];
         }
+    }
+
+    groupRow(group) {
+        const toggle = () => {
+            group.expanded = !group.expanded;
+            this.renderRows();
+            this.renderDetail();
+        };
+        return el('tr', { className: 'sm-coverage-group', data: { coverageGroup: group.key }, on: { click: toggle } },
+            el('td', {}, severityBadge('medium')),
+            el('td', {}, el('button', {
+                type: 'button', className: 'sm-link', text: 'Scan coverage limited by unverified file mounts',
+                attrs: { 'aria-expanded': String(group.expanded) },
+            }), el('span', { className: 'sm-meta', text: `${group.members.length} findings · First seen ${formatTime(group.firstAt)}` })),
+            el('td', { text: `${group.agents} agents` }),
+            el('td', { text: String(group.count) }),
+            el('td', { text: formatTime(group.members[0].lastAt) }));
     }
 
     row(finding) {
         const selected = finding.id === this.selectedId;
         // A High finding is the alert: its row is marked (the badge alone is easy to miss in a long list).
-        const className = [selected ? 'selected' : '', finding.severity === 'high' ? 'sm-row-high' : ''].filter(Boolean).join(' ');
+        const className = [selected ? 'selected' : '', finding.severity === 'high' ? 'sm-row-high' : '',
+            this.groups.has(finding.id) ? 'sm-coverage-member' : ''].filter(Boolean).join(' ');
         const toggle = () => {
             if (selected) this.close();
             else this.open(finding.id);
@@ -226,11 +302,11 @@ export class SecurityMonitorFindings {
     }
 
     close() {
-        const index = this.findings.findIndex((finding) => finding.id === this.selectedId);
+        const id = this.selectedId;
         this.clearSelection();
         this.renderRows();
         this.renderDetail();
-        this.rows?.children[index]?.querySelector('button')?.focus?.();
+        if (this.rows) [...this.rows.children].find(row => row.dataset.findingId === id)?.querySelector('button')?.focus?.();
     }
 
     selected() {
@@ -259,7 +335,9 @@ export class SecurityMonitorFindings {
             this.programSection(finding),
             this.runtimeSection(finding),
             this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanIdFacts),
-            this.resultSection('AI explanation', 'ai', finding.ai, 'No AI opinion. Choose a robot and model in Settings for opinions on Low and Medium findings.'),
+            this.resultSection('AI explanation', 'ai', finding.ai, isScanCoverageFinding(finding)
+                ? 'Automatic AI review skips scan coverage findings.'
+                : 'No AI opinion. Choose a robot and model in Settings for opinions on Low and Medium findings.'),
             this.notesSection(finding),
             this.stopSection(finding));
         if (editing) {
@@ -393,6 +471,7 @@ export class SecurityMonitorFindings {
         try {
             await this.callMonitor(TOOLS.findingUpdate, args.findingUpdate(finding.id, action, extra));
             if (action === 'note') this.drafts.delete(finding.id);
+            this.lastSummary = '';
             this.setStatus(ACTION_MESSAGES[action]);
         } catch (error) {
             this.setStatus(`The change was not saved: ${displaySafe(error?.message, 200) || 'the monitor did not answer.'}`);
