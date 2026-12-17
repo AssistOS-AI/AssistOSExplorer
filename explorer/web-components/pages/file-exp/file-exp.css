@@ -684,6 +684,12 @@ main {
     filter: brightness(0) invert(1) opacity(0.92);
 }
 
+#accountMenu > .app-menu-separator {
+    height: 1px;
+    margin: var(--space-xs) 0;
+    background: var(--border);
+}
+
 .path-info-dropdown-menu.action-menu-dropdown {
     top: calc(100% + 6px);
     left: auto;
@@ -2803,6 +2809,25 @@ main {
     min-width: min(200px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
 }
+.app-tools-group {
+    width: 100%;
+    min-width: 0;
+}
+
+.app-tools-group + .app-tools-group {
+    margin-top: var(--space-xs);
+    padding-top: var(--space-xs);
+    border-top: 1px solid var(--file-exp-border);
+}
+
+.app-tools-group-title {
+    padding: var(--space-xs) var(--space-md);
+    color: var(--text-soft);
+    font-size: var(--font-xs);
+    font-weight: var(--font-semibold);
+    line-height: var(--line-normal);
+}
+
 #fileExpToolbarPluginsDropdown {
     width: 100%;
     min-width: 0;

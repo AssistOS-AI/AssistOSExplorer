@@ -18,6 +18,7 @@
             "profile": "explorer"
         },
         "dpuAgent global",
+        "data-sharing-agent/dataSharingAgent",
         "roboTeamAgent global no-wait",
         "soul-gateway no-wait",
         "workspaceMonitorAgent no-wait",
@@ -28,7 +29,8 @@
         "webmeet": "https://github.com/AssistOS-AI/webmeet.git",
         "OnlyOfficeAgent": "https://github.com/AssistOS-AI/OnlyOfficeAgent.git",
         "UmamiAgent": "https://github.com/AssistOS-AI/UmamiAgent.git",
-        "local-llms": "https://github.com/AssistOS-AI/local-llms.git"
+        "local-llms": "https://github.com/AssistOS-AI/local-llms.git",
+        "data-sharing-agent": "https://github.com/AssistOS-AI/data-sharing-agent.git"
     },
     "applicationPlugins": {
         "git": true,

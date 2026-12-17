@@ -158,18 +158,26 @@ describe('toolbar plugin placement', () => {
     it('keeps WebMeet, Bizanso, ScriptaHub, Live Sessions and Help in the toolbar and sorts Tools without duplicates', () => {
         const layout = getToolbarPluginLayout([git, ...primary, extra], [extra, primary[0]], false);
         assert.deepEqual(layout.visibleToolbarPlugins, primary);
-        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, primary[3], ...primary.slice(0, 3), extra, primary[4]]);
     });
 
     it('keeps Live Sessions in the toolbar even when also declared in Tools', () => {
         const layout = getToolbarPluginLayout([git, ...primary], [git, extra, primary[3]], false);
         assert.deepEqual(layout.visibleToolbarPlugins, primary);
-        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, primary[3], ...primary.slice(0, 3), extra, primary[4]]);
+    });
+
+    it('groups research tools together and keeps Help last regardless of plugin order', () => {
+        const help = { ...primary[4], locationOrder: 0 };
+        const sharing = { agent: 'dataSharingAgent', id: 'data-sharing', locationOrder: 999 };
+        const research = { agent: 'dpuAgent', id: 'dpu-research-launcher', locationOrder: 500 };
+        const layout = getToolbarPluginLayout([help, git], [sharing, research], false);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [research, sharing, git, help]);
     });
 
     it('keeps one menu entry per plugin on mobile', () => {
         const layout = getToolbarPluginLayout([git, ...primary], [git, extra, primary[3]], true);
         assert.deepEqual(layout.visibleToolbarPlugins, []);
-        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, extra, ...primary]);
+        assert.deepEqual(layout.visibleToolbarDropdownPlugins, [git, primary[3], ...primary.slice(0, 3), extra, primary[4]]);
     });
 });

@@ -13,7 +13,7 @@ export const EXPLORER_REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', 
 // legacy edge resolves and fails the explicit legacy-agents guards instead of
 // surfacing as an unknown-sibling defect. A new sibling repository in the
 // graph is added here and to the README table.
-export const KNOWN_SIBLINGS = Object.freeze(['legacy-agents', 'webmeet', 'UmamiAgent', 'local-llms']);
+export const KNOWN_SIBLINGS = Object.freeze(['legacy-agents', 'webmeet', 'UmamiAgent', 'local-llms', 'data-sharing-agent']);
 
 // Minimum sibling revisions, keyed by the enabled agent ref. A present sibling
 // that lacks the manifest of one of these agents is an environment gap only

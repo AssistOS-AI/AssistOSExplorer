@@ -64,11 +64,33 @@ export function getApplicationPluginsForSlot(slot, { contributionType = null } =
 // Primary launchers are also listed in the Tools menu.
 const PRIMARY_TOOLBAR_PLUGIN_KEYS = new Set(['webmeetAgent/webmeet', 'explorer/help', 'bizanso/bizanso', 'scriptahubAgent/scriptahub', 'explorer/live-sessions']);
 
+const TOOL_GROUPS = [
+    { label: 'Data & research', ids: ['data-sharing', 'dpu-research-launcher'] },
+    { label: 'Development & automation', ids: ['git', 'roboteam', 'live-sessions', 'soul-gateway-configure', 'local-llm-tool-button'] },
+    { label: 'Collaboration & apps', ids: ['webmeet', 'bizanso', 'scriptahub'] },
+    { label: 'Workspace & monitoring', ids: ['marketplace', 'observability', 'umami'] },
+    { label: 'Other tools', ids: [] },
+    { label: 'Support', ids: [] },
+];
+
+function toolsGroup(plugin) {
+    if (getPluginKey(plugin) === 'explorer/help') return 'Support';
+    return TOOL_GROUPS.find(({ ids }) => ids.includes(plugin.id))?.label || 'Other tools';
+}
+
+function groupTools(plugins) {
+    const groups = new Map(TOOL_GROUPS.map(({ label }) => [label, []]));
+    for (const plugin of sortRuntimePluginEntries(plugins)) {
+        groups.get(toolsGroup(plugin)).push(plugin);
+    }
+    return [...groups].filter(([, entries]) => entries.length);
+}
+
 export function getToolbarPluginLayout(toolbarPlugins, dropdownPlugins, mobile = isMobileToolbarLayout()) {
     const primaryPlugins = mobile ? [] : toolbarPlugins.filter(plugin => PRIMARY_TOOLBAR_PLUGIN_KEYS.has(getPluginKey(plugin)));
     return {
         visibleToolbarPlugins: primaryPlugins,
-        visibleToolbarDropdownPlugins: sortRuntimePluginEntries(mergeUniquePlugins(toolbarPlugins, dropdownPlugins)),
+        visibleToolbarDropdownPlugins: groupTools(mergeUniquePlugins(toolbarPlugins, dropdownPlugins)).flatMap(([, entries]) => entries),
     };
 }
 
@@ -341,17 +363,49 @@ function getPluginLoadingClasses(container) {
     return [];
 }
 
-function orderSlotMounts(container, plugins, mounts) {
-    let anchor = container?.firstElementChild || null;
-    for (const plugin of plugins) {
-        const mount = mounts.get(getPluginKey(plugin));
-        if (!mount) continue;
-        if (mount === anchor) {
+function orderChildren(container, nodes) {
+    let anchor = container.firstElementChild;
+    for (const node of nodes) {
+        if (node === anchor) {
             anchor = anchor.nextElementSibling;
-            continue;
+        } else {
+            container.insertBefore(node, anchor);
         }
-        container.insertBefore(mount, anchor);
     }
+}
+
+function orderSlotMounts(container, slot, plugins, mounts) {
+    if (slot !== APP_PLUGIN_SLOTS.toolbarPluginsDropdown) {
+        orderChildren(container, plugins.map((plugin) => mounts.get(getPluginKey(plugin))).filter(Boolean));
+        return;
+    }
+
+    const existing = new Map(Array.from(container.children)
+        .filter((element) => element.dataset.toolsGroup)
+        .map((element) => [element.dataset.toolsGroup, element]));
+    const ordered = [];
+    for (const [label, entries] of groupTools(plugins)) {
+        let group = existing.get(label);
+        if (!group) {
+            group = document.createElement('div');
+            group.className = 'app-tools-group';
+            group.dataset.toolsGroup = label;
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', label);
+            const heading = document.createElement('div');
+            heading.className = 'app-tools-group-title';
+            heading.setAttribute('aria-hidden', 'true');
+            heading.textContent = label;
+            group.appendChild(heading);
+        }
+        const items = entries.map((plugin) => mounts.get(getPluginKey(plugin))).filter(Boolean);
+        if (!items.length) continue;
+        orderChildren(group, [group.firstElementChild, ...items]);
+        ordered.push(group);
+        existing.delete(label);
+    }
+    orderChildren(container, ordered);
+    for (const unused of existing.values()) unused.remove();
 }
 
 export async function waitForPluginPresenterRender(pluginElement) {
@@ -473,7 +527,7 @@ function stageSlotMounts(container, slot, plugins, { deferMount = false, shortcu
     for (const [key, node] of existingMounts.entries()) {
         if (!seen.has(key)) node.remove();
     }
-    orderSlotMounts(container, plugins, stagedMounts);
+    orderSlotMounts(container, slot, plugins, stagedMounts);
 
     return stagedMounts;
 }
@@ -619,7 +673,7 @@ export async function mountSlot(container, slot, plugins, context, { onlyKey = '
     const abandoned = finalized.find((result) => result.status === 'rejected');
     if (abandoned) throw abandoned.reason;
 
-    orderSlotMounts(container, plugins, stagedMounts);
+    orderSlotMounts(container, slot, plugins, stagedMounts);
 }
 
 // Mounts one toolbar plugin that opted in with `mountOnStart`. The other toolbar plugins keep their on-demand triggers,
