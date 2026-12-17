@@ -242,7 +242,7 @@ export async function startCore({
         else if (actor?.kind !== 'internal' || typeof actor.name !== 'string' || !actor.name) throw fail('access_denied', 'Access denied.');
         if (!args || typeof args !== 'object' || Array.isArray(args)) throw fail('bad_request', 'The arguments must be an object.');
         const ctx = {
-            store, processor, actor, now, startedAt,
+            store, processor, scans, actor, now, startedAt,
             identity: auditIdentity,
             audit: (who, action, details = {}) => {
                 const { subject = null, ...rest } = details;

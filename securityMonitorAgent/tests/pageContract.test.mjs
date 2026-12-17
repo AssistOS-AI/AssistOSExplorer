@@ -175,9 +175,12 @@ test('findings: the list and one finding hold every field the page reads, the id
     const positives = contract.normalizeFindings(await tool(TOOLS.findingsList, args.findingsList('false_positive')));
     assert.deepEqual(positives.map((item) => item.id), [git.id]);
     assert.equal(positives[0].notes[0].text, 'looked at it');
+    assert.equal(positives[0].learn.eligible, false);
     assert.equal((await tool(TOOLS.findingsList, args.findingsList('dismissed'))).count, 0);
     await tool(TOOLS.findingUpdate, args.findingUpdate(git.id, 'reopen'));
     assert.equal((await status()).status, 'open');
+    await assert.rejects(tool(TOOLS.findingUpdate, args.learn(git.id)), { code: 'not_learnable' });
+    await assert.rejects(tool(TOOLS.findingUpdate, args.learn(git.id, { allowHigh: true })), { code: 'not_learnable' });
 });
 
 test('the stop button\'s flow, run by the page\'s own code against the tool: requested, then every outcome the page can record', async (t) => {

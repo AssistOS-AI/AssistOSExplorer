@@ -1,6 +1,7 @@
 // The normal list: known programs per agent, with first-seen date and a remove action ("remove an entry so it alerts
 // the next time", plan 4.3).
 import { fail } from '../errors.mjs';
+import { LEARNABLE_RULES } from '../learn.mjs';
 import { assertAgentRef } from '../settings.mjs';
 
 function present(entry) {
@@ -26,14 +27,18 @@ export function programsList(args, ctx) {
 export function programRemove(args, ctx) {
     const agent = agentOf(args);
     if (typeof args.key !== 'string' || args.key === '' || args.key.length > 8192) throw fail('bad_request', 'key is not valid.');
-    const removed = ctx.store.transaction(() => {
+    const { entry, reopened } = ctx.store.transaction(() => {
         const entry = ctx.store.getKnown(agent, args.key);
         if (!entry) throw fail('not_found', 'The program is not on the normal list.');
         ctx.processor.known.remove(agent, args.key);
-        ctx.audit(ctx.actor, 'program.remove', { subject: agent, agent, name: entry.name, exePath: entry.exePath, exeSha256: entry.exeSha256 });
-        return entry;
+        const reopened = ctx.store.reopenFalsePositiveFindings(agent, args.key, LEARNABLE_RULES, ctx.now());
+        ctx.audit(ctx.actor, 'program.remove', {
+            subject: agent, agent, name: entry.name, exePath: entry.exePath, exeSha256: entry.exeSha256,
+            ...(reopened.length ? { reopenedFindings: reopened } : {}),
+        });
+        return { entry, reopened };
     });
-    return { removed: present(removed) };
+    return { removed: present(entry), ...(reopened.length ? { reopenedFindings: reopened } : {}) };
 }
 
 export const programsOps = Object.freeze({

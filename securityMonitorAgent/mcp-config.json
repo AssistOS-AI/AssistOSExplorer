@@ -231,7 +231,7 @@
     {
       "name": "security_monitor_finding_update",
       "title": "Security Monitor Finding Update",
-      "description": "Acknowledge, dismiss, flag as a false positive, reopen or add a note to a finding, or record a stop request and its outcome.",
+      "description": "Acknowledge, dismiss, flag as a false positive, add the finding's fingerprinted program to the normal list as a false positive (learn), reopen or add a note to a finding, or record a stop request and its outcome.",
       "command": "sh",
       "args": [
         "tools/security_monitor_tool.sh"
@@ -251,6 +251,7 @@
               "acknowledge",
               "dismiss",
               "false_positive",
+              "learn",
               "reopen",
               "note",
               "stop_requested",
@@ -279,6 +280,9 @@
           "code": {
             "type": "string",
             "maxLength": 64
+          },
+          "allowHigh": {
+            "type": "boolean"
           }
         },
         "required": [

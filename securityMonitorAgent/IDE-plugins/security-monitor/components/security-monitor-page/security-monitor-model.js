@@ -380,9 +380,35 @@ export function parsePositiveInteger(value, label, { min = 1, max = 36_500 } = {
 
 export const SEVERITY_ORDER = Object.freeze({ high: 0, medium: 1, low: 2 });
 
+export const SUGGESTABLE_RULES = Object.freeze(['new-program', 'ploinky-new-program']);
+
+// A stored AI answer that rates a never-seen-program finding low risk (DS004 "AI second opinion").
+// Replaced scripts and changed programs (`program-changed`, `code-script-low`) are never labelled benign or suggested.
+export function hasLowAiOpinion(finding) {
+    const ai = finding?.ai;
+    return SUGGESTABLE_RULES.includes(finding?.rule)
+        && Boolean(ai) && typeof ai === 'object' && ai.status === 'ok' && ai.risk === 'low' && finding.severity !== 'high';
+}
+
+// Labels the finding and orders it after the others of its severity when no High finding exists for the program;
+// it never hides a finding or changes its status.
+export function isLikelyBenign(finding) {
+    return hasLowAiOpinion(finding) && finding.learn?.relatedHigh !== true;
+}
+
+// An open never-seen-program finding the monitor would let an administrator learn, with every fingerprinted file scanned
+// clean by YARA, a likely-benign AI answer, and no High finding for the same program. Approving it is still the
+// administrator's `learn` action, with the monitor's own checks.
+export function isAiSuggestion(finding) {
+    return finding?.status === 'open' && finding.learn?.eligible === true && finding.learn?.suggestable === true
+        && finding.learn?.scanClean === true && isLikelyBenign(finding);
+}
+
 export function compareFindings(left, right) {
     const bySeverity = (SEVERITY_ORDER[left.severity] ?? 3) - (SEVERITY_ORDER[right.severity] ?? 3);
     if (bySeverity) return bySeverity;
+    const byOpinion = Number(isLikelyBenign(left)) - Number(isLikelyBenign(right));
+    if (byOpinion) return byOpinion;
     return (new Date(right.lastAt).getTime() || 0) - (new Date(left.lastAt).getTime() || 0);
 }
 

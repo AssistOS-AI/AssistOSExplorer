@@ -9,6 +9,7 @@
 // Everything is decided on the time of the record (`record.at`), not on the clock: the learning windows, the hourly
 // counters and the stored times use one time base, so a replay or a recorded day behaves as the live stream would.
 import { MS_HOUR, MS_MINUTE, LIMITS, QUALIFIED_AGENT, SELF_AGENT } from './settings.mjs';
+import { fail } from './errors.mjs';
 import { METRICS, METRIC_KEYS, evaluateResources, summarizeCoverage } from './resourceAlerts.mjs';
 import { FILE_COVERAGE_CLEARED_META } from './store.mjs';
 import { createBehavior } from './behavior/coordinator.mjs';
@@ -1375,6 +1376,30 @@ export function createProcessor({
                 return removed;
             },
             count: (agent) => known.get(agent)?.byKey.size ?? 0,
+            // An administrator's `learn` (lib/ops/findings.mjs): writes the entry of a program under the key the caller checked,
+            // inside the caller's transaction. The in-memory index follows only after that commits (`index`), so a rolled-back
+            // action leaves it as the database is.
+            store(agent, key, program, at) {
+                const alreadyKnown = Boolean(known.get(agent)?.byKey.has(key) || store.getKnown(agent, key));
+                if (!alreadyKnown && store.countKnown(agent) >= limits.maxKnownProgramsPerAgent) {
+                    throw fail('normal_list_full', 'The normal list of this agent is full.');
+                }
+                store.insertKnown(knownRow({ agent, key, program }, at));
+                return { alreadyKnown };
+            },
+            index(agent, key) {
+                const entry = store.getKnown(agent, key);
+                if (entry && !indexOf(agent).byKey.has(key)) indexKnown(entry);
+            },
+        },
+        liveKeysForProcess(agent, pid, start) {
+            const keys = new Set();
+            for (const group of [live, provisional]) {
+                for (const entry of group.values()) {
+                    if (entry.agent === agent && entry.id.pid === pid && entry.id.start === start && entry.key) keys.add(entry.key);
+                }
+            }
+            return [...keys];
         },
         status: () => ({ ...stats, live: live.size, pending: pending.size, knownTotal: [...known.values()].reduce((sum, index) => sum + index.byKey.size, 0) }),
     };

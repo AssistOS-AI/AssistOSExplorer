@@ -27,7 +27,7 @@ securityMonitorAgent is the administrator-only Security Monitor. It consumes Plo
 - Every mutation writes its audit row, with the administrator's verified identity, in the same transaction and before it answers.
 - Program names and command lines are attacker-chosen text: store and show them as text, never interpret them.
 - Rule and baseline functions (`lib/rules.mjs`, `lib/baseline.mjs`) are pure; the processor takes them by injection.
-- LLM use is limited to the optional AI second opinion in `lib/aiOpinion.mjs`, routed only through achillesAgentLib, off until an administrator picks a robot, coding agent and native model, and never lowering a severity or closing a finding (DS001). Do not add another LLM interaction without a new explicit contract.
+- LLM use is limited to the optional AI second opinion in `lib/aiOpinion.mjs`, routed only through achillesAgentLib, off until an administrator picks a robot, coding agent and native model, and never lowering a severity or closing a finding (DS001). Its stored low-risk answer may only label a finding and suggest learning its program; the normal list changes only through the administrator's audited `learn` action (`lib/learn.mjs`). Do not add another LLM interaction without a new explicit contract.
 - No credential variables, no `/root` volume and no csvMailAgent entry in `manifest.json`.
 - Never add AI/coding-agent attribution to commits, release notes, changelogs, generated metadata, comments, or documentation.
 - `AGENTS.md` is this agent's single instruction file for every coding agent; do not add a `CLAUDE.md`.

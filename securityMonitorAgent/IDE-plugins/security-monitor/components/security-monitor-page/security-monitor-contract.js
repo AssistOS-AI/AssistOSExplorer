@@ -47,6 +47,7 @@ export const STOP_OUTCOMES = Object.freeze({
 export const args = Object.freeze({
     findingsList: (status, before) => ({ status, limit: FINDINGS_LIMIT, ...(before ? { before } : {}) }),
     findingUpdate: (id, action, extra = {}) => ({ id, action, ...extra }),
+    learn: (id, { allowHigh = false } = {}) => ({ id, action: 'learn', ...(allowHigh ? { allowHigh: true } : {}) }),
     monitoringSet: (agent, enabled) => ({ agent, enabled: enabled === true }),
     // R6 has a switch of its own in the monitor's store (`r6Enabled`) and is also a rule id: it is sent both ways.
     // Ploinky's own programs have no mode: its call carries none.
@@ -173,6 +174,14 @@ export function normalizeFinding(raw) {
         // Shown generically (see describeFacts in the model): the tools decide their shape.
         scan: finding.scan ?? null,
         ai: finding.ai ?? null,
+        // Whether `learn` would be accepted, as the monitor decides it (lib/learn.mjs); the page never decides it itself.
+        learn: {
+            eligible: object(finding.learn).eligible === true,
+            reason: text(object(finding.learn).reason),
+            suggestable: object(finding.learn).suggestable === true,
+            scanClean: object(finding.learn).scanClean === true,
+            relatedHigh: object(finding.learn).relatedHigh === true,
+        },
         notes: list(finding.notes).map(normalizeNote),
         stop: normalizeStop(finding.stop),
     };

@@ -1,7 +1,7 @@
 import { OPINION_AGENTS, validRobotId } from '../aiTarget.mjs';
 import { fail } from '../errors.mjs';
 import { AI_UNAVAILABLE_REASONS } from '../aiOpinion.mjs';
-import { publishedFinding } from './findings.mjs';
+import { publishFindingFor, publishedFinding } from './findings.mjs';
 
 // The first request returns robots. Only the chosen robot and coding agent need a native catalog lookup.
 export async function aiModelsList(args, ctx) {
@@ -38,7 +38,7 @@ export async function aiOpinionRequest(args, ctx) {
     if (ctx.ai.signal?.aborted) return { ok: false, unavailable: AI_UNAVAILABLE_REASONS.ERROR };
     const updated = ctx.ai.applyOpinion(finding, opinion, { at: ctx.now() });
     await ctx.saveFinding(updated);
-    return { ok: !('unavailable' in opinion), finding: publishedFinding(updated) };
+    return { ok: !('unavailable' in opinion), finding: publishFindingFor(updated, ctx) };
 }
 
 export const aiOps = Object.freeze({

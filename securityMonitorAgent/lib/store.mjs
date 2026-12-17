@@ -656,6 +656,23 @@ export function openStore({
         // A finding is news from its first sighting, or from the time it was reopened or raised, whichever is later.
         findingsFirstSeenSince: (since, limit = 2000) => stmt('SELECT * FROM findings WHERE COALESCE(notify_at, first_at) >= ? ORDER BY COALESCE(notify_at, first_at), id LIMIT ?').all(since, limit).map(findingFrom),
         openHighFindings: (limit = 2000) => stmt(`SELECT * FROM findings WHERE status = 'open' AND severity = 'high' ORDER BY id LIMIT ?`).all(limit).map(findingFrom),
+        activeHighFindings(agent = null) {
+            const sql = agent === null
+                ? "SELECT agent, dedupe_key, program, owner FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high'"
+                : "SELECT agent, dedupe_key, program, owner FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high' AND agent = ?";
+            const rows = agent === null ? stmt(sql).all() : stmt(sql).all(agent);
+            return rows.map((row) => ({ agent: row.agent, dedupeKey: row.dedupe_key, program: parse(row.program), owner: parse(row.owner) }));
+        },
+        reopenFalsePositiveFindings(agent, key, rules, at = now()) {
+            if (!Array.isArray(rules) || !rules.length) return [];
+            const placeholders = rules.map(() => '?').join(', ');
+            const ids = db.prepare(`SELECT id FROM findings WHERE agent = ? AND dedupe_key = ? AND status = 'false_positive' AND rule IN (${placeholders}) ORDER BY id`)
+                .all(agent, key, ...rules).map((row) => String(row.id));
+            if (!ids.length) return [];
+            db.prepare(`UPDATE findings SET status = 'open', notify_at = ? WHERE agent = ? AND dedupe_key = ? AND status = 'false_positive' AND rule IN (${placeholders})`)
+                .run(at, agent, key, ...rules);
+            return ids;
+        },
         gapsBetween(from, to, limit = 1000) {
             return stmt('SELECT * FROM gaps WHERE to_at >= ? AND COALESCE(from_at, to_at) <= ? ORDER BY to_at, id LIMIT ?').all(from, to, limit).map((row) => ({
                 id: row.id, from: row.from_at ?? row.to_at, to: row.to_at, reason: row.reason, scope: row.scope,
