@@ -1,6 +1,7 @@
-name: Clean up Explorer QA images
+name: Maintain Explorer QA
 
-# Frees disk on the Explorer QA host by removing container images that no container uses (docs/deploy-explorer-qa.md,
+# Recreate and reset use the full deploy's guards and serialization. Only the cleanup job
+# frees disk on the Explorer QA host by removing container images that no container uses (docs/deploy-explorer-qa.md,
 # "Image cleanup"). Inside the QA Box every image belongs to QA, so every image without a container goes, named or not,
 # except Ploinky's Router authority helper and the local :runtime tags; a later start or deploy pulls again what it needs. On the host, which other workspaces share, only dangling images
 # and unused images of the Ploinky Box are removed. Containers, volumes, workspace files and other workspaces are never
@@ -8,10 +9,16 @@ name: Clean up Explorer QA images
 
 on:
   workflow_dispatch:
-
-concurrency:
-  group: deploy-explorer-qa
-  cancel-in-progress: false
+    inputs:
+      operation:
+        description: 'cleanup removes unused images, recreate replaces the Box and keeps data, reset restores the Explorer checkout on first start'
+        type: choice
+        required: true
+        default: cleanup
+        options:
+          - cleanup
+          - recreate
+          - reset
 
 env:
   SSH_USER: 'admin'
@@ -20,7 +27,36 @@ env:
   WORKSPACE: 'explorerQaWorkspace'
 
 jobs:
+  validate:
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate maintenance selection
+        env:
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            cleanup|recreate|reset) ;;
+            *) echo '::error::Invalid maintenance operation'; exit 1 ;;
+          esac
+
+  deploy:
+    needs: validate
+    if: ${{ inputs.operation == 'recreate' || inputs.operation == 'reset' }}
+    uses: ./.github/workflows/deploy-explorer-qa-ploinky.yml
+    with:
+      maintenance: ${{ inputs.operation }}
+    secrets: inherit
+    permissions:
+      contents: read
+
   cleanup:
+    needs: validate
+    if: ${{ inputs.operation == 'cleanup' }}
+    concurrency:
+      group: deploy-explorer-qa
+      cancel-in-progress: false
     name: Remove unused Explorer QA images
     runs-on: ubuntu-latest
     timeout-minutes: 30

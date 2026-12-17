@@ -7,7 +7,7 @@
   "enable": [
     "soul-gateway no-wait",
     "roboWorkAgent global",
-    "securityFirewallAgent isolated"
+    "inputGuardAgent isolated"
   ],
   "webchat": {
     "auth": "static",
@@ -36,6 +36,10 @@
   },
   "profiles": {
     "default": {
+      "env": [
+        { "name": "INPUT_GUARD_ANALYSIS_ID", "required": false },
+        { "name": "SECURITY_FIREWALL_ANALYSIS_ID", "required": false }
+      ],
       "openPorts": [
         "7000:7000",
         "3001:3001"

@@ -18,7 +18,7 @@ const ROW_KEYS = [
 // Shell-only optional keys. Agent rows keep the shared required set and reject all of these.
 const SHELL_OPTIONAL_KEYS = [
     'endedAt', 'exitReason', 'closePolicy', 'pendingStopUntil', 'ownerViewOpen', 'profileLabel',
-    'profileProvider', 'profileId', 'cwd', 'lastOutputAt',
+    'profileProvider', 'profileId', 'cwd', 'lastOutputAt', 'timer', 'nativeSessionId',
     'closure', 'closureScope', 'recordCleanup',
 ];
 
@@ -35,6 +35,18 @@ function displayText(value, limit) {
 
 function timestamp(value) {
     return Number.isSafeInteger(value) && value > 0;
+}
+
+function codingTimer(value) {
+    return exactKeys(value, ['enabled', 'intervalMinutes', 'prompt', 'state', 'nextCheckAt', 'responseDeadline', 'reason'], ['error'])
+        && typeof value.enabled === 'boolean'
+        && Number.isInteger(value.intervalMinutes) && value.intervalMinutes >= 1 && value.intervalMinutes <= 10080
+        && typeof value.prompt === 'string' && value.prompt.length <= 8000
+        && !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value.prompt)
+        && ['disabled', 'scheduled', 'checking', 'closing', 'closed', 'cleanup_failed', 'stopped'].includes(value.state)
+        && [value.nextCheckAt, value.responseDeadline].every(time => time === null || timestamp(time))
+        && displayText(value.reason, 128)
+        && (!Object.hasOwn(value, 'error') || displayText(value.error, 1024));
 }
 
 function sessionId(value) {
@@ -59,6 +71,9 @@ export function parseLiveSessionsPayload(payload) {
             || !Number.isSafeInteger(row.viewerCount) || row.viewerCount < 0 || row.viewerCount > 8
             || !timestamp(row.startedAt) || !timestamp(row.lastActivityAt)
             || (Object.hasOwn(row, 'lastOutputAt') && row.lastOutputAt !== null && !timestamp(row.lastOutputAt))
+            || (Object.hasOwn(row, 'timer') && !codingTimer(row.timer))
+            || (Object.hasOwn(row, 'nativeSessionId') && row.nativeSessionId !== null
+                && (typeof row.nativeSessionId !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/u.test(row.nativeSessionId)))
             || !exactKeys(row.capabilities, ['watch', 'input', 'stop', 'message'])
             || row.capabilities.watch !== true || row.capabilities.input !== row.isOwner
             || row.capabilities.stop !== true || row.capabilities.message !== false

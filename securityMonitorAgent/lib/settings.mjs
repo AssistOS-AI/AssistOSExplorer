@@ -3,7 +3,8 @@
 import path from 'node:path';
 
 import { fail } from './errors.mjs';
-import { isQualifiedModelName } from './aiOpinion.mjs';
+import { DEFAULT_ALERTS, METRIC_KEYS, METRICS } from './resourceAlerts.mjs';
+import { AI_OFF, aiTarget } from './aiTarget.mjs';
 
 export const QUALIFIED_AGENT = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 // The Router accepts at most this many entries per list in the `policy` request (Phase 0 results 5.4).
@@ -25,6 +26,7 @@ export const DEFAULT_R6_OFF_AGENTS = Object.freeze(['local-llms/local-llm']);
 
 // The rules an administrator can list as exceptions for an agent.
 export const EXCEPTION_RULES = Object.freeze([
+    ...METRIC_KEYS.map(key => METRICS[key].rule),
     'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'memory-executable', 'cmdline-over-limit', 'arguments-rewritten',
 ]);
 export const MODES = Object.freeze(['strict', 'relaxed']);
@@ -40,6 +42,12 @@ export const LIMITS = Object.freeze({
     maxKnownProgramsPerAgent: 5000,
 });
 
+// Release switches are injected by isolated tests only. Administrators may start shadow observation.
+export const BEHAVIOR_LIMITS = Object.freeze({
+    agents: 32, identities: 256, pairs: 256, bytes: 32 * 1024 * 1024,
+    collectHours: 72, minMinutes: 2880, minDays: 3, driftMinutes: 960, maxAgeDays: 30, rollbackDays: 7,
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
     learningWindowHours: 24,
     relearnMinutes: 60,
@@ -52,7 +60,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
         evidenceDays: 90,
     }),
     knownBad: Object.freeze([]),
-    ai: Object.freeze({ model: null, dailyBudget: 200 }),
+    resourceAlerts: DEFAULT_ALERTS,
+    ai: Object.freeze({ ...AI_OFF, dailyBudget: 200 }),
 });
 
 export function dataRoot(env = process.env) {
@@ -103,19 +112,42 @@ function onlyKeys(value, allowed, name) {
     }
 }
 
+function resourceAlerts(patch, current = DEFAULT_ALERTS) {
+    onlyKeys(plainObject(patch, 'resourceAlerts'), METRIC_KEYS, 'resourceAlerts');
+    const result = {};
+    for (const key of METRIC_KEYS) {
+        const name = `resourceAlerts.${key}`;
+        const change = Object.hasOwn(patch, key) ? plainObject(patch[key], name) : {};
+        const defaults = DEFAULT_ALERTS[key];
+        onlyKeys(change, Object.keys(defaults), name);
+        const item = { ...defaults, ...current[key], ...change };
+        if (typeof item.enabled !== 'boolean') throw fail('invalid_settings', `${name}.enabled must be a boolean.`);
+        if (!['medium', 'high'].includes(item.severity)) throw fail('invalid_settings', `${name}.severity must be medium or high.`);
+        const runtime = key === 'runtime';
+        number(item.threshold, `${name}.threshold`, {
+            min: runtime ? 1 : 0.01, max: runtime ? 5256000 : key === 'cpu' ? 1000000 : 1000000000, integer: runtime,
+        });
+        if ('sustainSeconds' in defaults) number(item.sustainSeconds, `${name}.sustainSeconds`, { min: 0, max: 86400, integer: true });
+        result[key] = item;
+    }
+    return result;
+}
+
 const SHA256 = /^[0-9a-f]{64}$/;
 
 // Applies a patch of administrator settings to the current ones and returns the complete, validated result. A field
 // that is not in the patch keeps its value; a field that is in it is replaced as a whole (lists) or per key (retention).
 export function normalizeSettings(patch, current = DEFAULT_SETTINGS) {
     const input = plainObject(patch ?? {}, 'settings');
-    onlyKeys(input, ['learningWindowHours', 'relearnMinutes', 'retention', 'knownBad', 'ai'], 'settings');
+    onlyKeys(input, ['learningWindowHours', 'relearnMinutes', 'retention', 'knownBad', 'ai', 'resourceAlerts'], 'settings');
     const next = {
         learningWindowHours: current.learningWindowHours,
         relearnMinutes: current.relearnMinutes,
         retention: { ...current.retention },
         knownBad: [...current.knownBad],
-        ai: { ...current.ai },
+        resourceAlerts: resourceAlerts('resourceAlerts' in input ? input.resourceAlerts : {}, current.resourceAlerts),
+        // An older database can contain just a gateway model. Never infer a robot from it.
+        ai: { ...(aiTarget(current.ai) || AI_OFF), dailyBudget: current.ai.dailyBudget },
     };
     if ('learningWindowHours' in input) next.learningWindowHours = number(input.learningWindowHours, 'learningWindowHours', { min: 1 / 60, max: 24 * 30 });
     if ('relearnMinutes' in input) next.relearnMinutes = number(input.relearnMinutes, 'relearnMinutes', { min: 1, max: 24 * 60, integer: true });
@@ -136,12 +168,13 @@ export function normalizeSettings(patch, current = DEFAULT_SETTINGS) {
     }
     if ('ai' in input) {
         const ai = plainObject(input.ai, 'ai');
-        onlyKeys(ai, ['model', 'dailyBudget'], 'ai');
-        if ('model' in ai) {
-            // The library resolves a model by its provider-qualified name (`soul_gateway/<model>`) only. An empty string is how the
-            // tool's schema says "off" (it has no null); null is still accepted from a caller that sends it.
-            if (ai.model !== null && ai.model !== '' && !isQualifiedModelName(ai.model)) throw fail('invalid_settings', 'ai.model must be a provider-qualified model name such as provider/model, or null.');
-            next.ai.model = ai.model || null;
+        onlyKeys(ai, ['robotId', 'codingAgent', 'model', 'dailyBudget'], 'ai');
+        if ('robotId' in ai || 'codingAgent' in ai || 'model' in ai) {
+            // The tool schema uses empty strings for Off. Also accept model: null from older callers.
+            const off = 'model' in ai && [ai.model, ai.robotId, ai.codingAgent].every(value => value == null || value === '');
+            const target = off ? AI_OFF : aiTarget(ai);
+            if (!target) throw fail('invalid_settings', 'Choose a robot, coding agent and model together, or turn AI off.');
+            Object.assign(next.ai, target);
         }
         if ('dailyBudget' in ai) next.ai.dailyBudget = number(ai.dailyBudget, 'ai.dailyBudget', { min: 0, max: 100_000, integer: true });
     }

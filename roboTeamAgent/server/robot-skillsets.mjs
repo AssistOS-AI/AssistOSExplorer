@@ -111,8 +111,7 @@ export class RobotSkillsets {
         if (!local.startsWith(`${workspace}${path.sep}`)) throw invalid('skillset source must be inside the workspace');
         const dataRoot = await fs.realpath(this.robotStore.dataDir);
         if (local === dataRoot || local.startsWith(`${dataRoot}${path.sep}`) || dataRoot.startsWith(`${local}${path.sep}`)) throw invalid('skillset source cannot contain robot private data');
-        const sets = repo.skillsets || [];
-        const skills = sets.length ? [...new Set(sets.flatMap(set => set.skills))] : repo.skills;
+        const skills = repo.skills;
         return this.robotStore.withRobot(robotId, async (robot, save) => {
             const available = robot.repositories || [];
             if (available.some(entry => entry.name === repo.name)) throw invalid('repository already exists');
@@ -123,7 +122,7 @@ export class RobotSkillsets {
         });
     }
 
-    // repo/set for a repository that declares skillsets, repo/skill for one that does not.
+    // Named groups toggle their members; individual switches change one entry in the same list.
     async setSkillsetEnabled(robotId, { id, enabled }) {
         if (typeof id !== 'string' || typeof enabled !== 'boolean' || !id.includes('/')) throw invalid('selection id and boolean enabled are required');
         const separator = id.indexOf('/');
@@ -131,11 +130,8 @@ export class RobotSkillsets {
         const [view] = await this.hydrate([await this.robotStore.withRobot(robotId, async robot => robot)]);
         const repo = availableRepositories(view).find(item => item.name === repoName);
         if (!repo) throw invalid('repository not found');
-        let members;
-        if (repo.definitions?.length) {
-            members = repo.definitions.find(set => set.name === member)?.skills;
-            if (!members) throw invalid('skillset not found; use skillset controls for this repository');
-        } else {
+        let members = repo.definitions?.find(set => set.name === member)?.skills;
+        if (!members) {
             if (!repo.skills.some(skill => skill.name === member)) throw invalid('skill not found');
             members = [member];
         }
@@ -253,7 +249,7 @@ export function publicRepositories(robot) {
 }
 
 export function individualSkillRepositories(robot) {
-    return availableRepositories(robot).filter(repo => !(repo.definitions || []).length).map(repo => ({
+    return availableRepositories(robot).filter(repo => !repo.builtin).map(repo => ({
         id: repo.name,
         skills: repo.skills.filter(skill => skillIsActive(repo, skill.name)).map(({ name, description }) => ({ name, description })),
     }));

@@ -25,6 +25,7 @@ function gitMentions(text) {
 // [file, line pattern, count, why]
 const REVIEWED = [
     // The Ploinky workflows' checkout lies outside the workspace, and a Box mounts it read-only.
+    ['.github/workflows/update-explorer-qa-ploinky.yml', /git ls-remote --symref "\$PLOINKY_URL" HEAD|git -C "\$CHECKOUT" (?:remote get-url origin|status --porcelain|symbolic-ref HEAD|fetch --quiet|merge-base --is-ancestor|rev-parse (?:HEAD|FETCH_HEAD)|merge --quiet --ff-only)/, 9, 'the remote default branch and the existing host-only Ploinky checkout, mounted read-only into the Box'],
     ['.github/workflows/deploy-explorer-qa-ploinky.yml', /^for tool in git node curl podman flock; do$/, 2, 'prerequisite presence checks of the two host bootstrap sessions'],
     ['.github/workflows/deploy-explorer-qa-ploinky.yml', /git ls-remote --symref "\$PLOINKY_URL" HEAD|^git clone --quiet --branch "\$BRANCH" "\$PLOINKY_URL" "\$CHECKOUT"$|git -C "\$CHECKOUT" /, 7, 'BOOTSTRAP_OUTSIDE_BOX'],
     ['.github/workflows/deploy-explorer-qa-ploinky.yml', /^git -C "\$GITHUB_WORKSPACE\/\.qa-bizanso-source" archive --format=tar HEAD \| run_in_box "\$COPY_PROGRAM"$/, 1, 'runs on the GitHub runner, in a checkout actions/checkout just created; no Box can write it'],
@@ -129,6 +130,7 @@ test('the scanner flags every Git invocation form, but not .git suffixes, identi
 test('the scan covers the QA workflows, the script directories they invoke, and the other files they invoke', () => {
     const files = targets();
     for (const expected of ['.github/workflows/deploy-explorer-qa-ploinky.yml', '.github/workflows/destroy-explorer-qa-ploinky.yml',
+        '.github/workflows/update-explorer-qa-ploinky.yml',
         '.github/workflows/deploy-explorer-qa-bizanso.yml', '.github/workflows/deploy-explorer-qa-scriptahub.yml',
         'tests/smoke/lib/deploy-qa-ploinky-workflows.test.mjs', 'tests/smoke/lib/deploy-qa-product-workflows.test.mjs',
         '.github/scripts/qaPreflightHost.sh', '.github/scripts/qaSourceInventory.mjs', '.github/scripts/qaPublication.mjs',

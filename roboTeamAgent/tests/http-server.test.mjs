@@ -414,3 +414,36 @@ test('static assets revalidate with ETag and 304 while pages, config and JSON st
         await response.arrayBuffer();
     }
 });
+
+test('security opinion requires internal marker, a current catalog model and a live deadline', async t => {
+    const fixture = await startFixture();
+    t.after(() => fixture.close());
+    const robot = { id: 'opinion-robot' };
+    fixture.robotStore.get = async id => id === robot.id ? robot : null;
+    const calls = [];
+    let catalogAgent = 'claude';
+    fixture.runtimeManager.roboWork.call = async (tool, input, options) => {
+        calls.push({ tool, input, options });
+        if (tool === 'robot_models') return { agent: catalogAgent, models: [{ id: 'claude-test' }] };
+        return { outputText: 'review' };
+    };
+    const input = { robotId: robot.id, agent: 'claude', model: 'claude-test', prompt: 'inspect', deadline: Date.now() + 10000 };
+    const send = (body, marker = 'security-monitor') => globalThis.fetch(`${fixture.baseUrl}/api/security-opinion`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-roboteam-internal-token': 'test-token', 'x-roboteam-opinion-origin': marker }, body: JSON.stringify(body),
+    });
+    assert.equal((await send(input, 'agent')).status, 400);
+    assert.equal((await send({ ...input, extra: true })).status, 400);
+    assert.equal((await send({ ...input, deadline: Date.now() - 1 })).status, 400);
+    assert.equal((await send({ ...input, prompt: 'é'.repeat(16385) })).status, 400);
+    assert.equal((await send({ ...input, model: 'claude-other' })).status, 400);
+    catalogAgent = 'pi';
+    assert.equal((await send(input)).status, 400);
+    assert.equal(calls.at(-1).tool, 'robot_models');
+    catalogAgent = 'claude';
+    const response = await send(input);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { outputText: 'review' });
+    assert.deepEqual(calls.at(-1).input, input);
+    assert.equal(calls.at(-1).tool, 'robot_security_opinion');
+    assert.equal(calls.at(-1).options.noRetry, true);
+});

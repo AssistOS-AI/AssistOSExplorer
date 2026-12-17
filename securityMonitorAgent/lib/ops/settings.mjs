@@ -2,6 +2,8 @@
 // patch keeps its value. The private-home scan switch is a per-agent value that the Router also needs, so a change of it
 // is sent to the Router like a change of the monitoring switch. `privateHomeScan` names only the agents whose choice
 // changes: an agent that is not named keeps its choice (the page sends the agents it changed, not the whole list).
+import { diskMetrics } from '../resourceAlerts.mjs';
+import { aiTarget } from '../aiTarget.mjs';
 import { fail } from '../errors.mjs';
 import { assertAgentRef, normalizeSettings } from '../settings.mjs';
 import { assertPolicyFits, assertRowAllowed } from './agents.mjs';
@@ -11,19 +13,20 @@ function presentSettings(ctx) {
     const privateHomeScan = {};
     for (const row of ctx.processor.agents.list()) if (row.scanPrivateHome) privateHomeScan[row.agent] = true;
     // The model list is not part of the settings: the page asks `security_monitor_ai_models_list` when the tab opens, so
-    // that reading the settings never waits for the gateway.
+    // that reading the settings never waits for RoboTeam.
     return {
         learningWindowHours: settings.learningWindowHours,
         relearnMinutes: settings.relearnMinutes,
         retention: { ...settings.retention },
         knownBad: [...settings.knownBad],
-        ai: { model: settings.ai.model, dailyBudget: settings.ai.dailyBudget },
+        ai: { ...settings.ai },
+        resourceAlerts: structuredClone(settings.resourceAlerts),
         privateHomeScan,
     };
 }
 
 export function settingsGet(_args, ctx) {
-    return { settings: presentSettings(ctx) };
+    return { settings: presentSettings(ctx), resourceCoverage: ctx.processor.resourceCoverage(ctx.stream().policy?.diskUnsupported) };
 }
 
 export async function settingsUpdate(args, ctx) {
@@ -31,8 +34,26 @@ export async function settingsUpdate(args, ctx) {
     // ignored, so that no caller believes it was saved.
     if (Object.hasOwn(args, 'email')) throw fail('bad_request', 'E-mail alerts are not available: they are deferred, and alerts are shown on the Security Monitor page.');
     const { privateHomeScan, ...patch } = args;
+    const candidate = normalizeSettings(patch, ctx.processor.settings);
+    if (patch.ai?.model) {
+        const target = aiTarget(candidate.ai);
+        let available = false;
+        try {
+            const robots = await ctx.ai.listRobots();
+            if (robots.some(robot => robot.id === target.robotId && robot.codingAgents.includes(target.codingAgent))) {
+                const models = await ctx.ai.listModels(target);
+                available = models.some(model => model.id === target.model);
+            }
+        } catch {
+            throw fail('catalog_unavailable', 'Could not verify the robot model. Check the robot login and reload.');
+        }
+        if (!available) throw fail('invalid_settings', 'Choose a model from the selected robot’s current catalog.');
+        if (ctx.ai.signal.aborted) throw fail('settings_changed', 'The AI selection changed. Reload before saving.');
+    }
+    // A catalog lookup can overlap another administrator's patch. Merge into the latest settings before writing.
     const current = ctx.processor.settings;
     const next = normalizeSettings(patch, current);
+    const selectionChanged = ['robotId', 'codingAgent', 'model'].some(key => current.ai[key] !== next.ai[key]);
     let scanChanged = false;
     const scanTargets = [];
     if (privateHomeScan !== undefined) {
@@ -64,11 +85,14 @@ export async function settingsUpdate(args, ctx) {
             }
         }
         if (changed.some((key) => !key.startsWith('privateHomeScan:'))) ctx.store.writeSettings(next);
+        if (changed.includes('knownBad')) ctx.processor.behavior?.checkSettings(next);
         if (changed.length) ctx.audit(ctx.actor, 'settings.update', { subject: 'settings', changed });
     });
     ctx.processor.setSettings(next);
-    const policy = scanChanged ? await ctx.publishPolicy() : ctx.policyState();
-    return { settings: presentSettings(ctx), changed, policy };
+    if (selectionChanged) ctx.targetChanged();
+    const diskChanged = diskMetrics(current.resourceAlerts).join() !== diskMetrics(next.resourceAlerts).join();
+    const policy = scanChanged || diskChanged ? await ctx.publishPolicy() : ctx.policyState();
+    return { ...settingsGet({}, ctx), changed, policy };
 }
 
 export const settingsOps = Object.freeze({

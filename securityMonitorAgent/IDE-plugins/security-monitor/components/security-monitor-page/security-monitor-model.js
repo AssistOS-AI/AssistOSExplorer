@@ -188,6 +188,7 @@ function stopIdentityValue(value) {
 
 // Whether a finding gets a stop button, and the exact request when it does. Fail closed: every doubt is a reason.
 export function stopEligibility(finding) {
+    if (finding?.rule === 'behavior-anomaly') return { allowed: false, reason: 'A behavior episode summarizes an agent, not an individual process. Open a related finding to investigate it.' };
     const owner = finding?.owner || {};
     const kind = text(owner.kind);
     if (kind === 'ploinky' || text(finding?.agent) === 'ploinky') return { allowed: false, reason: NO_BUTTON_REASONS.ploinky };
@@ -294,6 +295,7 @@ export function healthConditions(status, { now, fetchedAt, fetchError = null } =
         conditions.push({ id: 'unreachable', level: 'error', text: `The Security Monitor did not answer: ${displaySafe(fetchError, 300)}. What is shown below may be out of date.` });
     }
     if (!status) return conditions;
+    if (status.behavior?.warning) conditions.push({ id: 'behavior', level: 'warn', text: `Behavior observation: ${displaySafe(status.behavior.warning, 300)}` });
     if (status.banners?.some((banner) => banner.code === 'policy-not-applied')) {
         conditions.push({ id: 'policy-not-applied', level: 'error', text: 'The monitoring switch list in force was not set by the monitor: agents may be watched or unwatched against your settings until Ploinky’s Router restarts.' });
     }
@@ -378,10 +380,85 @@ export function parsePositiveInteger(value, label, { min = 1, max = 36_500 } = {
 
 export const SEVERITY_ORDER = Object.freeze({ high: 0, medium: 1, low: 2 });
 
+export const SUGGESTABLE_RULES = Object.freeze(['new-program', 'ploinky-new-program']);
+
+// A stored AI answer that rates a never-seen-program finding low risk (DS004 "AI second opinion").
+// Replaced scripts and changed programs (`program-changed`, `code-script-low`) are never labelled benign or suggested.
+export function hasLowAiOpinion(finding) {
+    const ai = finding?.ai;
+    return SUGGESTABLE_RULES.includes(finding?.rule)
+        && Boolean(ai) && typeof ai === 'object' && ai.status === 'ok' && ai.risk === 'low' && finding.severity !== 'high';
+}
+
+// Labels the finding and orders it after the others of its severity when no High finding exists for the program;
+// it never hides a finding or changes its status.
+export function isLikelyBenign(finding) {
+    return hasLowAiOpinion(finding) && finding.learn?.relatedHigh !== true;
+}
+
+// An open never-seen-program finding the monitor would let an administrator learn, with every fingerprinted file scanned
+// clean by YARA, a likely-benign AI answer, and no High finding for the same program. Approving it is still the
+// administrator's `learn` action, with the monitor's own checks.
+export function isAiSuggestion(finding) {
+    return finding?.status === 'open' && finding.learn?.eligible === true && finding.learn?.suggestable === true
+        && finding.learn?.scanClean === true && isLikelyBenign(finding);
+}
+
 export function compareFindings(left, right) {
     const bySeverity = (SEVERITY_ORDER[left.severity] ?? 3) - (SEVERITY_ORDER[right.severity] ?? 3);
     if (bySeverity) return bySeverity;
+    const byOpinion = Number(isLikelyBenign(left)) - Number(isLikelyBenign(right));
+    if (byOpinion) return byOpinion;
     return (new Date(right.lastAt).getTime() || 0) - (new Date(left.lastAt).getTime() || 0);
+}
+
+export function isScanCoverageFinding({ rule, facts }) {
+    return ['scan-refused', 'scan-unavailable', 'scan-private-location'].includes(rule)
+        || (rule === 'program-unverifiable' && facts.reason === 'known-path-fingerprint-unavailable');
+}
+
+function isUnverifiedMount(file) {
+    return file.unavailable === 'restricted' && file.unavailableReason === 'mount origin could not be verified' && !file.sha256;
+}
+
+// Use the original evidence. The latest scan on a repeated finding can concern a different attempt.
+function mountFailure(finding) {
+    const { severity, agent, rule, program, facts } = finding;
+    if (severity !== 'medium' || !agent.trim() || !isScanCoverageFinding(finding)) return false;
+    if (rule === 'scan-refused') {
+        return facts.reason === 'restricted' && ['exe', 'script'].includes(facts.which) && isUnverifiedMount(program[facts.which]);
+    }
+    if (rule !== 'program-unverifiable') return false;
+    const missing = [program.exe, program.script].filter(file => file.unavailable);
+    return missing.length > 0 && missing.every(isUnverifiedMount);
+}
+
+// Within a single status page, group first observations spanning at most one Router proof wait.
+// A repeat updates lastAt and count but cannot pull a later incident into an old one.
+const MOUNT_WINDOW_MS = 120_000;
+
+export function coverageGroups(findings) {
+    const candidates = findings.filter(mountFailure).map(finding => ({
+        finding, at: typeof finding.firstAt === 'string' ? Date.parse(finding.firstAt) : finding.firstAt,
+    })).filter(item => Number.isFinite(item.at)).sort((a, b) => a.at - b.at);
+    const groups = new Map();
+    for (let i = 0; i < candidates.length;) {
+        const start = candidates[i].at;
+        const members = [];
+        while (i < candidates.length && candidates[i].at <= start + MOUNT_WINDOW_MS) {
+            members.push(candidates[i++].finding);
+        }
+        const agents = new Set(members.map(f => f.agent)).size;
+        if (agents < 2) continue;
+        const group = {
+            key: String(start), agents, firstAt: start, members: [], expanded: false,
+            count: members.reduce((sum, f) => sum + f.count, 0),
+        };
+        for (const member of members) groups.set(member.id, group);
+    }
+    // Keep the tool's order, including its ID tie-breaker when several sightings share the same time.
+    for (const finding of findings) groups.get(finding.id)?.members.push(finding);
+    return groups;
 }
 
 export function agentDisplayName(ref) {

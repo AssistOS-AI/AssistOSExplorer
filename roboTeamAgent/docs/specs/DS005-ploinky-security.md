@@ -107,3 +107,7 @@ Legacy OAuth access tokens carrying the GitHub OAuth prefix are classified as Gi
 ### Execution history access
 
 Robot [execution history](wiki.html#definition-execution-history) and error receipts require a verified direct, non-guest user entitled to Explorer. The router-signed principal is the only receipt owner; internal tokens and client-declared principals do not qualify. Reads must not acknowledge errors. Receipt writes use the existing router mutation proof and exact signed body verification. History contains bounded diagnostics with credential values masked, not complete transcripts or arbitrary native metadata. Browser rendering uses text nodes and constructs workflow URLs from validated run IDs.
+
+### Security opinions
+
+`robot_security_opinion` accepts only the verified same-repository Security Monitor agent acting on its own behalf. It requires an existing robot, a currently advertised exact Claude or Pi model, a text prompt of at most 32768 UTF-8 bytes and an absolute deadline within 20 seconds. RoboTeam forwards those fixed fields to RoboWork and returns at most 4000 characters of text. Failures are sanitized; this path does not start an ordinary robot task. The `robot_list` feature `securityOpinion` advertises this interface.

@@ -14,10 +14,12 @@
       <p class="breadcrumbs"><a href="index.html">Documentation</a> / Limits</p>
       <h1>Limits</h1>
       <p>This page lists what the monitor cannot see or prove. Each row has one home here, and the specifications refer to it from <a href="specsLoader.html?spec=DS000-vision.md">DS000</a>.</p>
-      <div class="table-wrap"><table><thead><tr><th>Limit</th><th>Reason</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>Limit</th><th>Reason</th></tr></thead><tbody><tr><td>Resource alerts</td><td>Process alerts are disabled by default. Disk I/O is observed per-process kernel accounting, including waited-for children, not attributed storage or physical free space; cancelled writes are not subtracted. Open-file allocated space is a delayed, bounded, possibly partial observation, not total space used by the process. It contains no file names or contents. Older Routers may not support disk metrics; coverage reports unavailable. R6 remains a separate High finding for an unfamiliar program using 240 CPU-seconds within five minutes.</td></tr>
 <tr><td>A program that lives less than about one second can be missed</td><td>The inventory is sampled about once per second. It is not kernel tracing.</td></tr>
 <tr><td>The server outside the Box is invisible</td><td>Only programs inside Ploinky and its agents are watched. An attack on the host, such as one on a host database, would not be seen.</td></tr>
 <tr><td>Malware present during learning becomes normal</td><td>Learning is automatic. Rules and the scanner still apply, and the Programs tab lists everything known so an administrator can remove an entry.</td></tr>
+<tr><td>An AI suggestion is a model's guess about attacker-chosen text</td><td>The model sees only the masked name, command line, paths and matched rules, never the file. Suggestions are restricted to never-seen programs whose fingerprinted files passed a clean YARA scan and have no related High finding. A suggestion changes nothing until an administrator ticks and approves it individually, the approval adds only the exact fingerprinted program, and the rules that do not consult the normal list and the scanner keep applying to it. Approving suggestions without checking the paths, hashes and command line shown would still teach the monitor whatever the model believed.</td></tr>
+<tr><td>A learned program that is already running is not re-judged</td><td>Adding a program from its finding affects its next run. A process that is running keeps the decision it was judged with until it exits.</td></tr>
 <tr><td>An update may not start a learning window</td><td>Only a signal an agent cannot fake does. After a deploy that changes code or a manifest, an administrator uses "learn again" for each updated agent, or the daily summary lists the changed programs.</td></tr>
 <tr><td>A script in a private data location is fingerprinted, not scanned</td><td>The path comes from a command line the attacker controls, so the named file may be private data. An administrator can allow scanning the private home per agent.</td></tr>
 <tr><td>The script of a program that exits within a second or two may be neither fingerprinted nor scanned</td><td>Reading a script needs a helper process tied to a program that was observed. The executable is still fingerprinted.</td></tr>
@@ -49,6 +51,8 @@
 </tbody></table></div>
       <h2>Owner decisions still open</h2>
       <p>The rule package is decided: the filter above. One of the largest sources requires the rule author to be credited, so a finding shows the author and licence of the rule that matched. Tests of the reader and the stream on a Linux-hosted Box and on a robot's inner container have not been run.</p>
+      <h2>Behavior profiles</h2>
+      <p>Observation and shadow comparisons generate no alerts or model calls. The public service keeps behavior alerts and opinions disabled pending a live pilot and release. A profile with missing contributor proof or lost training input cannot be approved. A file blocker can limit relationship evidence across the workspace while numerical sampling continues.</p>
     </div>
   </main>
   <footer class="site-footer" data-include="partials/footer.html"></footer>

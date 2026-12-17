@@ -189,7 +189,7 @@ test('M3: the Ploinky row offers exceptions and "Learn again", and still has no 
     assert.equal(ploinky.find((element) => element.tagName === 'select'), null, 'no mode');
     assert.deepEqual(ploinky.querySelectorAll('button').map((button) => button.textContent).sort(), ['Learn again', 'Save changes']);
     const boxes = ploinky.querySelectorAll('input');
-    assert.equal(boxes.length, 13);
+    assert.equal(boxes.length, 19, 'the original 13 rules and six configurable resource alerts');
     assert.equal(boxes[1].checked, true, 'R2 is shown as the exception it is');
     boxes[3].checked = true;
     await boxes[3].fire('change');

@@ -14,7 +14,7 @@ function stopAnswer(args) {
 
 function setup(t, { findings = [finding()], callMonitor, disable } = {}) {
     const created = installDocument(t);
-    const root = makeRoot({ 'findings-filters': 'div', 'findings-rows': 'tbody', 'findings-empty': 'p', 'finding-detail': 'article' });
+    const root = makeRoot({ 'findings-filters': 'div', 'findings-rows': 'tbody', 'findings-empty': 'p', 'finding-detail': 'article', 'findings-pager': 'div' });
     const statuses = [];
     const calls = [];
     const state = { findings };
@@ -38,6 +38,16 @@ async function select(env, id = 'f-1') {
     await env.view.load();
     env.view.open(id);
 }
+
+test('resource finding shows the process measurement, threshold and partial coverage', async (t) => {
+    const sample = finding({ rule: 'resource-cpu', facts: { metric: 'cpu', value: 250, threshold: 200, unit: '%', sustainSeconds: 30, observedSeconds: 45, partial: true } });
+    const env = setup(t, { findings: [sample] });
+    await select(env);
+    assert.match(env.detail.textContent, /CPU usage for PID \d+ reached at least 250 %\. The threshold was 200 %/);
+    assert.match(env.detail.textContent, /above the threshold for 45 seconds/);
+    assert.match(env.detail.textContent, /required duration 30 seconds/);
+    assert.match(env.detail.textContent, /Only part of the measurement was available/);
+});
 
 const HOSTILE = {
     name: '<img src=x onerror=alert(1)>',
@@ -344,6 +354,116 @@ test('a second press while a stop is in flight is ignored; the flow finishes aft
 });
 
 // The list.
+function mountRefusal(i, overrides = {}) {
+    const which = i % 2 ? 'exe' : 'script';
+    const agent = `Repo/agent${i % 19}`;
+    const at = Date.UTC(2026, 11, 15, 13, 45, 8) + i * 100;
+    const fingerprint = { unavailable: 'restricted', reason: 'mount origin could not be verified' };
+    return finding({
+        id: String(i + 1), agent, severity: 'medium', rule: 'scan-refused', facts: { which, reason: 'restricted' },
+        title: 'File could not be scanned', firstAt: at, lastAt: at, count: 1,
+        program: { name: 'node', [which]: { path: '/code/example', fingerprint } },
+        owner: { ...finding().owner, agent }, scan: { state: 'refused', which, reason: 'restricted' },
+        ...overrides,
+    });
+}
+
+test('a shared mount failure is one expandable warning with all original actions and evidence', async (t) => {
+    const burst = Array.from({ length: 296 }, (_, i) => mountRefusal(i));
+    const env = setup(t, { findings: [finding({ id: 'high' }), ...burst, finding({ id: 'low', severity: 'low' })] });
+    const original = structuredClone(env.state.findings);
+    await env.view.load();
+    const group = () => env.rows.children.find(row => row.dataset.coverageGroup);
+    const ids = () => env.rows.children.map(row => row.dataset.findingId).filter(Boolean);
+    assert.deepEqual(ids(), ['high', 'low']);
+    assert.equal(env.rows.children.length, 3);
+    assert.match(group().textContent, /296 findings.*19 agents/);
+    assert.equal(group().querySelector('button').getAttribute('aria-expanded'), 'false');
+    await group().click();
+    assert.deepEqual(ids(), ['high', ...burst.map(f => f.id).reverse(), 'low']);
+    assert.equal(group().querySelector('button').getAttribute('aria-expanded'), 'true');
+    const member = () => env.rows.children.find(row => row.dataset.findingId === '296');
+    await member().click();
+    assert.equal(env.rows.children[3].byRole('finding-detail'), env.detail);
+    assert.match(env.detail.textContent, /mount origin could not be verified/);
+    assert.match(env.detail.textContent, /Automatic AI review skips/);
+    const note = env.detail.querySelector('textarea');
+    note.value = 'draft';
+    await note.fire('input');
+    await env.view.load({ quiet: true });
+    assert.equal(env.detail.querySelector('textarea'), note);
+    await env.detail.byRole('stop-button').click();
+    assert.ok(env.detail.byRole('stop-confirm'));
+    await group().click();
+    assert.equal(env.detail.hidden, true);
+    await group().click();
+    await member().click();
+    assert.equal(env.detail.querySelector('textarea').value, 'draft');
+    assert.equal(env.detail.byRole('stop-confirm'), null);
+    assert.deepEqual(env.state.findings, original);
+    await env.detail.byText('button', 'Acknowledge').click();
+    assert.deepEqual(env.calls.filter(([name]) => name === 'security_monitor_finding_update'),
+        [['security_monitor_finding_update', { id: '296', action: 'acknowledge' }]]);
+});
+
+test('only matching mount evidence across agents groups, without chaining windows or hiding High findings', async (t) => {
+    const companion = { rule: 'program-unverifiable', facts: { reason: 'known-path-fingerprint-unavailable' } };
+    const base = mountRefusal(0).firstAt;
+    const samples = [
+        mountRefusal(0), mountRefusal(1, { ...companion, firstAt: base + 119_000 }),
+        mountRefusal(2, { firstAt: base + 238_000 }), mountRefusal(3, { firstAt: base + 238_001, agent: 'Repo/agent2' }),
+        mountRefusal(4, { severity: 'high' }), mountRefusal(5, { rule: 'R7' }),
+        mountRefusal(6, { facts: { which: 'exe', reason: 'restricted' } }),
+        mountRefusal(7, { facts: { which: 'invalid', reason: 'restricted' } }),
+        mountRefusal(8, { facts: { which: 'script', reason: 'budget' } }),
+        mountRefusal(9, { program: { exe: { fingerprint: { unavailable: 'restricted', reason: 'protected file' } } } }),
+        mountRefusal(10, { ...companion, facts: { reason: 'known-path-unavailable-now-fingerprinted' } }),
+        mountRefusal(11, { ...companion, program: { ...mountRefusal(11).program, script: { fingerprint: { unavailable: 'refused' } } } }),
+        mountRefusal(12, { firstAt: null }), mountRefusal(13, { program: {} }),
+        mountRefusal(14, { status: 'dismissed' }),
+    ];
+    const env = setup(t, { findings: samples });
+    await env.view.load();
+    const rows = env.rows.children;
+    assert.equal(rows.filter(row => row.dataset.coverageGroup).length, 1);
+    assert.match(rows.find(row => row.dataset.coverageGroup).textContent, /2 findings/);
+    assert.deepEqual(new Set(rows.map(row => row.dataset.findingId).filter(Boolean)), new Set(samples.slice(2, -1).map(f => f.id)));
+});
+
+test('paging uses the last underlying ID and stale page replies cannot replace another filter', async (t) => {
+    const burst = Array.from({ length: 500 }, (_, i) => mountRefusal(i)).reverse();
+    const pending = deferred();
+    const calls = [];
+    let delay = false;
+    const env = setup(t, { callMonitor: async (name, args) => {
+        calls.push(args);
+        if (args.status !== 'open') return { findings: [] };
+        if (!args.before) return { findings: burst };
+        if (delay) return pending.promise;
+        return { findings: [finding({ id: '501', severity: 'low' })] };
+    } });
+    const pager = env.root.byRole('findings-pager');
+    await env.view.load();
+    assert.equal(env.rows.children.length, 1);
+    assert.match(env.statuses.at(-1), /500 open findings on this page/);
+    await pager.byText('button', 'Next').click();
+    assert.deepEqual(calls[1], { status: 'open', limit: 500, before: '1' });
+    assert.equal(env.rows.children[0].dataset.findingId, '501');
+    assert.equal(pager.byText('button', 'Next').disabled, true);
+    await env.view.load({ quiet: true });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2], calls[1]);
+    await pager.byText('button', 'Previous').click();
+    delay = true;
+    const waiting = pager.byText('button', 'Next').click();
+    env.view.select('dismissed');
+    pending.resolve({ findings: burst });
+    await waiting;
+    assert.deepEqual(calls.at(-1), { status: 'dismissed', limit: 500 });
+    assert.equal(env.rows.children.length, 0);
+    assert.equal(pager.hidden, true);
+});
+
 test('the list is filtered by status, sorted by severity, and shows an empty state', async (t) => {
     const env = setup(t, { findings: [
         finding({ id: 'low', severity: 'low' }), finding({ id: 'high', severity: 'high' }),

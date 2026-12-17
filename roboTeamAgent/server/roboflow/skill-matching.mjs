@@ -4,17 +4,17 @@ import { robotCodingAgents, GUI_CODING_AGENTS } from '../coding-agents.mjs';
 import { isCoordinator } from './graph.mjs';
 
 export const COVERAGE_WARNING = 'No robot has these matching skillsets, add or edit a robot to ensure the workflow runs correctly';
-// A repository contributes either its declared skillsets or, when it declares
-// none, its individual skills, mirroring robot task configuration.
+// External repositories expose both named groups and active individual skills.
 export function robotSelections(robot) {
     const selections = availableSkillsets(robot).filter(set => set.enabled).map(set => ({
         id: set.id, kind: 'skillset', selector: set.id, name: set.name,
         description: set.description, repositoryId: set.repository.name, repositoryName: set.repository.name,
     }));
     for (const repository of availableRepositories(robot)) {
-        if ((repository.definitions || []).length) continue;
+        if (repository.builtin) continue;
         for (const skill of repository.skills || []) {
             if (!skillIsActive(repository, skill.name)) continue;
+            if (repository.definitions?.some(set => set.name === skill.name)) continue;
             const id = `${repository.name}/${skill.name}`;
             selections.push({ id, kind: 'skill', selector: id, name: skill.name, description: skill.description,
                 repositoryId: repository.name, repositoryName: repository.name });
@@ -57,7 +57,10 @@ export async function discoverWorkflowSkillsets(client) {
             const definitions = repository.skillsets || [];
             if (definitions.length) for (const set of definitions) skillsets.push({ id: `${repository.name}/${set.name}`, kind: 'skillset',
                 name: set.name, description: set.description, skills: set.skills, ...shared });
-            else for (const name of repository.skills || []) skillsets.push({ id: `${repository.name}/${name}`, kind: 'skill', name, description: '', ...shared });
+            for (const name of repository.skills || []) {
+                if (definitions.some(set => set.name === name)) continue;
+                skillsets.push({ id: `${repository.name}/${name}`, kind: 'skill', name, description: '', ...shared });
+            }
         } catch (error) { diagnostics.push({ repository: repository.name, message: error.message }); }
     }
     for (const set of COPILOT_SKILLSETS) skillsets.push({ id: `copilot/${set.name}`, kind: 'skillset', name: set.name,

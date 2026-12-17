@@ -490,11 +490,11 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
         sendJson(res, 201, { ok: true, workflow: await roboflow.createWorkflow(await readJsonBody(req)) });
         return true;
     }
-    const securityFirewallWorkflow = pathname.match(new RegExp(`^${WORKFLOW_PATH}/securityFirewall$`))?.[1];
-    if (securityFirewallWorkflow && req.method === 'PUT') {
+    const inputGuardWorkflow = pathname.match(new RegExp(`^${WORKFLOW_PATH}/inputGuard$`))?.[1];
+    if (inputGuardWorkflow && req.method === 'PUT') {
         if (!req[ACCESS].canAdmin) { sendError(res, 403, 'administrator role is required'); return true; }
-        if (!await roboflow.registry.get(securityFirewallWorkflow)) { sendError(res, 404, 'workflow not found'); return true; }
-        sendJson(res, 200, { ok: true, ...roboflow.securityFirewall.configure(securityFirewallWorkflow, await readJsonBody(req), signedOwner(req)) });
+        if (!await roboflow.registry.get(inputGuardWorkflow)) { sendError(res, 404, 'workflow not found'); return true; }
+        sendJson(res, 200, { ok: true, ...roboflow.inputGuard.configure(inputGuardWorkflow, await readJsonBody(req), signedOwner(req)) });
         return true;
     }
     const workflowId = pathname.match(new RegExp(`^${WORKFLOW_PATH}$`))?.[1];
@@ -524,20 +524,20 @@ async function handleRoboFlow({ req, res, url, pathname, actor, roboflow, public
         await streamFlowEvents({ req, res, roboflow, flowId: eventsId, instanceId: url.searchParams.get('instanceId') || null });
         return true;
     }
-    const securityFirewallReviewId = pathname.match(new RegExp(`^${FLOW_PATH}/securityFirewall-review$`))?.[1];
-    if (securityFirewallReviewId && req.method === 'POST') {
+    const inputGuardReviewId = pathname.match(new RegExp(`^${FLOW_PATH}/inputGuard-review$`))?.[1];
+    if (inputGuardReviewId && req.method === 'POST') {
         if (!req[ACCESS].canAdmin) { sendError(res, 403, 'administrator role is required'); return true; }
-        const { decision } = await readJsonBody(req);
-        sendJson(res, 200, { ok: true, flow: await roboflow.reviewSecurityFirewall(securityFirewallReviewId, decision, signedOwner(req)) });
+        const { decision, reviewId } = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, flow: await roboflow.reviewInputGuard(inputGuardReviewId, decision, signedOwner(req), reviewId) });
         return true;
     }
     const flowId = pathname.match(new RegExp(`^${FLOW_PATH}$`))?.[1];
     if (flowId && req.method === 'GET') {
         const requested = String(url.searchParams.get('logs') || 'tail');
         const logMode = requested === 'full' ? 'full' : requested === 'none' ? 'none' : 'tail';
-        const canReviewSecurityFirewall = req[ACCESS].canAdmin;
-        const flow = await roboflow.getFlow(flowId, { logMode, includeSecurityFirewallContext: canReviewSecurityFirewall });
-        sendJson(res, 200, { ok: true, flow: { ...flow, canReviewSecurityFirewall } });
+        const canReviewInputGuard = req[ACCESS].canAdmin;
+        const flow = await roboflow.getFlow(flowId, { logMode, includeInputGuardContext: canReviewInputGuard });
+        sendJson(res, 200, { ok: true, flow: { ...flow, canReviewInputGuard } });
         return true;
     }
     const answerId = pathname.match(new RegExp(`^${FLOW_PATH}/human-input/answer$`))?.[1];
@@ -723,6 +723,36 @@ export function createRoboTeamServer(options) {
             const actor = requestActor(req, internalToken);
             if (!actor) return sendError(res, 401, 'authenticated Ploinky user is required');
 
+            if (pathname === '/api/security-opinion' && req.method === 'POST') {
+                try {
+                    if (!actor.internal || req.headers['x-roboteam-opinion-origin'] !== 'security-monitor'
+                        || Object.keys(req.headers).some(key => key.startsWith('x-roboteam-user-'))) throw new Error();
+                    const input = await readJsonBody(req);
+                    const { robotId, agent, model, prompt, deadline } = input;
+                    const validModel = typeof model === 'string' && model.length <= 264
+                        && !/^(?:default|auto)$|^soul[-_]gateway\//i.test(model)
+                        && (agent === 'pi' ? /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\/[a-zA-Z0-9][a-zA-Z0-9._+/@-]*$/.test(model)
+                            : agent === 'claude' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\[1m\])?$/.test(model));
+                    const remaining = () => deadline - Date.now();
+                    if (Object.keys(input).sort().join(',') !== 'agent,deadline,model,prompt,robotId'
+                        || typeof robotId !== 'string' || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(robotId)
+                        || !validModel || typeof prompt !== 'string' || !prompt.length || Buffer.byteLength(prompt) > 32768
+                        || !Number.isSafeInteger(deadline) || remaining() <= 0 || remaining() > 20000) throw new Error();
+                    const robot = await robotStore.get(robotId);
+                    if (!robot || remaining() <= 0) throw new Error();
+                    const catalog = await robotModels.list(robot, agent, { timeoutMs: remaining(), noRetry: true, deadline });
+                    if (remaining() <= 0 || catalog.agent !== agent || !Array.isArray(catalog.models)
+                        || !catalog.models.some(item => (typeof item === 'string' ? item : item?.id) === model)) throw new Error();
+                    if (!await robotStore.get(robotId) || remaining() <= 0) throw new Error();
+                    const answer = await runtimeManager.roboWork.call('robot_security_opinion', { robotId, agent, model, prompt, deadline },
+                        { timeoutMs: remaining(), noRetry: true, deadline });
+                    if (remaining() <= 0 || typeof answer?.outputText !== 'string' || answer.outputText.length > 4000) throw new Error();
+                    return sendJson(res, 200, { outputText: answer.outputText });
+                } catch {
+                    return sendJson(res, 400, { error: 'Security opinion unavailable' });
+                }
+            }
+
             if (pathname === '/' && req.method === 'GET') return servePage(res, publicDir, 'index.html', publicBasePath);
             if (pathname === '/config.js' && req.method === 'GET') {
                 res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
@@ -734,9 +764,9 @@ export function createRoboTeamServer(options) {
             if (['/page-loading.css', '/page-loading.js'].includes(pathname) && req.method === 'GET') {
                 return serveFile(req, res, publicDir, pathname.slice(1));
             }
-            if (['/workflow-editor.js', '/workflow-board.js', '/workflow-routing.js', '/workflow-generator.js', '/workflow-editor.css',
+            if (['/workflow-editor.js', '/workflow-skill-selection.js', '/workflow-board.js', '/workflow-routing.js', '/workflow-generator.js', '/workflow-editor.css',
                 '/flows.js', '/editor.js', '/generate.js', '/roboflow.js', '/roboflow.css', '/roboflow-api.js', '/workflow-execution.css', '/workflow-phase-list.js', '/workflow-execution-state.js', '/workflow-live-updates.js',
-                '/securityFirewall-review.js', '/log-render.js', '/webchat-logs.js', '/robot-logs.js', '/robot-log-viewer.js', '/summary.js', '/conversation-skills.js', '/conversation-skills-model.js'].includes(pathname) && req.method === 'GET') return serveFile(req, res, publicDir, pathname.slice(1));
+                '/inputGuard-review.js', '/log-render.js', '/webchat-logs.js', '/robot-logs.js', '/robot-log-viewer.js', '/summary.js', '/conversation-skills.js', '/conversation-skills-model.js'].includes(pathname) && req.method === 'GET') return serveFile(req, res, publicDir, pathname.slice(1));
             if (pathname === '/dashboard-tabs.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'dashboard-tabs.js');
             if (pathname === '/robot-controls.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'robot-controls.js');
             if (pathname === '/page-navigation.js' && req.method === 'GET') return serveFile(req, res, publicDir, 'page-navigation.js');

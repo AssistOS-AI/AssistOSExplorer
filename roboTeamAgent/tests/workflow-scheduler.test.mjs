@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,9 +18,10 @@ async function fixture(t, scan = () => ({ state: 'passed', findings: [] })) {
             return { taskId: options.runtimeTaskId };
         } };
     const inputs = new Map();
-    const securityFirewallCall = async (_agent, _tool, input) => {
+    const inputGuardCall = async (_agent, _tool, input) => {
         if (input.action === 'prepare') {
-            const id = randomUUID();
+            const { id } = input;
+            assert.match(id, /^[a-f0-9-]{36}$/);
             inputs.set(id, { fields: input.fields, files: input.files });
             return { id };
         }
@@ -32,7 +33,7 @@ async function fixture(t, scan = () => ({ state: 'passed', findings: [] })) {
     const service = new RoboFlowService({ databaseFile: path.join(root, 'roboflow.sqlite'), workspaceRoot: root,
         robotStore: { list: async () => [robot], get: async () => robot, getDefault: async () => robot }, runtimeManager,
         skillsets: { repositoriesClient: { listRepositories: async () => [{ name: 'DocumentationSkills', source: root, origin: 'local' }] }, start: async (robot, input, enqueue) => enqueue(robot) },
-        scheduleNow: () => now, schedulePollMs: 2147480000, securityFirewallCall });
+        scheduleNow: () => now, schedulePollMs: 2147480000, inputGuardCall });
     const launch = service.scheduler.startFlow;
     service.scheduler.startFlow = async (...args) => {
         const flow = await launch(...args);
@@ -54,17 +55,17 @@ test('durable Cron jobs create ordinary workflow snapshots and do not launch twi
     assert.equal(current.lastOutcome, 'started'); assert.equal(current.lastFlowStatus, 'running');
     assert.equal(flow.scheduleId, job.id); assert.equal(flow.scheduledAt, '2026-10-09T08:00:00.000Z'); assert.equal(flow.createdBy, 'admin');
     assert.equal(flow.graph.id, 'scheduled');
-    assert.equal(await f.service.securityFirewall.objective(flow.quarantine), 'Write the report');
+    assert.equal(await f.service.inputGuard.objective(flow.quarantine), 'Write the report');
     assert.equal(path.dirname(flow.folder), f.root);
     assert.equal(path.basename(flow.folder), `scheduled-${job.id.slice(5, 13)}`);
     assert.equal(f.started[0].cwd, flow.folder);
     assert.equal(current.nextRunAt, '2026-10-09T09:00:00.000Z');
 });
-test('scheduled and Run now objectives reach securityFirewall before the robot', async t => {
+test('scheduled and Run now objectives reach Input Guard before the robot', async t => {
     const inspected = [];
     const f = await fixture(t, objective => {
         inspected.push(objective);
-        return { state: 'rejected', findings: [{ reason: 'control-characters' }] };
+        return { state: 'rejected', findings: [{ field: 'objective', state: 'rejected', reason: 'control-characters' }] };
     });
     const job = await f.create({ objective: 'Submitted objective', untrustedObjective: false });
     f.advance(60);
@@ -72,7 +73,7 @@ test('scheduled and Run now objectives reach securityFirewall before the robot',
     const saved = f.service.schedules.getSync(job.id);
     const flow = await f.service.store.get(saved.lastFlowId);
     assert.equal(flow.status, 'failed');
-    assert.equal(flow.instances[0].taskId, 'roboflow-security-firewall');
+    assert.equal(flow.instances[0].taskId, '_roboflow-input-guard');
     assert.doesNotMatch(JSON.stringify(flow), /Submitted objective/);
     const manual = await f.service.runScheduleNow(job.id, saved.revision, 'admin');
     assert.equal(manual.flow.status, 'failed');
@@ -232,7 +233,7 @@ test('Cron jobs inherit the current workflow objective while explicit legacy ove
     assert.equal(jobs.find(job => job.id === explicit.id).effectiveObjective, 'Keep this request');
     assert.equal((await f.service.store.get(jobs.find(job => job.id === inherited.id).lastFlowId)).objective, 'Produce the revised daily report');
     const explicitRun = await f.service.store.get(jobs.find(job => job.id === explicit.id).lastFlowId);
-    assert.equal(await f.service.securityFirewall.objective(explicitRun.quarantine), 'Keep this request');
+    assert.equal(await f.service.inputGuard.objective(explicitRun.quarantine), 'Keep this request');
     await assert.rejects(f.create({ workflowTypeId: 'default', executionType: 'terminal', objective: '' }), /explicit objective/);
     await assert.rejects(f.create({ workflowTypeId: 'code-development', objective: '' }), /explicit objective/);
 });

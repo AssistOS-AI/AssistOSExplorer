@@ -1,3 +1,4 @@
+import { catalog, target } from './robotFixtures.mjs';
 // E-mail alerts are deferred (owner decision 2026-12-11: "leave the csvMail part off the implementation for now; for now the
 // admin should see the alerts in the UI"). These tests pin what that decision changes: no notifier child, no notifier
 // operations or tool, no e-mail state in the status, the settings or the page, and the alert indicator of the account-menu
@@ -66,12 +67,12 @@ const pageDir = path.join(pluginDir, 'components', 'security-monitor-page');
 const read = (file) => fs.readFileSync(file, 'utf8');
 const AGENT = 'AchillesIDE/gitAgent';
 
-async function open(t, { directory = null } = {}) {
+async function open(t, { directory = null, aiAdapters } = {}) {
     const dir = directory || await tempDir(t);
     const clock = createClock();
     const core = await startCore({
         env: { SECURITY_MONITOR_DATA_ROOT: dir, PLOINKY_AGENT_ID: 'agent:AchillesIDE/securityMonitorAgent' },
-        now: clock.now, rules, baseline, startStream: false, timers: false,
+        now: clock.now, rules, baseline, startStream: false, timers: false, aiAdapters,
     });
     const call = (op, args = {}, actor = admin) => core.dispatch({ op, args, actor });
     return { core, call, clock, directory: dir };
@@ -128,7 +129,7 @@ test('settings: no e-mail group is shown, and an e-mail key is refused with a cl
     const { core, call } = await open(t);
     t.after(() => core.stop());
     const settings = (await call('security_monitor_settings_get')).settings;
-    assert.deepEqual(Object.keys(settings).sort(), ['ai', 'knownBad', 'learningWindowHours', 'privateHomeScan', 'relearnMinutes', 'retention']);
+    assert.deepEqual(Object.keys(settings).sort(), ['ai', 'knownBad', 'learningWindowHours', 'privateHomeScan', 'relearnMinutes', 'resourceAlerts', 'retention']);
     for (const email of [{ recipients: ['ops@example.org'] }, { enabled: false }, { summaryHourUtc: 9 }, {}, null]) {
         await assert.rejects(call('security_monitor_settings_update', { email }), { code: 'bad_request', message: /e-mail alerts are not available/i }, JSON.stringify(email));
     }
@@ -664,12 +665,12 @@ test('UI: dark theme preserves danger red on the always-visible N High header in
     assert.match(overrideMatch[1], /color:\s*var\(--danger\)\s*;/);
 });
 
-test('settings: an empty string and null both turn the AI off, and a model still has to be provider-qualified', async (t) => {
-    const { core, call } = await open(t);
+test('settings: an empty string and null both turn the AI off, and a model needs an explicit robot and coding agent', async (t) => {
+    const { core, call } = await open(t, { aiAdapters: catalog });
     t.after(() => core.stop());
-    assert.equal((await call('security_monitor_settings_update', { ai: { model: 'soul_gateway/some-model' } })).settings.ai.model, 'soul_gateway/some-model');
+    assert.equal((await call('security_monitor_settings_update', { ai: target })).settings.ai.model, target.model);
     assert.equal((await call('security_monitor_settings_update', { ai: { model: '' } })).settings.ai.model, null, 'the page\'s "off"');
-    await call('security_monitor_settings_update', { ai: { model: 'soul_gateway/some-model' } });
+    await call('security_monitor_settings_update', { ai: target });
     assert.equal((await call('security_monitor_settings_update', { ai: { model: null } })).settings.ai.model, null, 'an older caller\'s "off"');
     for (const model of ['plain-name', 'a b', 5]) {
         await assert.rejects(call('security_monitor_settings_update', { ai: { model } }), { code: 'invalid_settings' }, String(model));

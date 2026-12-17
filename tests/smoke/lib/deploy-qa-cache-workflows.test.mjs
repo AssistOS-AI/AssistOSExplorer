@@ -8,13 +8,8 @@ const rules = 'node .github/scripts/cloudflare-cache-rules.mjs ';
 const tokenName = 'EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN';
 const ruleCommand = operation => rules + operation + ' --token-env ' + tokenName;
 const receipt = ' --activation-receipt "$RUNNER_TEMP/cache-activation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"';
-// D19: the first creation of the rules needs the approval input, so the flags default to --existing-only.
-const approval = [
-    'case "$CREATE_CACHE_RULES" in', '  true) cache_flags=() ;;', '  false) cache_flags=(--existing-only) ;;',
-    '  *) echo "::error::create_cache_rules must be true or false"; exit 1 ;;', 'esac',
-].join('\n');
 const dedent = text => text.replace(/^ {10}/gm, '');
-const flags = '${cache_flags[@]+"${cache_flags[@]}"}';
+const flags = '--existing-only';
 const guardCommand = operation => ruleCommand(operation) + ' ' + flags;
 const preRouter = 'bash "$GITHUB_WORKSPACE/.github/scripts/qa-cache-router.sh" pre';
 const postRouter = 'bash "$GITHUB_WORKSPACE/.github/scripts/qa-cache-router.sh" post';
@@ -94,51 +89,23 @@ for (const [name, deployName, healthNames] of deploys) {
         }
         assert.deepEqual(steps.slice(steps.indexOf(on) + 1), off.slice(1), 'activation must follow every ordinary step');
         assertRecovery(off[1], [off[0]], ruleCommand('r2-off') + ' --if-present');
-        assert.equal(dedent(on.run), `set -euo pipefail\n${approval}\n${ruleCommand('r2-on')} ${flags}${receipt}`);
-        assert.equal(dedent(r1.run), `set -euo pipefail\n${approval}\n${guardCommand('ensure-r1')}\n${guardCommand('r2-off')}`);
-        for (const step of [r1, on]) assert.equal(step.block.match(/^ {10}CREATE_CACHE_RULES: .+$/m)[0].trim(), 'CREATE_CACHE_RULES: ${{ inputs.create_cache_rules }}');
-        assert.deepEqual(steps.filter(step => step.block.includes('inputs.create_cache_rules')).map(step => step.name), [r1.name, on.name]);
+        assert.equal(dedent(on.run), `set -euo pipefail\n${ruleCommand('r2-on')} ${flags}${receipt}`);
+        assert.equal(dedent(r1.run), `set -euo pipefail\n${guardCommand('ensure-r1')}\n${guardCommand('r2-off')}`);
         assert.equal(off[2].condition, "${{ always() && steps.cache_on.outcome == 'cancelled' }}");
         assert.equal(off[2].run, ruleCommand('r2-off') + receipt);
     });
 
-    test(`${name} declares a default-off T9 probe failure and scopes it to the probe`, () => {
+    test(`${name} keeps cache creation and probe failure out of dispatch`, () => {
         const { header, steps } = readWorkflow(name);
-        const post = exactlyOne(steps, step => step.run.includes(postRouter), 'post-deploy probe');
-        const input = post.block.match(/QA_CACHE_FORCE_PROBE_FAILURE: \$\{\{ inputs\.(\w+) \}\}/);
-        assert.ok(input, 'T9 dispatch input reaches the actual probe');
-        const declaration = header.match(new RegExp(`^      ${input[1]}:\\n((?: {8}[^\\n]+\\n)+)`, 'm'));
-        assert.ok(declaration, 'T9 input declared');
-        assert.match(declaration[1], /^        type: boolean$/m);
-        assert.match(declaration[1], /^        default: false$/m);
-        assert.deepEqual(steps.filter(step => step.block.includes(`inputs.${input[1]}`)), [post]);
-    });
-
-    test(`${name} declares a default-off create_cache_rules input and runs the guard with --existing-only unless it is exactly true`, () => {
-        const { header, steps } = readWorkflow(name);
-        const declaration = header.match(/^      create_cache_rules:\n((?: {8}[^\n]+\n)+)/m);
-        assert.ok(declaration, 'D19 input declared');
-        assert.match(declaration[1], /^        type: boolean$/m);
-        assert.match(declaration[1], /^        default: false$/m);
-        assert.match(declaration[1], /D19 first creation/);
-        for (const step of [steps.find(item => item.run.includes(rules + 'ensure-r1')), steps.find(item => item.run.includes(rules + 'r2-on'))]) {
-            // Run the real script body with a fake node: only the exact value true may create rules.
+        assert.doesNotMatch(header, /create_cache_rules|force_cache_probe_failure/);
+        assert.ok(steps.every(step => !step.block.includes('QA_CACHE_FORCE_PROBE_FAILURE')));
+        for (const step of steps.filter(item => /cloudflare-cache-rules.mjs (ensure-r1|r2-on)/.test(item.run))) {
             const fakeNode = 'node() { shift; echo "$*"; }';
-            const call = value => spawnSync('bash', ['-c', fakeNode + '\n' + dedent(step.run)], { encoding: 'utf8', env: {
-                PATH: process.env.PATH, RUNNER_TEMP: '/runner', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1',
-                ...(value === undefined ? {} : { CREATE_CACHE_RULES: value }) } });
-            const lines = value => call(value).stdout.trim().split('\n').filter(Boolean);
-            for (const value of ['true', 'false']) {
-                const output = lines(value);
-                assert.equal(call(value).status, 0, value);
-                assert.ok(output.length >= 1);
-                for (const line of output) assert.equal(line.includes('--existing-only'), value === 'false', `${value}: ${line}`);
-            }
-            for (const value of [undefined, '', 'TRUE', 'yes', '1', 'false ']) {
-                const result = call(value);
-                assert.equal(result.status, 1, String(value));
-                assert.ok(!result.stdout.includes('r2-') && !result.stdout.includes('ensure-r1'), 'no reconciler call');
-            }
+            const result = spawnSync('bash', ['-c', fakeNode + '\n' + dedent(step.run)], { encoding: 'utf8', env: {
+                PATH: process.env.PATH, RUNNER_TEMP: '/runner', GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', CREATE_CACHE_RULES: 'true',
+            } });
+            assert.equal(result.status, 0);
+            for (const line of result.stdout.trim().split('\n')) assert.match(line, /--existing-only/);
         }
     });
 

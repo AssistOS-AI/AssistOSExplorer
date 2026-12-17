@@ -270,11 +270,11 @@ security-monitor-page .sm-findings th:first-child {
   padding-left: var(--space-2xl);
 }
 
-security-monitor-page [data-finding-id] td {
+security-monitor-page :is([data-finding-id], [data-coverage-group]) td {
   padding-block: var(--space-sm);
 }
 
-security-monitor-page [data-finding-id] td:first-child::before {
+security-monitor-page :is([data-finding-id], [data-coverage-group]) td:first-child::before {
   content: '';
   display: inline-block;
   width: 6px;
@@ -285,6 +285,15 @@ security-monitor-page [data-finding-id] td:first-child::before {
   transform: rotate(-45deg);
 }
 
+security-monitor-page tr.sm-coverage-group {
+  background: color-mix(in srgb, var(--warning) 7%, var(--surface));
+}
+
+security-monitor-page tr.sm-coverage-member td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 55%, var(--surface));
+}
+
+security-monitor-page tr.sm-coverage-group:has([aria-expanded="true"]) td:first-child::before,
 security-monitor-page tr.selected td:first-child::before {
   transform: rotate(45deg);
 }
@@ -309,7 +318,7 @@ security-monitor-page tr.sm-row-high td:first-child {
   box-shadow: inset 3px 0 0 var(--danger);
 }
 
-security-monitor-page [data-finding-id]:hover,
+security-monitor-page :is([data-finding-id], [data-coverage-group]):hover,
 security-monitor-page tr.selected {
   background: var(--bg);
 }
@@ -360,6 +369,102 @@ security-monitor-page .sm-severity-medium {
   color: color-mix(in srgb, var(--warning) 40%, var(--text));
 }
 
+/* An AI answer of low risk: a label, never a verdict. Neutral accent, not the success colour. */
+security-monitor-page .status-badge.sm-ai-benign {
+  margin-top: var(--space-xs);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: color-mix(in srgb, var(--accent) 55%, var(--text));
+  text-transform: none;
+}
+
+security-monitor-page .sm-ai-note .sm-ai-benign {
+  margin: 0 var(--space-xs) 0 0;
+}
+
+security-monitor-page .sm-suggestions:not([hidden]) {
+  display: block;
+  margin-bottom: var(--space-md);
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+
+security-monitor-page .sm-suggestions h3 {
+  margin: 0 0 var(--space-xs);
+  font-size: var(--font-base);
+}
+
+security-monitor-page .sm-suggestion-list {
+  display: grid;
+  gap: var(--space-sm);
+  max-height: 320px;
+  margin: var(--space-sm) 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+security-monitor-page .sm-suggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-xs) var(--space-md);
+  align-items: start;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+security-monitor-page .sm-suggestion > :not(.general-button) {
+  grid-column: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-suggestion-facts {
+  margin: var(--space-xs) 0;
+}
+
+security-monitor-page .sm-learn-confirm {
+  margin-bottom: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+}
+
+security-monitor-page .sm-suggestion > .general-button {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+security-monitor-page .sm-suggestion-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs);
+  cursor: pointer;
+}
+
+security-monitor-page .sm-suggestion-pick .sm-meta {
+  display: inline;
+  margin: 0;
+}
+
+security-monitor-page .sm-suggestion-title {
+  font-weight: var(--font-semibold);
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-suggestion-sha {
+  font-family: var(--mono-font);
+  font-size: var(--font-xs);
+  color: var(--text-soft);
+}
+
 security-monitor-page .sm-detail-row td {
   padding: 0;
   border-bottom: 1px solid var(--border);
@@ -377,6 +482,7 @@ security-monitor-page .sm-detail:not([hidden]) {
   grid-template-areas:
     "head head"
     "overview overview"
+    "behavior behavior"
     "command command"
     "program runtime"
     "scan ai"
@@ -387,6 +493,7 @@ security-monitor-page .sm-detail:not([hidden]) {
 
 security-monitor-page .sm-detail-head { grid-area: head; }
 security-monitor-page [data-section="overview"] { grid-area: overview; }
+security-monitor-page [data-section="behavior"] { grid-area: behavior; }
 security-monitor-page [data-section="command"] { grid-area: command; }
 security-monitor-page [data-section="program"] { grid-area: program; }
 security-monitor-page [data-section="runtime"] { grid-area: runtime; }
@@ -840,9 +947,21 @@ security-monitor-page .sm-retention {
   gap: var(--space-sm);
 }
 
-security-monitor-page .sm-settings .sm-actions,
-security-monitor-page .sm-settings > .sm-hint {
+security-monitor-page [data-panel="settings"] {
+  scroll-padding-bottom: 5rem;
+}
+
+security-monitor-page .sm-settings .sm-actions {
   grid-column: 1 / -1;
+  position: sticky;
+  bottom: calc(-1 * var(--space-lg));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: var(--space-md) 0;
+}
+
+security-monitor-page .sm-settings .sm-actions .sm-hint {
+  margin: 0;
 }
 
 @media (max-width: 800px) {
@@ -855,6 +974,7 @@ security-monitor-page .sm-settings > .sm-hint {
     grid-template-areas:
       "head"
       "overview"
+      "behavior"
       "command"
       "program"
       "runtime"
@@ -916,7 +1036,7 @@ security-monitor-page .sm-settings > .sm-hint {
     display: block;
   }
 
-  security-monitor-page .sm-findings tr[data-finding-id] {
+  security-monitor-page .sm-findings tr:is([data-finding-id], [data-coverage-group]) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: var(--space-xs) var(--space-sm);
@@ -924,21 +1044,21 @@ security-monitor-page .sm-settings > .sm-hint {
     border-bottom: 1px solid var(--border);
   }
 
-  security-monitor-page [data-finding-id] td {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td {
     border: 0;
     padding: 0;
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(3) {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(3) {
     grid-column: 2;
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(4)::before {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(4)::before {
     content: 'Seen ';
   }
 
-  security-monitor-page [data-finding-id] td:nth-child(4),
-  security-monitor-page [data-finding-id] td:last-child {
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:nth-child(4),
+  security-monitor-page :is([data-finding-id], [data-coverage-group]) td:last-child {
     color: var(--text-soft);
     font-size: var(--font-xs);
   }
@@ -954,4 +1074,153 @@ security-monitor-page .sm-settings > .sm-hint {
   security-monitor-page .sm-facts {
     grid-template-columns: 35% minmax(0, 1fr);
   }
+}
+
+security-monitor-page .sm-resources {
+  grid-column: 1 / -1;
+}
+
+security-monitor-page .sm-resource-row {
+  display: grid;
+  grid-template-columns: minmax(13rem, 1.25fr) minmax(14rem, 1.2fr) minmax(12rem, 1fr) minmax(9rem, 0.8fr) minmax(9rem, 0.85fr);
+  gap: var(--space-md);
+  align-items: center;
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+security-monitor-page .sm-resource-header,
+security-monitor-page .sm-resource-caption {
+  font-size: var(--font-sm);
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+security-monitor-page .sm-resource-field {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: center;
+}
+
+security-monitor-page .sm-resource-caption {
+  display: none;
+}
+
+security-monitor-page .sm-resource-field select {
+  width: 8rem;
+  margin: 0;
+}
+
+security-monitor-page .sm-resource-field .sm-hint {
+  margin: 0;
+}
+
+@media (max-width: 1040px) {
+  security-monitor-page .sm-resource-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--space-md) 0;
+  }
+
+  security-monitor-page .sm-resource-header {
+    display: none;
+  }
+
+  security-monitor-page .sm-resource-row .sm-check {
+    grid-column: 1 / -1;
+    font-weight: 600;
+  }
+
+  security-monitor-page .sm-resource-field {
+    flex-wrap: wrap;
+  }
+
+  security-monitor-page .sm-resource-caption {
+    display: block;
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 540px) {
+  security-monitor-page .sm-resource-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  security-monitor-page .sm-resource-caption {
+    flex-basis: 5.5rem;
+  }
+}
+
+security-monitor-page .sm-behavior-row > td {
+  padding: 0.5rem 1rem 1rem;
+  white-space: normal;
+}
+
+security-monitor-page .sm-behavior {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-behavior summary {
+  cursor: pointer;
+  margin-top: var(--space-xs);
+  color: var(--accent);
+  font-weight: var(--font-semibold);
+}
+
+security-monitor-page .sm-behavior-content {
+  color: var(--text);
+  background: var(--surface-soft);
+  border-left: 3px solid var(--accent);
+  padding: var(--space-md) var(--space-lg);
+  overflow-wrap: anywhere;
+}
+
+security-monitor-page .sm-behavior-content > button {
+  margin: var(--space-sm) var(--space-sm) 0 0;
+}
+
+security-monitor-page .sm-behavior-content p {
+  margin: 0.4rem 0;
+}
+
+security-monitor-page .sm-behavior-content h4 {
+  margin: 1rem 0 0.35rem;
+}
+
+security-monitor-page .sm-behavior-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+security-monitor-page .sm-behavior-measurements {
+  overflow-x: auto;
+  margin-block: var(--space-sm);
+}
+
+security-monitor-page [data-panel="agents"] .sm-behavior-measurements table {
+  width: 100%;
+  min-width: 900px;
+  background: var(--surface);
+  text-align: left;
+}
+
+security-monitor-page .sm-behavior-measurements th,
+security-monitor-page .sm-behavior-measurements td {
+  padding: var(--space-sm);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+security-monitor-page .sm-behavior-measurements th[scope="row"] {
+  font-size: var(--font-sm);
+  text-transform: none;
+  color: var(--text);
+  text-align: left;
+}
+
+security-monitor-page .sm-behavior summary {
+  white-space: nowrap;
 }

@@ -87,10 +87,14 @@ export class RoboWorkClient {
 
     // One request. A transport failure is transient when RoboWork is being replaced; a tool failure only when the
     // tool reports that RoboWork's service is not listening. Every other tool failure is RoboWork's real answer.
-    async #attempt(create, tool, input, timeoutMs) {
+    async #attempt(create, tool, input, timeoutMs, deadline) {
         let result;
         try {
             const client = await create(this.agentName);
+            if (deadline !== undefined) {
+                timeoutMs = Math.min(timeoutMs, deadline - this.now());
+                if (timeoutMs <= 0) throw new Error('Request expired');
+            }
             result = await client.callTool(tool, input, { timeoutMs });
         } catch (error) {
             return { error, unavailable: unavailable(error),
@@ -102,18 +106,18 @@ export class RoboWorkClient {
     }
 
     // waitForMigration applies only before finishStartup().
-    async call(tool, input = {}, { timeoutMs = 120000, waitForMigration = false } = {}) {
+    async call(tool, input = {}, { timeoutMs = 120000, waitForMigration = false, noRetry = false, deadline } = {}) {
         const create = this.createClient || await loadAgentClient();
         let since = null;
         for (let attempt = 0, migrating = 0; ; attempt++) {
-            const outcome = await this.#attempt(create, tool, input, timeoutMs);
+            const outcome = await this.#attempt(create, tool, input, timeoutMs, deadline);
             if (!outcome.error) {
                 if (since !== null) this.log(`[roboTeamAgent] RoboWork answered ${tool} again after ${Math.round((this.now() - since) / 1000)} s`);
                 if (migrating) this.log(`[roboTeamAgent] ${tool} succeeded after RoboWork's OpenCode V2 migration`);
                 return outcome.result;
             }
             const remaining = this.startupDeadline - this.now();
-            if (this.startupRetry && outcome.transient && remaining > 0) {
+            if (!noRetry && this.startupRetry && outcome.transient && remaining > 0) {
                 if (since === null) {
                     since = this.now();
                     this.log(`[roboTeamAgent] RoboWork is unavailable during startup (${describe(outcome.error)}); retrying ${tool} until it answers`);

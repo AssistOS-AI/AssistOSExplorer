@@ -1,3 +1,4 @@
+import { createSessionCard } from './live-session-card.js';
 import { isAdminUser } from '../../../../services/auth/adminUser.js';
 import {
     buildTerminalLaunchUrl,
@@ -18,6 +19,12 @@ const REQUEST_TIMEOUT_MS = 10000;
 const VIEW_MESSAGE = 'ploinky-webtty:view';
 const VIEW_MESSAGE_KEYS = ['type', 'sessionId', 'viewId', 'role', 'policy'];
 const VIEW_ID = /^[A-Za-z0-9_-]{32}$/;
+const SESSION_TABS = { running: 'Running', terminated: 'Terminated' };
+
+function sessionTab(row) {
+    return row.status === 'exited' || ENDED_STATUSES.includes(row.status) ? 'terminated' : 'running';
+}
+
 // Explorer-managed closes of a view. Native tab close, quit, reload and navigation never come through here.
 const CLOSE_REASONS = ['detach', 'switch', 'close', 'replace', 'reload'];
 const CLOSURE_SCOPE_TEXT = {
@@ -71,6 +78,7 @@ export class LiveSessionsModal {
         this.closed = false;
         this.started = false;
         this.rows = new Map();
+        this.activeTab = 'running';
         this.sourceErrors = [];
         this.controllers = new Set();
         this.pendingPopups = new Set();
@@ -83,6 +91,7 @@ export class LiveSessionsModal {
         this.restore = readEmbeddedTerminalKey();
         this.shellAvailable = true;
         this.handleClick = this.handleClick.bind(this);
+        this.handleTabEvent = this.handleTabEvent.bind(this);
         this.handleViewMessage = this.handleViewMessage.bind(this);
         this.handlePageHide = this.handlePageHide.bind(this);
         invalidate();
@@ -94,11 +103,19 @@ export class LiveSessionsModal {
         if (!this.element.isConnected || this.closed) return;
         this.statusElement = this.element.querySelector('#liveSessionsStatus');
         this.listElement = this.element.querySelector('#liveSessionsList');
+        this.tabsElement = this.element.querySelector('#liveSessionsTabs');
+        this.tabPanel = this.element.querySelector('#liveSessionsPanel');
+        this.tabButtons = new Map(Object.entries(SESSION_TABS).map(([name, label]) =>
+            [name, this.element.querySelector(`#liveSessions${label}Tab`)]));
         this.viewerElement = this.element.querySelector('#liveSessionsViewer');
         this.viewerTitle = this.element.querySelector('#liveSessionsViewerTitle');
         this.frameElement = this.element.querySelector('#liveSessionsFrame');
         this.listElement.removeEventListener('click', this.handleClick);
         this.listElement.addEventListener('click', this.handleClick);
+        for (const type of ['click', 'keydown']) {
+            this.tabsElement.removeEventListener(type, this.handleTabEvent);
+            this.tabsElement.addEventListener(type, this.handleTabEvent);
+        }
         if (!this.started) {
             this.started = true;
             this.initialLoad = this.refresh();
@@ -115,6 +132,7 @@ export class LiveSessionsModal {
         }
         this.pendingPopups.clear();
         this.listElement?.removeEventListener('click', this.handleClick);
+        for (const type of ['click', 'keydown']) this.tabsElement?.removeEventListener(type, this.handleTabEvent);
         this.detachViewer();
         // Closing the panel is an explicit detach: a later Explorer start must not restore this view.
         clearEmbeddedTerminalKey();
@@ -187,7 +205,8 @@ export class LiveSessionsModal {
             }
             continuePolling = sources.length > 0 || (admin && !this.unsupported);
             this.statusElement.textContent = this.unsupported && sources.length === 0 ? 'Live Sessions needs a newer Ploinky'
-                : this.rows.size ? `${this.rows.size} live session${this.rows.size === 1 ? '' : 's'}.` : 'No live sessions.';
+                : this.rows.size ? `${this.rows.size} session${this.rows.size === 1 ? '' : 's'}.` : 'No live sessions.';
+            this.renderRows();
             void this.restoreEmbedded();
         } catch (error) {
             if (this.closed) return;
@@ -195,13 +214,13 @@ export class LiveSessionsModal {
                 this.unsupported = true;
                 continuePolling = false;
                 this.rows.clear();
-                this.listElement.replaceChildren();
+                this.renderRows();
                 this.statusElement.textContent = 'Live Sessions needs a newer Ploinky';
             } else {
                 if (error?.status === 401 || error?.status === 403) {
                     continuePolling = false;
                     this.rows.clear();
-                    this.listElement.replaceChildren();
+                    this.renderRows();
                     this.detachViewer();
                 }
                 this.statusElement.textContent = failureMessage(error);
@@ -215,6 +234,15 @@ export class LiveSessionsModal {
     }
 
     renderRows() {
+        const counts = { running: 0, terminated: 0 };
+        for (const row of this.rows.values()) counts[sessionTab(row)] += 1;
+        for (const [name, button] of this.tabButtons) {
+            button.textContent = `${SESSION_TABS[name]} (${counts[name]})`;
+            button.setAttribute('aria-selected', String(this.activeTab === name));
+            button.tabIndex = this.activeTab === name ? 0 : -1;
+        }
+        this.tabPanel.setAttribute('aria-labelledby', `liveSessions${SESSION_TABS[this.activeTab]}Tab`);
+        this.listElement.setAttribute('aria-label', `${SESSION_TABS[this.activeTab]} sessions`);
         const fragment = document.createDocumentFragment();
         for (const { source, error } of this.sourceErrors) {
             fragment.appendChild(textElement('li', `${source.label || source.agent}: ${error.status === 404 && source.shell
@@ -226,43 +254,15 @@ export class LiveSessionsModal {
             fragment.appendChild(banner);
         }
         for (const row of this.rows.values()) {
-            const item = textElement('li', '', 'live-sessions-row');
-            item.dataset.sessionId = row.key || row.id;
-            item.appendChild(textElement('h3', row.title));
-            item.appendChild(textElement('p', `${row.detail} · ${row.cwdDisplay}`, 'live-sessions-detail'));
-            item.appendChild(textElement('p', `${row.status} · ${row.ownerLabel} · ${row.viewerCount} viewer${row.viewerCount === 1 ? '' : 's'} · ${row.status === 'exited' ? 'Input closed' : row.kind === 'shell' && row.isOwner ? 'You can type' : row.kind !== 'shell' && row.isOwner && row.capabilities.message ? 'You can message' : 'Watch only'} · ${row.access === 'ro' ? 'Read-only folder' : 'Read/write folder'}`));
-            if (row.kind === 'shell') {
-                if (row.profileLabel) item.appendChild(textElement('p', `Profile: ${row.profileLabel}`, 'live-sessions-detail'));
-                const policyStatus = closePolicyStatusText(row);
-                if (policyStatus) item.appendChild(textElement('p', policyStatus, 'live-sessions-notice'));
-            }
-            if (row.status === 'exited') {
-                item.appendChild(textElement('p', `Ended: ${row.exitReason || 'exited'}`));
-                if (row.closure) item.appendChild(textElement('p', closureText(row), `live-sessions-notice live-sessions-closure-${row.closure}`));
-                if (row.recordCleanup === 'failed') item.appendChild(textElement('p', 'Record cleanup failed', 'live-sessions-notice'));
-            } else {
-                const actions = textElement('div', '', 'live-sessions-actions');
-                const key = row.key || row.id;
-                const confirmation = this.confirmId === key;
-                if (confirmation) item.appendChild(textElement('p', row.kind === 'shell' ? 'Kill this terminal and its running processes?'
-                    : row.kind === 'workflow-phase' ? 'Pause the whole workflow? It can be resumed from Observability.' : 'Stop this run?'));
-                const rowActions = [['attach', row.kind === 'shell' ? 'Attach' : 'Watch']];
-                if (row.kind === 'shell' || row.viewUrl) rowActions.push(['pop-out', 'Open in new tab']);
-                if (row.transcriptUrl) rowActions.push(['transcript', 'Transcript']);
-                if (row.capabilities.stop && !ENDED_STATUSES.includes(row.status)) rowActions.push(['kill', row.kind === 'shell' ? 'Kill' : row.kind === 'workflow-phase' ? 'Pause workflow' : 'Stop']);
-                for (const [action, label] of confirmation
-                    ? [['confirm-kill', row.kind === 'shell' ? 'Confirm Kill' : row.kind === 'workflow-phase' ? 'Confirm pause' : 'Confirm stop'], ['cancel-kill', 'Cancel']]
-                    : rowActions) {
-                    const button = textElement('button', label, action === 'attach' ? 'general-button secondary' : 'gray-button');
-                    button.type = 'button';
-                    button.dataset.sessionAction = action;
-                    button.dataset.sessionId = key;
-                    button.disabled = Boolean(this.pendingId);
-                    actions.appendChild(button);
-                }
-                item.appendChild(actions);
-            }
-            fragment.appendChild(item);
+            if (sessionTab(row) !== this.activeTab) continue;
+            const key = row.key || row.id;
+            fragment.appendChild(createSessionCard(row, {
+                pending: Boolean(this.pendingId), confirming: this.confirmId === key, selected: this.viewerId === key,
+                policyStatus: row.kind === 'shell' ? closePolicyStatusText(row) : '', closure: closureText(row),
+            }));
+        }
+        if (counts[this.activeTab] === 0 && this.sourceErrors.length === 0) {
+            fragment.appendChild(textElement('li', `No ${this.activeTab} sessions.`, 'live-sessions-row live-sessions-detail'));
         }
         const focused = globalThis.document.activeElement;
         const focusedId = focused?.dataset?.sessionId;
@@ -273,9 +273,31 @@ export class LiveSessionsModal {
         }
     }
 
+    selectTab(name) {
+        if (this.closed || !Object.hasOwn(SESSION_TABS, name) || this.activeTab === name) return;
+        this.activeTab = name;
+        this.confirmId = '';
+        this.renderRows();
+        this.listElement.scrollTop = 0;
+    }
+
+    handleTabEvent(event) {
+        const button = event.target?.closest?.('[data-session-tab]');
+        if (!button || !this.tabsElement.contains(button)) return;
+        let name = button.dataset.sessionTab;
+        if (event.type === 'keydown') {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            name = event.key === 'Home' ? 'running' : event.key === 'End' ? 'terminated'
+                : name === 'running' ? 'terminated' : 'running';
+        }
+        this.selectTab(name);
+        this.tabButtons.get(name)?.focus();
+    }
+
     handleClick(event) {
         const button = event.target?.closest?.('[data-session-action]');
-        if (!button || !this.listElement.contains(button)) return;
+        if (!button || button.disabled || !this.listElement.contains(button)) return;
         void this.performAction(button.dataset.sessionId, button.dataset.sessionAction);
     }
 
@@ -388,6 +410,7 @@ export class LiveSessionsModal {
         if (this.closed || !this.viewerId) return;
         if (!await this.prepareViewClose('detach') || this.closed) return;
         this.detachViewer();
+        this.renderRows();
     }
 
     // The owner's embedded view of a running WebTTY shell, or null when there is nothing whose lifetime is decided here:

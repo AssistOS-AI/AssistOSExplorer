@@ -44,7 +44,7 @@ test('cleanup: targets the pinned QA host and shares the deploy serialization an
         "SSH_HOST: '45.136.70.141'",
         "SSH_ED25519_FINGERPRINT: 'SHA256:pcVG+7QFbfi3Ojn3LeveNutqCWaTOIlgek1o3GKD/KA'",
         "WORKSPACE: 'explorerQaWorkspace'",
-        '  group: deploy-explorer-qa\n',
+        '      group: deploy-explorer-qa\n',
         'cancel-in-progress: false',
         'LOCK=/home/admin/.qa-deployment-operation.lock',
         '-o StrictHostKeyChecking=yes',
@@ -53,7 +53,21 @@ test('cleanup: targets the pinned QA host and shares the deploy serialization an
     ]) {
         assert.ok(source.includes(line), line);
     }
-    assert.match(source, /^on:\n  workflow_dispatch:\n\n/m);
+    assert.match(source, /default: cleanup[\s\S]*- cleanup[\s\S]*- recreate[\s\S]*- reset/);
+    assert.match(source, /uses: \.\/\.github\/workflows\/deploy-explorer-qa-ploinky.yml[\s\S]*maintenance: \$\{\{ inputs.operation \}\}[\s\S]*secrets: inherit/);
+});
+
+test('maintenance validates exactly one action and serializes only the selected operation', () => {
+    const [validation] = runBlocks(source);
+    assert.match(validation, /case "\$OPERATION"/);
+    for (const operation of ['cleanup', 'recreate', 'reset', '', 'other', 'recreate; exit 0']) {
+        const result = spawnSync('bash', ['-c', validation], { env: { OPERATION: operation }, encoding: 'utf8' });
+        assert.equal(result.status, ['cleanup', 'recreate', 'reset'].includes(operation) ? 0 : 1, operation);
+    }
+    assert.doesNotMatch(source, /^concurrency:/m);
+    assert.equal(source.match(/group: deploy-explorer-qa/g)?.length, 1);
+    assert.match(source, /  deploy:\n    needs: validate\n    if: \$\{\{ inputs\.operation == 'recreate' \|\| inputs\.operation == 'reset' \}\}\n    uses: /);
+    assert.match(source, /  cleanup:\n    needs: validate\n    if: \$\{\{ inputs\.operation == 'cleanup' \}\}\n    concurrency:/);
 });
 
 test('cleanup: removes only images, through podman, under the host lock', () => {
@@ -64,10 +78,11 @@ test('cleanup: removes only images, through podman, under the host lock', () => 
     assert.match(source, /if \[\[ ! "\$id" =~ \^\[a-f0-9\]\{12,64\}\$ \]\]; then/);
     for (const forbidden of [
         /\brm -rf\b/, /system prune/, /volume (?:rm|prune)/, /container (?:rm|stop|kill|prune)/, /image rm (?:-f|--force)/,
-        /\bsudo\b/, /\bploinky\b(?!-box)/, /network (?:rm|prune)/,
+        /\bsudo\b/, /network (?:rm|prune)/,
     ]) {
         assert.doesNotMatch(source, forbidden);
     }
+    assert.doesNotMatch(source.slice(source.indexOf('  cleanup:\n')), /\bploinky\b(?!-box)/);
     for (const helper of ['host_podman() {', 'box_podman() {']) {
         const start = source.indexOf(helper);
         assert.notEqual(start, -1, helper);

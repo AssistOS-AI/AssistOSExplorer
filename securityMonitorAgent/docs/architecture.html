@@ -35,6 +35,8 @@
       <p>State lives in one SQLite database in the agent's private home, in WAL mode with incremental auto-vacuum set before the first table. Migrations are an ordered list, so the scanner appends its own tables. The tables are described on the <a href="configuration.html">Configuration</a> page.</p>
       <h2>Explorer page</h2>
       <p>The plugin <code>security-monitor</code> is an administrator-only entry in Explorer's account menu. It calls the agent's tools and, for the stop button, Ploinky's Marketplace. It does not read the database or any agent storage.</p>
+      <h2>Behavior analysis</h2><p>The core owns behavior profiles and aggregate data alongside the existing store. Eligible inventory and usage observations are grouped by verified agent and instance identity. Complete snapshots establish membership. After a gap, the monitor waits for a new snapshot before resuming observation. Profile revisions preserve a frozen reference for shadow comparison. Data is bounded and does not add raw command lines, environment values, private paths or file bytes.</p><p>Observation is off by default. Alert episodes and behavior opinions are protected by release gates supplied to the core and disabled in production. Isolated tests of those gates do not establish live pilot acceptance.</p>
+      <p>The monitor separates pressure on the shared database from the 32 MiB behavior allocation. Temporary pressure suspends new observations and interrupts ongoing comparisons. The monitor retains candidate data and requires a fresh snapshot and warm-up before resuming.</p>
     </div>
   </main>
   <footer class="site-footer" data-include="partials/footer.html"></footer>

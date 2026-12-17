@@ -11,10 +11,12 @@ export class SecurityMonitorPage {
         this.invalidate = invalidate;
         this.activeTab = 'findings';
         this.unloaded = false;
+        this.navigation = 0;
         const setStatus = (message) => this.setStatus(message);
         this.health = new SecurityMonitorHealth(element, { callMonitor });
         this.findings = new SecurityMonitorFindings(element, { callMonitor, disable: disableAgent, setStatus });
-        this.agents = new SecurityMonitorAgents(element, { callMonitor, setStatus, onChanged: () => this.agentsChanged() });
+        this.agents = new SecurityMonitorAgents(element, { callMonitor, setStatus, onChanged: () => this.agentsChanged(),
+            openFinding: async (id) => { const navigation = this.navigation + 1; await this.showTab('findings'); if (!this.unloaded && this.navigation === navigation && this.activeTab === 'findings') await this.findings.openById(id); } });
         this.programs = new SecurityMonitorPrograms(element, { callMonitor, setStatus, onChanged: () => this.agentsChanged() });
         this.settings = new SecurityMonitorSettings(element, {
             callMonitor, setStatus,
@@ -47,6 +49,7 @@ export class SecurityMonitorPage {
 
     afterUnload() {
         this.unloaded = true;
+        this.navigation += 1;
         this.health.stop();
         this.findings.deactivate();
     }
@@ -64,6 +67,7 @@ export class SecurityMonitorPage {
     }
 
     async showTab(tab) {
+        this.navigation += 1;
         if (tab !== this.activeTab) this.setStatus('');
         this.activeTab = tab;
         this.element.querySelectorAll('[data-tab]').forEach((button) => {

@@ -1158,9 +1158,17 @@ export function createScanCoordinator({
         return starting;
     }
 
+    function isClean(sha256) {
+        const version = health.available === true ? confirmedVersion() : null;
+        if (!version || typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)) return false;
+        const cached = cachedResult(sha256, version);
+        return Boolean(cached && cached.matches.length === 0);
+    }
+
     return {
         request, next, report, maintain, removeEvidence, start, beginTransaction, commitTransaction, rollbackTransaction,
         health: healthView,
+        isClean,
         evidence,
         get ruleSetVersion() { return health.ruleSetVersion; },
         get stats() { return stats; },

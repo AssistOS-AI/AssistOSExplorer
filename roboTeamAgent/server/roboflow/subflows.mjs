@@ -47,7 +47,7 @@ export class Subflows {
         coordinator.continueOnChildFailure = flow.graph.tasks.find(task => task.id === creator.taskId)?.continueOnChildFailure === true;
         let previousChildFlowId = null;
         coordinator.childFlowIds = plan.plans.map(({ graph, ...input }) => {
-            const prepared = this.service.securityFirewall.prepareRun(graph, input);
+            const prepared = this.service.inputGuard.prepareRun(graph, input);
             const child = store.createRecord(prepared.graph, { ...prepared.input, folder: flow.folder, createdBy: flow.createdBy, ownerPrincipal: flow.ownerPrincipal || null,
                 ...(flow.restrictToRobot ? { restrictToRobot: flow.restrictToRobot } : {}), parentFlowId: flow.id, parentInstanceId: coordinator.id, creatorInstanceId: creator.id });
             child.previousChildFlowId = previousChildFlowId;

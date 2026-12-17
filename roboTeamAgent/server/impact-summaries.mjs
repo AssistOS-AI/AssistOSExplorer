@@ -1,5 +1,5 @@
-import { firewallSummaries } from './roboflow/securityFirewall-report.mjs';
-import { securityFirewallNodeId } from './roboflow/securityFirewall-state.mjs';
+import { inputGuardSummaries } from './roboflow/inputGuard-report.mjs';
+import { inputGuardNodeId } from './roboflow/inputGuard-state.mjs';
 import { withLock } from './roboflow/storage.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -63,9 +63,9 @@ export async function workflowSummaries(service, flowId, instanceId, canAdmin = 
         let flow = await service.store.get(flowId);
         let instance = flow?.instances.find(entry => entry.id === instanceId);
         if (!instance) throw missing();
-        if (instance.taskId === securityFirewallNodeId && (instance.securityFirewallDeferred ||
-            instance.securityFirewallAwaitingReview || instance.securityFirewallRejected)) {
-            return firewallSummaries(flow, instance, canAdmin);
+        if (instance.taskId === inputGuardNodeId && (instance.inputGuardDeferred ||
+            instance.inputGuardAwaitingReview || instance.inputGuardRejected)) {
+            return inputGuardSummaries(flow, instance, canAdmin);
         }
         if (!instance.summaryOutputs?.result) {
             const outputs = { ...instance.summaryOutputs, result: { version: 1, ranges: [], state: {} } };

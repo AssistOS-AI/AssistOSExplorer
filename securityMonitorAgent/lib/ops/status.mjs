@@ -79,7 +79,7 @@ export function statusGet(_args, ctx) {
         trimmedRows: store.storageInfo.trimmed,
     };
     const scanner = scannerHealth(ctx);
-    const ai = { state: settings.ai.model ? 'selected' : 'off', model: settings.ai.model ?? '', dropped: ctx.aiStats ? ctx.aiStats().dropped : 0 };
+    const ai = { state: settings.ai.model ? 'selected' : 'off', robotId: settings.ai.robotId ?? '', codingAgent: settings.ai.codingAgent ?? '', model: settings.ai.model ?? '', dropped: ctx.aiStats ? ctx.aiStats().dropped : 0 };
     const agents = processor.agents.list();
     return {
         status: {
@@ -98,6 +98,8 @@ export function statusGet(_args, ctx) {
             openFindings: store.countOpenFindingsBySeverity(),
             learning: agents.filter((agent) => Number(agent.learningUntil) > at).map((agent) => ({ agent: agent.agent, until: agent.learningUntil })),
             processor: processor.status(),
+            behavior: processor.behavior?.health(),
+            resourceCoverage: processor.resourceCoverage(client.policy?.diskUnsupported),
             banners: bannersFor({ stream, deployment: { supported: deployment.supported !== false, reason: deployment.reason }, coverage, fileCoverage, storage, scanner, ai, policy: client.policy, processor: processor.status() }),
         },
     };

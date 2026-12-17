@@ -1,0 +1,85 @@
+{
+  "request": {
+    "id": "11111111-1111-1111-1111-111111111111",
+    "owner": "user:example",
+    "workflow": "add-books",
+    "queue": "intake",
+    "kind": "manuscript",
+    "fields": {
+      "description": "A short story"
+    },
+    "files": [
+      {
+        "format": "pdf",
+        "size": 12,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "originalIndexes": [
+      1
+    ],
+    "sources": [
+      {
+        "id": "field-description",
+        "role": "brief",
+        "field": "description"
+      },
+      {
+        "id": "file-one",
+        "role": "manuscript",
+        "originalIndex": 1
+      }
+    ],
+    "policy": {
+      "revision": "rules-1",
+      "analysisId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "core": {
+    "state": "review",
+    "findings": [
+      {
+        "state": "review",
+        "reason": "graphic_violence",
+        "field": "description"
+      }
+    ],
+    "pendingChecks": []
+  },
+  "expected": {
+    "policy": {
+      "contractVersion": 2,
+      "policyId": "171fbd3e66191aa3c815fa25844dc3714bb930f6c811afbeb50aa7cc4d1fe6b3",
+      "analysisId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mode": "observe"
+    },
+    "identity": {
+      "contractVersion": 2,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "digest": "d6e7382c738da0925870c21064bd6da6b435a4b9143cd4c6f8920338d615a7e9",
+      "contextDigest": "79ed58b62635d087019b5a8af484c2f191e0941c4f497798670721c7ba3b7975",
+      "policyId": "171fbd3e66191aa3c815fa25844dc3714bb930f6c811afbeb50aa7cc4d1fe6b3",
+      "analysisId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mode": "observe"
+    },
+    "result": {
+      "contractVersion": 2,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "digest": "d6e7382c738da0925870c21064bd6da6b435a4b9143cd4c6f8920338d615a7e9",
+      "contextDigest": "79ed58b62635d087019b5a8af484c2f191e0941c4f497798670721c7ba3b7975",
+      "policyId": "171fbd3e66191aa3c815fa25844dc3714bb930f6c811afbeb50aa7cc4d1fe6b3",
+      "analysisId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mode": "observe",
+      "state": "review",
+      "findings": [
+        {
+          "state": "review",
+          "reason": "graphic_violence",
+          "field": "description"
+        }
+      ],
+      "pendingChecks": [],
+      "resultDigest": "2dcf9548f11611f04411f4fdd9ff27a3c4d05c4dc227a1d40799bfaaeaf1f9af"
+    }
+  }
+}

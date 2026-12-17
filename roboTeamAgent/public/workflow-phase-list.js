@@ -6,9 +6,9 @@ const terminalStates = new Set(['completed', 'failed', 'paused', 'terminated']);
 export function phasePauseControl(instance, flow) {
     if (!instance || ['completed', 'failed', 'terminated'].includes(flow?.status)) return null;
     if (instance.state === 'paused') {
-        const needsReview = flow?.securityFirewallReview?.status === 'pending';
+        const needsReview = flow?.inputGuardReview?.status === 'pending';
         const needsAnswer = flow?.humanInput?.status === 'pending';
-        const title = needsReview ? 'An administrator must decide the securityFirewall review before resuming.'
+        const title = needsReview ? 'An administrator must decide the Input Guard review before resuming.'
             : needsAnswer ? 'Answer the pending question in Observability before resuming' : 'Resume the workflow from its paused phases';
         return { action: 'resume', label: 'Resume', disabled: needsReview || needsAnswer, title };
     }

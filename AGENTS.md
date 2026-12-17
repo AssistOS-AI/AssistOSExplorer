@@ -96,18 +96,18 @@ may trigger tracked GitHub Actions workflows with `gh` and may use direct SSH,
 Ploinky CLI, container, registry, Cloudflare, DNS, or other remote operations
 needed to complete that selected task.
 
-- Supported tracked workflows are `deploy-explorer-qa-ploinky.yml` (a
-  `recreate_box` checkbox and a `reset_explorer_checkout` checkbox, which
-  hard-resets the kept AchillesIDE checkout to `main` in the first start of a
-  workspace with no Box) and `destroy-explorer-qa-ploinky.yml` (one
-  `delete_data` checkbox: unchecked keeps the QA data, checked deletes it),
-  which drive the Box through Ploinky commands with the properties that
-  `docs/deploy-explorer-qa.md` lists, plus `deploy-explorer-qa-bizanso.yml` and
-  `deploy-explorer-qa-scriptahub.yml` (no inputs), which update only that
-  product inside the running Box ("Product workflows" in
-  `docs/deploy-explorer-qa.md`), plus `cleanup-explorer-qa-images.yml` (no
-  inputs), which removes images no container uses ("Image cleanup" in
-  `docs/deploy-explorer-qa.md`). The earlier `deploy-explorer-qa.yml` and
+- Routine deployments use `deploy-explorer-qa-ploinky.yml`, `deploy-explorer-qa-bizanso.yml`
+  or `deploy-explorer-qa-scriptahub.yml` without custom inputs. The full deploy
+  requires the existing dedicated QA tunnel in `EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID`.
+  Maintain Explorer QA (`cleanup-explorer-qa-images.yml`) offers `cleanup` for unused
+  images, `recreate` to replace the Box while keeping data, or `reset` for a kept
+  Explorer checkout before the first start with no Box. The two recovery choices
+  use the full deploy's source and publication guards. `destroy-explorer-qa-ploinky.yml`
+  keeps QA data unless `delete_data` is checked.
+  Follow the procedures in `docs/deploy-explorer-qa.md`. For a running QA Box,
+  `update-explorer-qa-ploinky.yml` (no inputs) fast-forwards only the host
+  Ploinky checkout and runs `ploinky restart` for the whole workspace.
+  The earlier `deploy-explorer-qa.yml` and
   `destroy-explorer-qa.yml`, which changed the host without Ploinky commands,
   were removed on 2026-11-24 with their helper scripts so that one workflow
   family owns the Box; the document says how to recover from them.

@@ -23,7 +23,7 @@ import { asItems, createStream, program } from './streamRecords.mjs';
 const { authInfoFromInvocation } = await import(pathToFileURL(sharedInvocationAuth).href);
 const SELF = 'AchillesIDE/securityMonitorAgent';
 const AGENT = 'AchillesIDE/gitAgent';
-const MODEL = 'soul_gateway/test-model';
+import { catalog, models, pair, robot, target } from './robotFixtures.mjs';
 const FAST = { initialMs: 10, maxMs: 40, throttledMs: 40, reconnectMs: 5 };
 const admin = actorForIpc(authInfoFromInvocation(grant({ tool: 'security_monitor_status_get', sub: 'user:sso:42', actor: { kind: 'user', id: 'user:sso:42', roles: ['admin'] }, usr: { id: 'sso:42', username: 'ana', roles: ['admin'] } })));
 const internal = { kind: 'internal', name: 'scanner' };
@@ -116,19 +116,22 @@ test('the AI second opinion raises a Medium finding to High, and the raise is au
     let answer = { risk: 'high', explanation: 'Looks like a dropper.' };
     let gate = Promise.resolve();
     const aiAdapters = {
-        loadModels: async () => [MODEL, 'not qualified'],
-        callModel: async ({ prompt }) => { prompts.push(prompt); await gate; return JSON.stringify(answer); },
+        ...catalog,
+        callModel: async ({ robotId, codingAgent, model, prompt }) => { assert.deepEqual({ robotId, codingAgent, model }, target); prompts.push(prompt); await gate; return JSON.stringify(answer); },
     };
     // One injected clock for the core (and so the AI budget day) and the records.
     const testClock = createFakeClock(NOTIFIER_START);
     const { core, call } = await openCore(t, { aiAdapters, now: testClock.now });
     const stream = createStream({ at: testClock.now() });
     const feed = (...records) => core.processor.processBatch(asItems(records));
-    // The page asks for the models; the settings answer does not wait for the gateway; an unqualified name is refused.
-    assert.deepEqual(await call('security_monitor_ai_models_list'), { models: [MODEL], selected: null, enabled: false });
-    await assert.rejects(call('security_monitor_settings_update', { ai: { model: 'plain-name' } }), { code: 'invalid_settings' });
-    assert.equal((await call('security_monitor_settings_update', { ai: { model: MODEL } })).settings.ai.model, MODEL);
-    assert.deepEqual((await call('security_monitor_settings_get')).settings.ai, { model: MODEL, dailyBudget: 200 });
+    assert.deepEqual(await call('security_monitor_ai_models_list'), { robots: [robot] });
+    assert.deepEqual(await call('security_monitor_ai_models_list', pair), { models });
+    for (const ai of [{ model: 'plain-name' }, { ...target, robotId: 'missing' }, { ...target, model: 'missing' }]) {
+        await assert.rejects(call('security_monitor_settings_update', { ai }), { code: 'invalid_settings' });
+    }
+    assert.deepEqual((await call('security_monitor_settings_update', { ai: target })).settings.ai, { ...target, dailyBudget: 200 });
+    assert.deepEqual((await call('security_monitor_settings_get')).settings.ai, { ...target, dailyBudget: 200 });
+    assert.deepEqual((await call('security_monitor_settings_update', { ai: target })).changed, []);
     // An agent that has learned its shell; a new program in it is then a Medium finding.
     const shell = program(5, { agent: AGENT, name: 'sh', exe: '/usr/bin/sh', fingerprint: 's'.repeat(64) });
     feed(stream.snapshot([shell]));
@@ -194,7 +197,7 @@ test('with no model selected nothing is asked of the model, and a stop does not 
     let calls = 0;
     let aborted = false;
     const aiAdapters = {
-        loadModels: async () => [MODEL],
+        ...catalog,
         callModel: ({ signal }) => { calls += 1; return new Promise((_, reject) => signal.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); })); },
     };
     const directory = await tempDir(t);
@@ -206,7 +209,7 @@ test('with no model selected nothing is asked of the model, and a stop does not 
     core.processor.processBatch(asItems([stream.started(program(6, { agent: AGENT, name: 'first', exe: '/usr/bin/first', fingerprint: 'c'.repeat(64) }))]));
     await core.aiIdle();
     assert.equal(calls, 0, 'off until a model is selected');
-    await core.dispatch({ op: 'security_monitor_settings_update', args: { ai: { model: MODEL } }, actor: admin });
+    await core.dispatch({ op: 'security_monitor_settings_update', args: { ai: target }, actor: admin });
     core.processor.processBatch(asItems([stream.started(program(7, { agent: AGENT, name: 'second', exe: '/usr/bin/second', fingerprint: 'd'.repeat(64) }))]));
     await until(() => calls === 1, { label: 'the hanging call' });
     const started = Date.now();
@@ -272,9 +275,9 @@ test('a disabled agent that comes back raises a High finding, which opens again 
 test('AI requests that do not fit in the queue are counted, and the count is in the status', async (t) => {
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const aiAdapters = { loadModels: async () => [MODEL], callModel: async () => { await gate; return JSON.stringify({ risk: 'low', explanation: 'fine' }); } };
+    const aiAdapters = { ...catalog, callModel: async () => { await gate; return JSON.stringify({ risk: 'low', explanation: 'fine' }); } };
     const { core, call } = await openCore(t, { aiAdapters });
-    await call('security_monitor_settings_update', { ai: { model: MODEL } });
+    await call('security_monitor_settings_update', { ai: target });
     const stream = createStream({ at: Date.now() });
     core.processor.agents.ensure(AGENT, stream.at);
     core.processor.agents.update(AGENT, { firstSeen: 1, learningUntil: 0 });
@@ -290,4 +293,75 @@ test('AI requests that do not fit in the queue are counted, and the count is in 
     release();
     await core.aiIdle();
     assert.equal(core.store.listFindings({ limit: 500 }).filter((finding) => finding.ai !== null).length, 101, 'the ones that fit were asked');
+});
+
+test('automatic opinions leave scan and fingerprint infrastructure failures out of the queue', async (t) => {
+    const prompts = [];
+    const stream = createStream({ at: NOTIFIER_START });
+    const aiAdapters = { ...catalog, callModel: async ({ prompt }) => {
+        prompts.push(prompt);
+        return JSON.stringify({ risk: 'low', explanation: 'No further signs.' });
+    } };
+    const { core, call } = await openCore(t, { aiAdapters, now: () => stream.at });
+    await call('security_monitor_settings_update', { ai: { ...target, dailyBudget: 2 } });
+    const known = Array.from({ length: 110 }, (_, i) => program(i + 1, {
+        agent: `${AGENT}${i % 19}`, name: `tool${i}`, exe: `/usr/bin/tool${i}`, fingerprint: i.toString(16).padStart(64, '0'),
+    }));
+    core.processor.processBatch(asItems([stream.snapshot(known)]));
+    for (const agent of new Set(known.map(item => item.owner.agent))) core.processor.agents.update(agent, { learningUntil: 0 });
+    const fingerprint = { unavailable: 'restricted', reason: 'mount origin could not be verified' };
+    const unavailable = known.map((item, i) => stream.started({ ...item, pid: i + 1000, exe: { ...item.exe, fingerprint } }));
+    core.processor.processBatch(asItems(unavailable));
+    await core.aiIdle();
+    const failures = core.store.listFindings({ rule: 'scan-refused', limit: 500 });
+    assert.equal(failures.length, 110);
+    assert.equal(core.store.listFindings({ rule: 'program-unverifiable', limit: 500 }).length, 110);
+    assert.ok(core.store.listFindings({ limit: 500 }).every(f => f.ai === null));
+    assert.equal(prompts.length, 0);
+    assert.equal(core.store.aiCallsOn('2026-12-11'), 0);
+    assert.equal((await call('security_monitor_status_get')).status.ai.dropped, 0);
+    // The same program can still warrant an independent behavior alert.
+    const newTool = program(5000, {
+        agent: `${AGENT}0`, name: 'newtool', exe: '/usr/bin/newtool', exeExtra: { fingerprint },
+        script: { status: 'exited-before-read', path: '/code/start.sh' },
+    });
+    core.processor.processBatch(asItems([stream.started(newTool)]));
+    await core.aiIdle();
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /new-program/);
+    assert.equal(core.store.listFindings({ rule: 'scan-unavailable' })[0].ai, null);
+    await call('security_monitor_ai_opinion_request', { id: failures[0].id });
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /scan-refused/);
+    assert.equal(core.store.aiCallsOn('2026-12-11'), 2);
+});
+
+test('a newly available fingerprint still warrants review, while private-location scan policy does not', async (t) => {
+    const stream = createStream({ at: NOTIFIER_START });
+    const prompts = [];
+    const aiAdapters = { ...catalog, callModel: async ({ prompt }) => {
+        prompts.push(prompt);
+        return JSON.stringify({ risk: 'medium', explanation: 'Review the change.' });
+    } };
+    const { core, call } = await openCore(t, { aiAdapters, now: () => stream.at });
+    await call('security_monitor_settings_update', { ai: target });
+    const learned = program(21, { agent: AGENT, exeExtra: { fingerprint: { unavailable: 'budget' } } });
+    core.processor.processBatch(asItems([stream.snapshot([learned])]));
+    core.processor.agents.update(AGENT, { learningUntil: 0 });
+    core.processor.processBatch(asItems([stream.started(program(22, { agent: AGENT, fingerprint: 'a'.repeat(64) }))]));
+    await core.aiIdle();
+    assert.equal(core.store.listFindings({ rule: 'program-unverifiable' })[0].facts.reason, 'known-path-unavailable-now-fingerprinted');
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /program-unverifiable/);
+
+    const worker = { available: true, ruleSetVersion: 'test-version' };
+    const first = await call('scanner_next', worker, internal);
+    await call('scanner_report', { jobId: first.job.jobId, outcome: 'scan_failed' }, internal);
+    const script = { status: 'found', location: 'private-home', path: '/root/private.sh', fingerprint: { sha256: 'b'.repeat(64), bytes: 42 } };
+    core.scans.request({ program: program(23, { agent: AGENT, script }), agent: AGENT, which: 'script', state: { mode: 'strict' } });
+    const { job } = await call('scanner_next', worker, internal);
+    await call('scanner_report', { jobId: job.jobId, outcome: 'fetch_failed', fetch: { kind: 'refused', outcome: 'restricted_location' } }, internal);
+    await core.aiIdle();
+    assert.equal(core.store.listFindings({ rule: 'scan-private-location' })[0].ai, null);
+    assert.equal(prompts.length, 1);
 });

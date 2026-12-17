@@ -74,6 +74,48 @@ live-sessions-modal .live-sessions-list {
     margin: 0;
 }
 
+live-sessions-modal .live-sessions-tabs {
+    display: flex;
+    flex-shrink: 0;
+    padding: 0 var(--space-lg);
+    gap: var(--space-lg);
+    border-bottom: 1px solid var(--border);
+}
+
+live-sessions-modal .live-sessions-tabs [role="tab"] {
+    flex: 1;
+    padding: var(--space-md) 0;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    background: transparent;
+    color: var(--text-soft);
+    font: var(--font-medium) var(--font-sm) var(--default-font);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+live-sessions-modal .live-sessions-tabs [aria-selected="true"] {
+    border-bottom-color: var(--accent);
+    color: var(--accent);
+    font-weight: var(--font-semibold);
+}
+
+live-sessions-modal .live-sessions-tabs [role="tab"]:hover {
+    color: var(--accent);
+}
+
+live-sessions-modal .live-sessions-tab-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+live-sessions-modal .live-sessions-tab-panel:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
 live-sessions-modal .live-sessions-row {
     padding: var(--space-lg);
     border-bottom: 1px solid var(--border);
@@ -89,7 +131,7 @@ live-sessions-modal .live-sessions-row:focus-within {
 }
 
 live-sessions-modal .live-sessions-row h3 {
-    margin: 0 0 var(--space-sm);
+    margin: 0;
     font-size: var(--font-base);
     line-height: var(--line-relaxed);
     font-weight: var(--font-semibold);
@@ -106,16 +148,18 @@ live-sessions-modal .live-sessions-detail {
 }
 
 live-sessions-modal .live-sessions-actions {
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: var(--space-sm);
-    margin-top: var(--space-md);
+    flex-shrink: 0;
 }
 
 live-sessions-modal .live-sessions-row .live-sessions-actions button {
-    min-height: 32px;
-    padding: 7px 10px;
+    min-height: 28px;
+    padding: 5px 9px;
     font-size: var(--font-xs);
 }
 
@@ -124,8 +168,171 @@ live-sessions-modal [data-session-action="confirm-kill"]:not(:disabled) {
     color: var(--danger);
 }
 
-live-sessions-modal [data-session-action="kill"] {
+live-sessions-modal .live-session-card {
+    position: relative;
+    transition: background var(--transition-fast);
+}
+
+live-sessions-modal .live-session-card:has(.live-session-open:not(:disabled):hover),
+live-sessions-modal .live-session-card[data-selected="true"] {
+    background: var(--bg-active);
+}
+
+live-sessions-modal .live-session-card[data-selected="true"] {
+    box-shadow: inset 3px 0 var(--accent);
+}
+
+live-sessions-modal .live-session-open {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+live-sessions-modal .live-session-open:disabled {
+    cursor: default;
+}
+
+live-sessions-modal .live-session-open:focus-visible {
+    outline-offset: -3px;
+}
+
+live-sessions-modal .live-session-card-heading,
+live-sessions-modal .live-session-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+}
+
+live-sessions-modal .live-session-card-heading {
+    align-items: flex-start;
+    margin-bottom: var(--space-xs);
+}
+
+live-sessions-modal .live-session-card-heading h3 {
+    min-width: 0;
+}
+
+live-sessions-modal .live-session-popout {
+    position: relative;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    margin-top: -4px;
+    margin-right: -4px;
+    padding: 5px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-soft);
+    cursor: pointer;
+}
+
+live-sessions-modal .live-session-popout:hover:not(:disabled) {
+    background: var(--border);
+}
+
+live-sessions-modal .live-session-popout img {
+    width: 18px;
+    height: 18px;
+}
+
+live-sessions-modal .live-session-directory {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    color: var(--text-soft);
+}
+
+live-sessions-modal .live-session-folder-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    background: currentColor;
+    mask: url('/explorer/assets/icons/folder-fill.svg') center / contain no-repeat;
+}
+
+live-sessions-modal .live-session-directory-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+live-sessions-modal .live-session-card-footer {
+    margin-top: var(--space-sm);
+    min-height: 28px;
+}
+
+live-sessions-modal .live-session-card-footer > .live-sessions-actions {
     margin-left: auto;
+}
+
+live-sessions-modal .live-session-metadata {
+    margin-left: auto;
+}
+
+live-sessions-modal .live-session-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-sm);
+    font-size: var(--font-xs);
+}
+
+live-sessions-modal .live-session-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-transform: capitalize;
+}
+
+live-sessions-modal .live-session-status::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-soft);
+}
+
+live-sessions-modal .live-session-status:is([data-state="attached"], [data-state="detached"], [data-state="running"])::before {
+    background: var(--success);
+}
+
+live-sessions-modal .live-session-status:is([data-state="waiting"], [data-state="reconnecting"])::before {
+    background: var(--warning);
+}
+
+live-sessions-modal .live-session-status:is([data-state="failed"], [data-state="lost"])::before {
+    background: var(--danger);
+}
+
+live-sessions-modal .live-session-restriction {
+    color: var(--text-soft);
+}
+
+live-sessions-modal .live-session-confirmation {
+    position: relative;
+    z-index: 2;
+    margin-top: var(--space-sm);
+    padding-top: var(--space-sm);
+    border-top: 1px solid var(--border);
+}
+
+live-sessions-modal .live-session-confirmation .live-sessions-actions {
+    justify-content: flex-end;
+    margin-top: var(--space-sm);
 }
 
 live-sessions-modal button:focus-visible {

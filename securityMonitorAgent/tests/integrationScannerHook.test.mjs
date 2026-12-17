@@ -1,3 +1,4 @@
+import { target } from './robotFixtures.mjs';
 // The processor's hook, with the real core wiring (core.mjs makes the coordinator and passes it to the processor): `started`,
 // `fingerprint` and `changed` records go through `processBatch`, and the scanner worker does the rest. This file needs the
 // shared changes of the Phase 4 report (processor `scans` option, core.mjs `scansFor`); it is not part of the Phase 4 files.
@@ -104,7 +105,7 @@ function require_fs() { return createRequire(import.meta.url)('node:fs'); }
 test('a finding the scanner raises (R8, High) costs the model nothing, while the Medium findings of the same program are put to it', async (t) => {
     const prompts = [];
     const w = await rig(t, { callModel: async ({ prompt }) => { prompts.push(prompt); return JSON.stringify({ risk: 'medium', explanation: 'A marker rule matched.' }); } });
-    w.core.processor.setSettings({ ...w.core.processor.settings, ai: { ...w.core.processor.settings.ai, model: 'soul_gateway/test-model' } });
+    w.core.processor.setSettings({ ...w.core.processor.settings, ai: { ...w.core.processor.settings.ai, ...target } });
     await w.worker.once();
     const script = fileEntry(`#!/bin/sh\necho ${MARKER_STRING}\n`);
     const prog = program(30, { agent: AGENT, exe: '/usr/bin/sh', script: { status: 'found', path: '/tmp/run.sh', location: 'temp', dirWorldWritable: false } });

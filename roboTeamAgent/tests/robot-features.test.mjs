@@ -6,8 +6,8 @@ import test from 'node:test';
 import { RuntimeManager } from '../server/runtime-manager.mjs';
 import { ROBOTEAM_FEATURES } from '../server/features.mjs';
 
-test('the feature list is a sorted, duplicate-free constant that names the pin, the run state and stop by task id', () => {
-    assert.deepEqual([...ROBOTEAM_FEATURES], ['pinRobot', 'runActive', 'stopByTaskId']);
+test('the feature list is a sorted, duplicate-free constant', () => {
+    assert.deepEqual([...ROBOTEAM_FEATURES], ['pinRobot', 'runActive', 'securityOpinion', 'stopByTaskId']);
     assert.deepEqual([...ROBOTEAM_FEATURES], [...new Set(ROBOTEAM_FEATURES)].sort());
     assert.equal(Object.isFrozen(ROBOTEAM_FEATURES), true);
 });
@@ -29,6 +29,6 @@ test('the robot listing an agent reads carries features beside its existing fiel
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
     assert.deepEqual(Object.keys(body).sort(), ['canAdmin', 'features', 'ok', 'robots']);
-    assert.deepEqual(body.features, ['pinRobot', 'runActive', 'stopByTaskId']);
+    assert.deepEqual(body.features, ['pinRobot', 'runActive', 'securityOpinion', 'stopByTaskId']);
     assert.equal(body.robots[0].id, robot.id);
 });

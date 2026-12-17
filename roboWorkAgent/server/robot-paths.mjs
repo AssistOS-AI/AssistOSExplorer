@@ -28,7 +28,7 @@ export function within(root, candidate) {
 
 // Walks a canonical path one component at a time and never through a link, so the directory reached is the path that was
 // checked even when a robot swaps a component meanwhile. On Linux each step opens relative to the directory just reached.
-async function openDirectory(directory) {
+export async function openDirectory(directory) {
     let current = path.parse(directory).root;
     let handle = await fs.open(current, constants.O_RDONLY | constants.O_DIRECTORY);
     try {

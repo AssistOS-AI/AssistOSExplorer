@@ -1,0 +1,78 @@
+name: Update Ploinky and restart Explorer QA
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-explorer-qa
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fast-forward Ploinky and restart the QA workspace
+        env:
+          SSH_HOST: '45.136.70.141'
+          SSH_ED25519_FINGERPRINT: 'SHA256:pcVG+7QFbfi3Ojn3LeveNutqCWaTOIlgek1o3GKD/KA'
+          SSH_KEY: ${{ secrets.EXPLORER_QA_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${SSH_KEY:?Missing EXPLORER_QA_SSH_KEY}"
+          umask 077
+          key="$RUNNER_TEMP/qa_key"
+          hosts="$RUNNER_TEMP/qa_known_hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          unset SSH_KEY
+          ssh-keyscan -T 10 -t ed25519 "$SSH_HOST" > "$hosts"
+          fingerprint=$(ssh-keygen -lf "$hosts" -E sha256 | awk '{print $2}' | sort -u)
+          [[ "$fingerprint" == "$SSH_ED25519_FINGERPRINT" ]] || { echo '::error::Unexpected QA host key'; exit 1; }
+
+          trap 'echo "Explorer QA Ploinky update or restart failed. See the step log." >> "$GITHUB_STEP_SUMMARY"' ERR
+          ssh -i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$hosts" \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "admin@$SSH_HOST" \
+            'exec flock -n -E 75 --close /home/admin/.qa-deployment-operation.lock bash -s' <<'REMOTE'
+          set -euo pipefail
+          fail() { echo "[qa] $*" >&2; exit 1; }
+          WORK_DIR=/home/admin/explorerQaWorkspace
+          CHECKOUT=/home/admin/.qa-deployment-tools/ploinky
+          PLOINKY_URL=https://github.com/AssistOS-AI/ploinky.git
+          [[ $(id -un) == admin && "$HOME" == /home/admin ]] || fail "Unexpected QA account"
+          [[ -d "$WORK_DIR" && ! -L "$WORK_DIR" ]] || fail "Missing or unsafe QA workspace"
+          if [[ -e /home/admin/.qa-deployment-state ]]; then
+            parked=$(ls -A /home/admin/.qa-deployment-state)
+            [[ -z "$parked" ]] || fail "Parked QA state"
+          fi
+          box=$(podman container inspect --format '{{.State.Running}} {{.Image}}' ploinky-box-explorerqaworkspace-7a31ab7775eb)
+          [[ "$box" == true\ * ]] || fail "The QA Box is stopped"
+          case "$(uname -m)" in
+            x86_64) arch=x64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) fail "Unsupported QA architecture" ;;
+          esac
+          node_bin="/home/admin/.qa-deployment-tools/node-v24.19.0-linux-$arch/bin"
+          [[ -x "$node_bin/node" ]] || fail "Missing QA Node runtime. Run the full deploy first."
+
+          # Only the host checkout mounted read-only into the Box may move.
+          [[ -d "$CHECKOUT/.git" && $(realpath "$CHECKOUT/.git") == "$CHECKOUT/.git" ]] || fail "Missing or unsafe Ploinky checkout"
+          [[ $(git -C "$CHECKOUT" remote get-url origin) == "$PLOINKY_URL" ]] || fail "Unexpected Ploinky origin"
+          changes=$(git -C "$CHECKOUT" status --porcelain --untracked-files=all)
+          [[ -z "$changes" ]] || fail "Ploinky has uncommitted changes"
+          ref=$(git ls-remote --symref "$PLOINKY_URL" HEAD | awk '$1 == "ref:" && $3 == "HEAD" {print $2}')
+          [[ "$ref" == refs/heads/* && $(git -C "$CHECKOUT" symbolic-ref HEAD) == "$ref" ]] || fail "Expected Ploinky's default branch"
+          git -C "$CHECKOUT" fetch --quiet --no-tags origin "$ref"
+          git -C "$CHECKOUT" merge-base --is-ancestor HEAD FETCH_HEAD || fail "Ploinky has unpublished commits"
+          before=$(git -C "$CHECKOUT" rev-parse HEAD)
+          target=$(git -C "$CHECKOUT" rev-parse FETCH_HEAD)
+          echo "[qa] Box image ${box#true }, Ploinky $ref $before -> $target"
+          git -C "$CHECKOUT" merge --quiet --ff-only "$target"
+
+          cd "$WORK_DIR"
+          export PATH="$node_bin:$PATH" PLOINKY_WORKSPACE_ROOT="$WORK_DIR"
+          exec "$CHECKOUT/bin/ploinky" restart </dev/null
+          REMOTE

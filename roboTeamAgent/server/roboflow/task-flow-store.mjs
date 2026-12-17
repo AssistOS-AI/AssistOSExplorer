@@ -8,7 +8,7 @@ import path from 'node:path';
 import { RoboFlowDatabase } from './database.mjs';
 import { FLOW_ID_PATTERN, INVOCATION_ID_PATTERN } from './constants.mjs';
 import { invalid, resolveWorkflowObjective } from './graph.mjs';
-import { restoreSecurityFirewallRun } from './securityFirewall-state.mjs';
+import { restoreInputGuardRun } from './inputGuard-state.mjs';
 
 const activePhase = phase => ['starting', 'running', 'pausing'].includes(phase.state);
 const flowTiming = flow => executionTiming(flow, flow.status === 'running', flow.createdAt, flow.finishedAt);
@@ -33,7 +33,7 @@ export class TaskFlowStore {
         const row = this.database.db.prepare('SELECT record FROM workflow_runs WHERE id=?').get(id);
         if (!row) return null;
         const instances = this.database.db.prepare('SELECT record FROM task_instances WHERE run_id=? ORDER BY sequence').all(id);
-        return restoreSecurityFirewallRun({ ...JSON.parse(row.record), instances: instances.map(entry => JSON.parse(entry.record)) });
+        return restoreInputGuardRun({ ...JSON.parse(row.record), instances: instances.map(entry => JSON.parse(entry.record)) });
     }
     saveSync(flow) {
         const { instances, result, ...record } = flow;

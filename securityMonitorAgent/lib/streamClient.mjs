@@ -34,20 +34,21 @@ function defaultSleep(ms, signal) {
 // The lists exactly as the Router validates them (validatePolicyRequest): qualified references only, unique, sorted. A
 // list that cannot be sent whole is never trimmed silently, because a shorter `off` list would monitor an agent an
 // administrator switched off.
-export function canonicalPolicy({ off = [], scanPrivateHome = [] } = {}) {
+export function canonicalPolicy({ off = [], scanPrivateHome = [], diskMetrics = [] } = {}) {
     const clean = (list) => [...new Set((Array.isArray(list) ? list : []).filter((entry) => typeof entry === 'string' && QUALIFIED_AGENT.test(entry)))].sort();
     const canonicalOff = clean(off);
     let canonicalScan = clean(scanPrivateHome);
     if (canonicalOff.length > MAX_POLICY_ENTRIES) throw new MonitorError('policy_too_large', 'More agents are switched off than the Router accepts in one list.');
     // Scanning more of the private home is the permissive direction, so the list may be cut to fit; the switch may not.
     if (canonicalScan.length > MAX_POLICY_ENTRIES) canonicalScan = canonicalScan.slice(0, MAX_POLICY_ENTRIES);
-    return { off: canonicalOff, scanPrivateHome: canonicalScan };
+    const disk = ['io', 'openFiles'].filter(key => Array.isArray(diskMetrics) && diskMetrics.includes(key));
+    return { off: canonicalOff, scanPrivateHome: canonicalScan, ...(disk.length ? { diskMetrics: disk } : {}) };
 }
 
 export function samePolicyLists(left, right) {
     const a = canonicalPolicy(left || {});
     const b = canonicalPolicy(right || {});
-    return JSON.stringify(a.off) === JSON.stringify(b.off) && JSON.stringify(a.scanPrivateHome) === JSON.stringify(b.scanPrivateHome);
+    return JSON.stringify(a) === JSON.stringify(b);
 }
 
 // The three error body shapes of Phase 0 results 5.4 (and a plain text body).
@@ -172,14 +173,15 @@ export function createStreamClient({
 
     async function postPolicy(signal) {
         if (blocked) throw exhausted();
-        const lists = canonicalPolicy(getPolicy());
+        let lists = canonicalPolicy(getPolicy());
+        let diskUnsupported = false;
         for (let attempt = 0; attempt < 4; attempt += 1) {
             const revision = policyLog.floor() + 1;
             // Never a revision the Router would refuse as invalid (it must be a safe integer).
             if (!Number.isSafeInteger(revision) || revision >= Number.MAX_SAFE_INTEGER) throw exhausted();
             // Stored before it leaves: an answer that is lost never lets a revision be used twice.
             policyLog.record({ revision, ...lists, at: now() });
-            const body = Buffer.from(JSON.stringify({ action: 'policy', revision, off: lists.off, scanPrivateHome: lists.scanPrivateHome }));
+            const body = Buffer.from(JSON.stringify({ action: 'policy', revision, ...lists }));
             if (body.length > POLICY_BODY_MAX_BYTES) throw new MonitorError('policy_too_large', 'The switch list is larger than the Router accepts.');
             state.policy = { ...state.policy, revision, sentAt: now(), error: null };
             const response = await send({ method: 'POST', body, signal });
@@ -188,10 +190,18 @@ export function createStreamClient({
             try { payload = JSON.parse(text); } catch { payload = null; }
             if (response.ok && payload?.ok === true) {
                 blocked = null;
-                state.policy = { ...state.policy, revision: payload.policy?.revision ?? revision, ackedAt: now(), error: null, notApplied: false, foreignRevision: null };
-                return { revision: payload.policy?.revision ?? revision, ...lists };
+                if (lists.diskMetrics && !samePolicyLists(lists, payload.policy)) diskUnsupported = true;
+                state.policy = { ...state.policy, diskUnsupported, revision: payload.policy?.revision ?? revision, ackedAt: now(), error: null, notApplied: false, foreignRevision: null };
+                return { revision: payload.policy?.revision ?? revision, ...lists, ...(diskUnsupported ? { diskUnsupported } : {}) };
             }
             const code = errorCodeOf(response.status, text);
+            // An older Router rejects an unknown field. Keep the exact monitoring switches and use a new
+            // revision, so its successful echo is compared with the policy that was actually accepted.
+            if (response.status === 400 && code === 'invalid_policy' && lists.diskMetrics) {
+                lists = { off: lists.off, scanPrivateHome: lists.scanPrivateHome };
+                diskUnsupported = true;
+                continue;
+            }
             if (response.status === 409 && code === 'stale_policy_revision') {
                 // The Router holds a revision at least as large: jump above it. A list that is not one of ours is foreign.
                 const current = payload?.policy;

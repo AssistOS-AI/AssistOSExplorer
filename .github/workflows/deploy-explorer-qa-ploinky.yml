@@ -6,32 +6,11 @@ name: Deploy Explorer QA Box (Ploinky commands)
 
 on:
   workflow_dispatch:
+  workflow_call:
     inputs:
-      expected_existing_tunnel_id:
-        description: 'Reuse only this existing dedicated Explorer QA tunnel and its current DNS record. Leave empty to allow bootstrap.'
-        required: false
-        default: ''
+      maintenance:
+        required: true
         type: string
-      force_cache_probe_failure:
-        description: 'T9 negative control. Fail the QA origin cache probe and leave the page rule off.'
-        required: false
-        default: false
-        type: boolean
-      recreate_box:
-        description: 'Destroy and recreate the Box, keeping the data. Needed to pick up a new Box image, which no Ploinky command can detect.'
-        required: false
-        default: false
-        type: boolean
-      reset_explorer_checkout:
-        description: 'Reset the kept AchillesIDE checkout to main in the first start after the unpublished-source check passes. Only when no Box exists, for a kept checkout that the current Ploinky refuses.'
-        required: false
-        default: false
-        type: boolean
-      create_cache_rules:
-        description: 'D19 first creation: create this host''s two cache rules if both are missing. Tick only with Daniel''s approval for this zone.'
-        required: false
-        default: false
-        type: boolean
 
 concurrency:
   group: deploy-explorer-qa
@@ -66,6 +45,23 @@ jobs:
       contents: read
 
     steps:
+      - name: Validate operation and dedicated tunnel
+        env:
+          CALLER_REF: ${{ github.workflow_ref }}
+          MAINTENANCE: ${{ inputs.maintenance }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
+        run: |
+          set -euo pipefail
+          case "${CALLER_REF%@*}:$MAINTENANCE" in
+            "$GITHUB_REPOSITORY/.github/workflows/deploy-explorer-qa-ploinky.yml:") ;;
+            "$GITHUB_REPOSITORY/.github/workflows/cleanup-explorer-qa-images.yml:"recreate|"$GITHUB_REPOSITORY/.github/workflows/cleanup-explorer-qa-images.yml:"reset) ;;
+            *) echo '::error::Unexpected deployment caller or maintenance operation'; exit 1 ;;
+          esac
+          if [[ ! "$EXPECTED_EXISTING_TUNNEL_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || [ "$EXPECTED_EXISTING_TUNNEL_ID" = "$CLOUDFLARE_PROTECTED_SHARED_TUNNEL_ID" ]; then
+            echo '::error::Invalid dedicated Explorer QA tunnel ID'
+            exit 1
+          fi
+
       - name: Check out the workflow tests
         uses: actions/checkout@v4
         with:
@@ -81,7 +77,7 @@ jobs:
 
       - name: Validate GitHub configuration
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           SSH_KEY: ${{ secrets.EXPLORER_QA_SSH_KEY }}
           BIZANSO_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_BIZANSO_DEPLOY_KEY }}
           PROMOTIONSCOUT_DEPLOY_KEY: ${{ secrets.EXPLORER_QA_PROMOTIONSCOUT_DEPLOY_KEY }}
@@ -371,17 +367,11 @@ jobs:
       - name: Disable QA page caching
         id: cache_off
         env:
-          CREATE_CACHE_RULES: ${{ inputs.create_cache_rules }}
           EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN }}
         run: |
           set -euo pipefail
-          case "$CREATE_CACHE_RULES" in
-            true) cache_flags=() ;;
-            false) cache_flags=(--existing-only) ;;
-            *) echo "::error::create_cache_rules must be true or false"; exit 1 ;;
-          esac
-          node .github/scripts/cloudflare-cache-rules.mjs ensure-r1 --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"}
-          node .github/scripts/cloudflare-cache-rules.mjs r2-off --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"}
+          node .github/scripts/cloudflare-cache-rules.mjs ensure-r1 --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only
+          node .github/scripts/cloudflare-cache-rules.mjs r2-off --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only
 
       - name: Prepare SSH key
         env:
@@ -410,7 +400,7 @@ jobs:
           SOURCE="$GITHUB_WORKSPACE/.qa-scriptahub-source"
           AGENT_REPO=docker.io/assistos/scriptahub-agent
           ROBOTEAM_REPO=docker.io/assistos/roboteam-agent
-          FIREWALL_REPO=docker.io/assistos/security-firewall-agent
+          INPUT_GUARD_REPO=docker.io/assistos/input-guard-agent
           source_git() { git -C "$SOURCE" "$@"; }
           HEAD_COMMIT="$(source_git rev-parse HEAD)"
           BRANCH="$(source_git symbolic-ref --short HEAD)"
@@ -425,8 +415,8 @@ jobs:
             echo "::error::Published image indexes could not be read. Nothing was changed."
             exit 1
           fi
-          if ! FIREWALL_INDEX="$(index_digest "$FIREWALL_REPO:runtime")"; then
-            echo "::error::The Security Firewall image required by RoboTeam could not be resolved. The QA workspace was not changed."
+          if ! INPUT_GUARD_INDEX="$(index_digest "$INPUT_GUARD_REPO:runtime")"; then
+            echo "::error::The Input Guard image required by RoboTeam could not be resolved. The QA workspace was not changed."
             exit 1
           fi
           docker buildx imagetools inspect "$AGENT_REPO@$AGENT_INDEX" --format '{{json .Image}}' > "$RUNNER_TEMP/qa-scriptahub-agent-image.json"
@@ -560,10 +550,10 @@ jobs:
             printf 'SCRIPTA_AGENT_REVISION=%s\n' "$AGENT_REVISION"
             printf 'SCRIPTA_AGENT_INDEX=%s\n' "$AGENT_INDEX"
             printf 'SCRIPTA_ROBOTEAM_INDEX=%s\n' "$ROBOTEAM_INDEX"
-            printf 'QA_FIREWALL_INDEX=%s\n' "$FIREWALL_INDEX"
+            printf 'QA_INPUT_GUARD_INDEX=%s\n' "$INPUT_GUARD_INDEX"
             printf 'SCRIPTA_DEPENDENCY_FINGERPRINT=%s\n' "$HEAD_FINGERPRINT"
           } >> "$GITHUB_ENV"
-          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Security Firewall $FIREWALL_REPO@$FIREWALL_INDEX"
+          echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Input Guard $INPUT_GUARD_REPO@$INPUT_GUARD_INDEX"
 
       - name: Check out Bizanso
         uses: actions/checkout@v4
@@ -667,7 +657,7 @@ jobs:
         env:
           EXPLORER_QA_LAST_BIZANSO_COMMIT: ${{ vars.EXPLORER_QA_LAST_BIZANSO_COMMIT }}
           EXPLORER_QA_LAST_CSVMAIL_COMMIT: ${{ vars.EXPLORER_QA_LAST_CSVMAIL_COMMIT }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
         run: node .github/scripts/qaPredeploy.mjs check full
 
       - name: Retain the blocked source report
@@ -680,10 +670,10 @@ jobs:
 
       - name: Bootstrap the host and deploy through Ploinky commands
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN }}
-          RECREATE_BOX: ${{ inputs.recreate_box }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RECREATE_BOX: ${{ inputs.maintenance == 'recreate' }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
           QA_USERPERSISTO_GOOGLE_CLIENT_ID: ${{ vars.EXPLORER_QA_USERPERSISTO_GOOGLE_CLIENT_ID }}
           QA_MAILJET_API_KEY: ${{ secrets.EXPLORER_QA_MAILJET_API_KEY }}
           QA_MAILJET_API_SECRET: ${{ secrets.EXPLORER_QA_MAILJET_API_SECRET }}
@@ -1862,36 +1852,36 @@ jobs:
             echo "::error::Insufficient disk for the prepared agent image; repositories may already have changed, no image was pulled or restarted."
             exit 1
           fi
-          if ! printf '%s\n' "$SCRIPTA_AGENT_INDEX" "$SCRIPTA_ROBOTEAM_INDEX" "$QA_FIREWALL_INDEX" "$SCRIPTA_AGENT_REVISION" | run_in_box 'set -eu
+          if ! printf '%s\n' "$SCRIPTA_AGENT_INDEX" "$SCRIPTA_ROBOTEAM_INDEX" "$QA_INPUT_GUARD_INDEX" "$SCRIPTA_AGENT_REVISION" | run_in_box 'set -eu
           read -r agent_digest
           read -r robot_digest
-          read -r firewall_digest
+          read -r input_guard_digest
           read -r revision
-          for digest in "$agent_digest" "$robot_digest" "$firewall_digest"; do
+          for digest in "$agent_digest" "$robot_digest" "$input_guard_digest"; do
             case "$digest" in sha256:*) ;; *) exit 1 ;; esac
             test "${#digest}" -eq 71
             case "${digest#sha256:}" in *[!0-9a-f]*) exit 1 ;; esac
           done
           agent=docker.io/assistos/scriptahub-agent@$agent_digest
           robot=docker.io/assistos/roboteam-agent@$robot_digest
-          firewall=docker.io/assistos/security-firewall-agent@$firewall_digest
+          input_guard=docker.io/assistos/input-guard-agent@$input_guard_digest
           podman pull -q "$agent" > /dev/null
           podman pull -q "$robot" > /dev/null
-          podman pull -q "$firewall" > /dev/null
+          podman pull -q "$input_guard" > /dev/null
           test "$(podman image inspect --format "{{index .Labels \"org.opencontainers.image.revision\"}}" "$agent")" = "$revision"
           podman tag "$agent" docker.io/assistos/scriptahub-agent:runtime
-          podman tag "$firewall" docker.io/assistos/security-firewall-agent:runtime
+          podman tag "$input_guard" docker.io/assistos/input-guard-agent:runtime
           podman tag "$robot" docker.io/assistos/roboteam-agent:runtime
           printf "AGENT_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$agent")"
           printf "ROBOTEAM_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$robot")"
-          printf "FIREWALL_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$firewall")"' > "$RUNNER_TEMP/qa-scriptahub-pull.txt"; then
+          printf "INPUT_GUARD_ID=%s\n" "$(podman image inspect --format "{{.Id}}" "$input_guard")"' > "$RUNNER_TEMP/qa-scriptahub-pull.txt"; then
             echo "::error::Image preparation failed; images may have been pulled and runtime tags may have moved. Repositories may already have changed; no restart has occurred."
             exit 1
           fi
           AGENT_ID="$(sed -n 's/^AGENT_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
           ROBOTEAM_ID="$(sed -n 's/^ROBOTEAM_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
-          FIREWALL_ID="$(sed -n 's/^FIREWALL_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
-          if [[ ! "$AGENT_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$ROBOTEAM_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$FIREWALL_ID" =~ ^[0-9a-f]{64}$ ]]; then
+          INPUT_GUARD_ID="$(sed -n 's/^INPUT_GUARD_ID=//p' "$RUNNER_TEMP/qa-scriptahub-pull.txt" | tail -n 1)"
+          if [[ ! "$AGENT_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$ROBOTEAM_ID" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$INPUT_GUARD_ID" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Image IDs were not reported; images were pulled and tags may have moved. No restart has occurred."
             exit 1
           fi
@@ -1990,12 +1980,12 @@ jobs:
           qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.
-          if ! printf '%s\n' "$AGENT_ID" "$ROBOTEAM_ID" "$FIREWALL_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
+          if ! printf '%s\n' "$AGENT_ID" "$ROBOTEAM_ID" "$INPUT_GUARD_ID" "$DEEPPROOF_ID" | run_in_box 'set -eu
           read -r agent_id
           read -r robot_id
-          read -r firewall_id
+          read -r input_guard_id
           read -r deepproof_id
-          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id" "ploinky_AchillesIDE_securityFirewallAgent_:$firewall_id" "ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do
+          for spec in "ploinky_ScriptaHubAgent_scriptahubAgent_:$agent_id" "ploinky_AchillesIDE_roboTeamAgent_:$robot_id" "ploinky_AchillesIDE_roboWorkAgent_:$robot_id" "ploinky_AchillesIDE_inputGuardAgent_:$input_guard_id" "ploinky_deep-proof_deep-proof-agent_:$deepproof_id"; do
             prefix=${spec%:*}; expected=${spec#*:}
             lines=$(podman ps --no-trunc --format "{{.Names}} {{.ImageID}}" | awk -v p="$prefix" "index(\$1,p)==1 {print \$2}")
             test "$(printf "%s\n" "$lines" | grep -c .)" -eq 1
@@ -2190,7 +2180,7 @@ jobs:
       - name: Verify dedicated connector and protected Cloudflare topology
         if: always()
         env:
-          EXPECTED_EXISTING_TUNNEL_ID: ${{ inputs.expected_existing_tunnel_id }}
+          EXPECTED_EXISTING_TUNNEL_ID: ${{ vars.EXPLORER_QA_EXPECTED_EXISTING_TUNNEL_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.EXPLORER_QA_CLOUDFLARE_ZONE_ID }}
@@ -2295,14 +2285,13 @@ jobs:
         id: cache_probe
         env:
           EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_PURGE_TOKEN }}
-          QA_CACHE_FORCE_PROBE_FAILURE: ${{ inputs.force_cache_probe_failure }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/qa-cache-router.sh" post
 
       - name: Create summary
         if: always()
         env:
-          RECREATE_BOX: ${{ inputs.recreate_box }}
-          RESET_EXPLORER_CHECKOUT: ${{ inputs.reset_explorer_checkout }}
+          RECREATE_BOX: ${{ inputs.maintenance == 'recreate' }}
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
         run: |
           {
             echo "## Explorer QA Box Deploy (Ploinky commands)"
@@ -2338,16 +2327,10 @@ jobs:
         id: cache_on
         if: ${{ success() && steps.cache_probe.outputs.verified == 'true' }}
         env:
-          CREATE_CACHE_RULES: ${{ inputs.create_cache_rules }}
           EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN: ${{ secrets.EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN }}
         run: |
           set -euo pipefail
-          case "$CREATE_CACHE_RULES" in
-            true) cache_flags=() ;;
-            false) cache_flags=(--existing-only) ;;
-            *) echo "::error::create_cache_rules must be true or false"; exit 1 ;;
-          esac
-          node .github/scripts/cloudflare-cache-rules.mjs r2-on --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN ${cache_flags[@]+"${cache_flags[@]}"} --activation-receipt "$RUNNER_TEMP/cache-activation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          node .github/scripts/cloudflare-cache-rules.mjs r2-on --token-env EXPLORER_QA_CLOUDFLARE_CACHE_RULES_TOKEN --existing-only --activation-receipt "$RUNNER_TEMP/cache-activation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
 
       - name: Disable QA page caching after a failed initial guard
         if: ${{ always() && (steps.cache_off.outcome == 'failure' || steps.cache_off.outcome == 'cancelled') }}

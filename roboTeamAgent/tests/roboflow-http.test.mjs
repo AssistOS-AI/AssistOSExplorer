@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,9 +20,9 @@ async function fixture(t) {
         resumeTask(robot, taskId, prompt, options = {}) { return { taskId: options.runtimeTaskId, state: 'queued' }; }, activePort: () => null };
     const roboflow = new RoboFlowService({ robotStore, runtimeManager, skillsets: { repositoriesClient: { listRepositories: async () => [{ name: 'DocumentationSkills', source: root, origin: 'local' }] }, start: async (robot, input, enqueue) => enqueue(robot) }, databaseFile: path.join(root, 'roboflow.sqlite'), workflowsDirectory: path.join(root, 'old'), discoverSkillsets: async () => ({ skillsets: [], diagnostics: [] }) });
     const inputs = new Map();
-    roboflow.securityFirewall.call = async (_agent, _tool, { action, id, fields, files }) => {
+    roboflow.inputGuard.call = async (_agent, _tool, { action, id, fields, files }) => {
         if (action === 'prepare') {
-            const id = randomUUID();
+            assert.match(id, /^[a-f0-9-]{36}$/);
             inputs.set(id, createHash('sha256').update(JSON.stringify({ fields, files })).digest('hex'));
             return { id };
         }
@@ -151,8 +151,8 @@ test('scheduled HTTP runs use ordinary RoboFlow launch, history and actor identi
     const { flow } = await (await f.request(`/api/roboflow/flows/${schedules[0].lastFlowId}?logs=none`, 'user')).json();
     assert.equal(flow.scheduleId, schedule.id); assert.equal(flow.createdBy, 'actor');
     const stored = await f.roboflow.store.get(flow.id);
-    assert.equal(stored.instances[0].taskId, 'roboflow-security-firewall');
-    assert.equal(await f.roboflow.securityFirewall.objective(stored.quarantine), 'Write a report');
+    assert.equal(stored.instances[0].taskId, '_roboflow-input-guard');
+    assert.equal(await f.roboflow.inputGuard.objective(stored.quarantine), 'Write a report');
     assert.equal((await f.request('/cron-jobs.js', 'user')).status, 200); assert.equal((await fetch(f.base + '/cron-jobs.js')).status, 401);
 });
 test('Run now HTTP requires an administrator and revision, launches once and resets scheduling', async t => {
@@ -208,7 +208,7 @@ test('graph HTTP CRUD and coverage preserve administrator boundaries', async t =
 test('HTTP runs return task instances and project logs; retired execution controls are absent', async t => {
     const f = await fixture(t); await f.request('/api/roboflow/workflows', 'admin', graph);
     const flow = await f.launch();
-    assert.equal(flow.instances[0].taskId, 'roboflow-security-firewall');
+    assert.equal(flow.instances[0].taskId, '_roboflow-input-guard');
     const taskId = f.started[0].request.runtimeTaskId;
     f.roboflow.onRuntimeTaskEvent({ kind: 'progress', taskId, chunk: 'Task progress' });
     f.roboflow.onRuntimeTaskEvent({ kind: 'terminal', taskId, state: 'completed', result: 'Final response' });
@@ -356,25 +356,25 @@ test('HTTP termination blocks workflow and phase continuation', async t => {
     assert.equal((await f.request(`/api/roboflow/flows/${flow.id}/instances/${flow.instances.at(-1).id}/resume`, 'user', { prompt: 'Continue' })).status, 400);
 });
 
-test('only an administrator can override securityFirewall after confirming the warning', async t => {
+test('only an administrator can override Input Guard after confirming the warning', async t => {
     const f = await fixture(t);
     await f.roboflow.createWorkflow({ ...graph, description: 'Example workflow' });
-    const url = '/api/roboflow/workflows/example/securityFirewall';
+    const url = '/api/roboflow/workflows/example/inputGuard';
     assert.equal((await f.request(url, 'user', { enabled: false, confirmed: true }, 'PUT')).status, 403);
     assert.equal((await f.request(url, 'admin', { enabled: false }, 'PUT')).status, 400);
-    assert.equal(f.roboflow.securityFirewall.enabled('example'), true);
+    assert.equal(f.roboflow.inputGuard.enabled('example'), true);
     assert.equal((await f.request(url, 'admin', { enabled: false, confirmed: true }, 'PUT')).status, 200);
-    assert.equal(f.roboflow.securityFirewall.enabled('example'), false);
+    assert.equal(f.roboflow.inputGuard.enabled('example'), false);
     assert.equal((await f.request(url, 'admin', { enabled: true }, 'PUT')).status, 200);
-    assert.equal(f.roboflow.securityFirewall.enabled('example'), true);
+    assert.equal(f.roboflow.inputGuard.enabled('example'), true);
 });
 
 test('only signed administrators receive pending review excerpts', async t => {
     const f = await fixture(t);
     const objective = 'Private text including <em>flagged wording</em>';
-    f.roboflow.securityFirewall.call = async (_agent, _tool, { action }) => {
-        if (action === 'prepare') return { id: randomUUID() };
-        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', reason: 'graphic_violence',
+    f.roboflow.inputGuard.call = async (_agent, _tool, { action, id }) => {
+        if (action === 'prepare') return { id };
+        if (action === 'inspect') return { state: 'review', findings: [{ field: 'objective', state: 'review', reason: 'graphic_violence',
             range: { start: 27, end: 42 } }], digest: createHash('sha256')
             .update(JSON.stringify({ fields: { objective }, files: [] })).digest('hex') };
         return { ok: true };
@@ -390,12 +390,27 @@ test('only signed administrators receive pending review excerpts', async t => {
         return (await response.json()).flow;
     };
     const member = await view('user');
-    assert.equal(member.canReviewSecurityFirewall, false);
-    assert.equal(member.securityFirewallReview.excerpts, undefined);
+    assert.equal(member.canReviewInputGuard, false);
+    assert.equal(member.inputGuardReview.excerpts, undefined);
+    assert.equal(member.inputGuardReview.reviewId, undefined);
     const admin = await view('admin');
-    assert.equal(admin.canReviewSecurityFirewall, true);
-    assert.deepEqual(admin.securityFirewallReview.excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
-    assert.equal((await f.request(route + '/securityFirewall-review', 'user', { decision: 'reject' })).status, 403);
-    assert.equal((await f.request(route + '/securityFirewall-review', 'admin', { decision: 'reject' })).status, 200);
-    assert.equal((await view('admin')).securityFirewallReview.excerpts, undefined);
+    assert.equal(admin.canReviewInputGuard, true);
+    assert.deepEqual(admin.inputGuardReview.excerpts, [{ field: 'objective', reason: 'graphic_violence', excerpt: objective }]);
+    assert.equal((await f.request(route + '/inputGuard-review', 'user', { decision: 'reject' })).status, 403);
+    assert.ok(admin.inputGuardReview.reviewId);
+    for (const decision of ['approve', 'reject']) {
+        assert.equal((await f.request(route + '/inputGuard-review', 'admin', { decision, reviewId: 'stale' })).status, 409);
+        assert.equal((await f.request(route + '/inputGuard-review', 'admin', { decision })).status, 409);
+    }
+    assert.equal((await f.request(route + '/inputGuard-review', 'admin', { decision: 'reject', reviewId: admin.inputGuardReview.reviewId })).status, 200);
+    assert.equal((await view('admin')).inputGuardReview.excerpts, undefined);
+});
+
+test('retired document route cannot start a task', async t => {
+    const f = await fixture(t);
+    for (const role of ['user', 'admin']) {
+        const response = await f.request('/api/roboflow/document-runs', role, { action: 'start', submissionId: 'example' });
+        assert.equal(response.status, 404);
+    }
+    assert.equal(f.started.length, 0);
 });

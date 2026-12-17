@@ -9,7 +9,10 @@
 // Everything is decided on the time of the record (`record.at`), not on the clock: the learning windows, the hourly
 // counters and the stored times use one time base, so a replay or a recorded day behaves as the live stream would.
 import { MS_HOUR, MS_MINUTE, LIMITS, QUALIFIED_AGENT, SELF_AGENT } from './settings.mjs';
+import { fail } from './errors.mjs';
+import { METRICS, METRIC_KEYS, evaluateResources, summarizeCoverage } from './resourceAlerts.mjs';
 import { FILE_COVERAGE_CLEARED_META } from './store.mjs';
+import { createBehavior } from './behavior/coordinator.mjs';
 import { samePolicyLists } from './streamClient.mjs';
 
 export const SETTLE_MS = 5000;
@@ -101,6 +104,8 @@ export function createProcessor({
     settleMs = SETTLE_MS,
     limits = LIMITS,
     onPolicyEcho = () => {},
+    behaviorRelease = {},
+    onBehaviorInvalidated = () => {},
     // Called after a batch (or a settle pass) has been committed, with the program findings that are new or whose severity
     // was raised: `[{ id, agent, rule, created, raised }]`. Nothing here may block or fail the record path.
     onFindings = () => {},
@@ -113,6 +118,7 @@ export function createProcessor({
     // The path a known entry keeps for the script: the published one whatever the status (lib/baseline.mjs scriptPathOf).
     const baselineScriptPath = typeof baseline.scriptPathOf === 'function' ? baseline.scriptPathOf : (program) => (program?.script?.status === 'found' ? program.script.path ?? null : null);
     let settings = store.readSettings();
+    let resourcesEnabled = METRIC_KEYS.some(key => settings.resourceAlerts[key].enabled);
     let knownBad = new Set(settings.knownBad);
     let cursor = store.getCursor();
     let cursorDirty = false;
@@ -172,28 +178,46 @@ export function createProcessor({
     let collecting = null;
     // Findings raised in the transaction that is open; they are announced once it has committed and dropped on a rollback.
     const emitted = new Map();
+    const behavior = store.db?.prepare("SELECT 1 FROM sqlite_master WHERE name='behavior_agents'").get() ? createBehavior({
+        store, now, getAgent: ref => agents.get(ref), livePrograms: () => live.values(), settings: () => settings,
+        isKnown: (ref, program) => known.get(ref)?.byKey.has(baseline.programKey(program)) === true,
+        emit: event => emitted.set(event.id, event), release: behaviorRelease, invalidated: onBehaviorInvalidated,
+    }) : null;
 
     function touchEntry(entry) {
-        if (journal && entry && !journal.entries.has(entry)) journal.entries.set(entry, structuredClone(entry));
+        if (!journal || !entry || journal.entries.has(entry)) return;
+        // A snapshot can cover thousands of unchanged processes. Published metadata is
+        // replaced as a whole by adoptPublished, and applyFingerprint replaces the file
+        // object. Keep the prior file references and copy only mutable state for rollback.
+        journal.entries.set(entry, {
+            ...entry, program: { ...entry.program }, fp: { ...entry.fp },
+            findingIds: new Set(entry.findingIds),
+            resources: entry.resources && structuredClone(entry.resources),
+        });
     }
     function beginMemory() {
-        journal = { maps: new Map(), entries: new Map(), cursor, cursorDirty, lastRecordAt, stats: { ...stats },
+        journal = { maps: new Map(), entries: new Map(), cpuValues: new Map(), cursor, cursorDirty, lastRecordAt, stats: { ...stats },
             collecting, coverage: structuredClone(coverage),
             stopped: structuredClone(stopped), unsettled: structuredClone(unsettled) };
         cpu.beginTransaction?.();
         scans?.beginTransaction?.();
+        behavior?.beginTransaction();
     }
     function commitMemory() {
         cpu.commitTransaction?.();
         scans?.commitTransaction?.();
+        behavior?.commitTransaction();
         journal = null;
     }
     function rollbackMemory() {
+        behavior?.rollbackTransaction();
         scans?.rollbackTransaction?.();
         cpu.rollbackTransaction?.();
         const saved = journal;
         journal = null;
         for (const [entry, prior] of saved.entries) Object.assign(entry, prior);
+        // A later record may have taken a full snapshot after the first CPU-only update.
+        for (const [entry, seconds] of saved.cpuValues) entry.cpuSeconds = seconds;
         for (const [map, changes] of saved.maps) map.restore(changes);
         cursor = saved.cursor; cursorDirty = saved.cursorDirty; lastRecordAt = saved.lastRecordAt;
         Object.assign(stats, saved.stats);
@@ -388,7 +412,14 @@ export function createProcessor({
     }
 
     function updateAgent(ref, patch) {
+        const prior = agents.get(ref);
         const row = store.updateAgent(ref, patch);
+        if (resourcesEnabled && patch.exceptions) {
+            resetResources(METRIC_KEYS.filter(key => {
+                const { rule } = METRICS[key];
+                return Boolean(prior?.exceptions.includes(rule)) !== row.exceptions.includes(rule);
+            }), ref);
+        }
         agents.set(ref, row);
         return row;
     }
@@ -486,9 +517,10 @@ export function createProcessor({
         };
     }
 
-    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }]) {
+    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }], occurrence = null) {
         const result = store.upsertFinding({
             agent: entry.agent, rule, key, severity, title,
+            ...(occurrence ? { event: occurrence, once: true, reopen: true } : {}),
             program: findingProgram(entry.program), owner: findingOwner(entry.program.owner), facts,
             // Worked out only for a finding that is new: a repeat keeps the first one.
             context: () => contextFor(entry, matched, facts), at,
@@ -652,7 +684,7 @@ export function createProcessor({
         const entry = {
             id: { pid: program.pid, start: program.start, gen: program.gen ?? 1 }, idKey, program: structuredClone(program), agent: ref, epoch: record.e, seq: record.s,
             seenAt: at, startedAt: at, exitAt: null, finalized: false, key: null, counterKey: null, fp: expected(program),
-            recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, findingIds: new Set(), scansRequested: false, provisional: false,
+            recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, resources: null, findingIds: new Set(), scansRequested: false, provisional: false,
         };
         live.set(idKey, entry);
         if (live.size > MAX_LIVE_PROGRAMS) {
@@ -931,6 +963,13 @@ export function createProcessor({
         const lost = record.reason !== 'monitoring-off' && (from === null || to > from);
         if (lost) {
             coverage.stale.add(scope);
+            if (resourcesEnabled) {
+                for (const entry of live.values()) {
+                    if (!entry.resources || (scope !== 'all' && scope !== entry.agent)) continue;
+                    touchEntry(entry);
+                    entry.resources.metrics = {};
+                }
+            }
             for (const [agent, items] of unsettled) {
                 if (scope !== 'all' && scope !== agent) continue;
                 for (const item of items) {
@@ -1123,16 +1162,41 @@ export function createProcessor({
         requestScans(entry, at);
     }
 
+    // Each process gets its own finding. Gen guards the live lookup but is assigned anew on a Router restart.
+    function observeResources(entry, sample, record, at) {
+        const row = agentRow(entry.agent, at);
+        const { state, hits } = evaluateResources({
+            sample, sampledAt: Number.isFinite(record.sampledAt) ? record.sampledAt : at,
+            epoch: record.e, alerts: settings.resourceAlerts, excluded: exceptionsOf(row), previous: entry.resources,
+        });
+        entry.resources = state;
+        for (const hit of hits) {
+            const key = `process:${state.boot}:${entry.id.pid}:${entry.id.start}`;
+            raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at, key, undefined, key);
+        }
+    }
+
     function onUsage(record, at) {
         const samples = Array.isArray(record.samples) ? record.samples.filter((sample) => Array.isArray(sample) && live.has(`${sample[0]}:${sample[1]}:${sample[2]}`)) : [];
         if (!samples.length) return;
         cpu.add(samples, Number.isFinite(record.sampledAt) ? record.sampledAt : at);
         for (const sample of samples) {
             const entry = live.get(`${sample[0]}:${sample[1]}:${sample[2]}`);
-            touchEntry(entry);
-            if (entry && Number.isFinite(sample[3])) entry.cpuSeconds = sample[3];
-            if (!entry || !entry.finalized || !entry.outsideNormal || entry.r6Raised || !isMonitored(entry.agent)) continue;
+            if (!entry) continue;
+            // Most samples change only this scalar. Avoid copying all command, file and owner
+            // metadata for every running program every ten seconds.
+            if (Number.isFinite(sample[3])) {
+                if (!journal.entries.has(entry) && !journal.cpuValues.has(entry)) journal.cpuValues.set(entry, entry.cpuSeconds);
+                entry.cpuSeconds = sample[3];
+            }
+            if (!isMonitored(entry.agent)) continue;
+            if (resourcesEnabled) {
+                touchEntry(entry);
+                observeResources(entry, sample, record, at);
+            }
+            if (!entry.finalized || !entry.outsideNormal || entry.r6Raised) continue;
             if (!cpu.busy({ pid: sample[0], start: sample[1] })) continue;
+            touchEntry(entry);
             const row = agentRow(entry.agent, at);
             const ctx = ctxFor(entry.agent, entry.program, row);
             const facts = { cpuSeconds: sample[3], windowSeconds: 300 };
@@ -1160,6 +1224,7 @@ export function createProcessor({
                 case 'usage': onUsage(record, at); break;
                 default: break;
             }
+            behavior?.observe(record, { unnumbered: meta?.unnumbered, policyMatches: samePolicyLists });
         } finally {
             // The first hello of a connection carries a position, not a sequence number, and an unsupported hello carries
             // none. A record that a rule could not handle is skipped for good: it would fail the same way again.
@@ -1195,7 +1260,7 @@ export function createProcessor({
         commitMemory();
         announce();
         const clock = Math.max(lastRecordAt, now());
-        if (clock - lastLimitCheck >= checkEveryMs) maintain(clock);
+        if (clock - lastLimitCheck >= checkEveryMs) maintain(clock, { fitProfiles: false });
     }
 
     // Programs whose fingerprints did not arrive are judged with what they have.
@@ -1227,9 +1292,10 @@ export function createProcessor({
     }
 
     // Storage limit, then (when asked) retention.
-    function maintain(at = now(), { retain = false } = {}) {
+    function maintain(at = now(), { retain = false, fitProfiles = true } = {}) {
         lastLimitCheck = at;
         const result = {};
+        behavior?.maintain(now(), { fitProfiles });
         if (retain) result.removed = store.retain(settings.retention, at);
         const trimmedBefore = store.storageInfo.trimmed;
         const usage = store.enforceLimit();
@@ -1260,7 +1326,18 @@ export function createProcessor({
         coverage.stale.add(ref);
     }
 
+    function resetResources(keys, agent = null) {
+        if (!keys.length) return;
+        for (const entry of live.values()) {
+            if (!entry.resources || (agent && agent !== entry.agent)) continue;
+            touchEntry(entry);
+            for (const key of keys) delete entry.resources.metrics[key];
+        }
+    }
+
     function setSettings(next) {
+        resetResources(METRIC_KEYS.filter(key => JSON.stringify(next.resourceAlerts[key]) !== JSON.stringify(settings.resourceAlerts[key])));
+        resourcesEnabled = METRIC_KEYS.some(key => next.resourceAlerts[key].enabled);
         settings = next;
         knownBad = new Set(next.knownBad);
     }
@@ -1268,6 +1345,7 @@ export function createProcessor({
     loadState();
 
     return {
+        behavior,
         processBatch,
         tick,
         maintain,
@@ -1278,6 +1356,8 @@ export function createProcessor({
         agentSwitchedOff,
         agentSwitchedOn,
         setSettings,
+        resourceCoverage: diskUnsupported => summarizeCoverage(settings.resourceAlerts, live.values(),
+            entry => exceptionsOf(agents.get(entry.agent) || virtualAgent(entry.agent)), now(), diskUnsupported),
         get settings() { return settings; },
         get cursor() { return cursor; },
         get lastRecordAt() { return lastRecordAt; },
@@ -1296,6 +1376,30 @@ export function createProcessor({
                 return removed;
             },
             count: (agent) => known.get(agent)?.byKey.size ?? 0,
+            // An administrator's `learn` (lib/ops/findings.mjs): writes the entry of a program under the key the caller checked,
+            // inside the caller's transaction. The in-memory index follows only after that commits (`index`), so a rolled-back
+            // action leaves it as the database is.
+            store(agent, key, program, at) {
+                const alreadyKnown = Boolean(known.get(agent)?.byKey.has(key) || store.getKnown(agent, key));
+                if (!alreadyKnown && store.countKnown(agent) >= limits.maxKnownProgramsPerAgent) {
+                    throw fail('normal_list_full', 'The normal list of this agent is full.');
+                }
+                store.insertKnown(knownRow({ agent, key, program }, at));
+                return { alreadyKnown };
+            },
+            index(agent, key) {
+                const entry = store.getKnown(agent, key);
+                if (entry && !indexOf(agent).byKey.has(key)) indexKnown(entry);
+            },
+        },
+        liveKeysForProcess(agent, pid, start) {
+            const keys = new Set();
+            for (const group of [live, provisional]) {
+                for (const entry of group.values()) {
+                    if (entry.agent === agent && entry.id.pid === pid && entry.id.start === start && entry.key) keys.add(entry.key);
+                }
+            }
+            return [...keys];
         },
         status: () => ({ ...stats, live: live.size, pending: pending.size, knownTotal: [...known.values()].reduce((sum, index) => sum + index.byKey.size, 0) }),
     };

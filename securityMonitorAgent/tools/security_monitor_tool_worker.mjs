@@ -13,6 +13,7 @@ const readTools = new Set([
     'security_monitor_programs_list',
     'security_monitor_settings_get',
     'security_monitor_audit_list',
+    'security_monitor_behavior_profile_get',
 ]);
 
 export function createReadHandler(env = process.env) {

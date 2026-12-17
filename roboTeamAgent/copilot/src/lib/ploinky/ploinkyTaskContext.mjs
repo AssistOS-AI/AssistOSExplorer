@@ -56,8 +56,9 @@ export async function probeAgentLifecycle({ client, workingFolder, onDiagnostic,
     finally { clearTimeout(timer); }
 }
 
-// Only noncredential context crosses into a robot. The controller relays any
-// agent call a skill makes using its own verified MCP identity; the router authorizes it.
+// These controller-only operations must never be reached via a skill, even through an agent alias.
+const reserved = new Set(['workflow_intake_admit', 'inputguard_inspect_input', 'securityfirewall_inspect_input']);
+const reservedTool = tool => reserved.has(tool.trim().toLowerCase());
 export async function createPloinkyTaskContext({ context, robotId = null, robotName = null, workspaceRoot = null, lifecycleClient = null,
     env = process.env, onTask, createClient = null }) {
     const sanitize = createSanitizer(context, env);
@@ -131,7 +132,7 @@ export async function createPloinkyTaskContext({ context, robotId = null, robotN
         async dispatch({ path, body }) {
             if (!body || typeof body !== 'object' || Array.isArray(body)) throw refused();
             if (path === '/agent-call') {
-                if (!name(body.agent) || !name(body.tool)) throw refused();
+                if (!name(body.agent) || !name(body.tool) || reservedTool(body.tool)) throw refused();
                 const given = body.payload ?? {};
                 if (!given || typeof given !== 'object' || Array.isArray(given)) throw refused();
                 // The relay sets these itself and replaces whatever a robot sends: the run's own working folder, and the calling
@@ -157,15 +158,18 @@ export async function createPloinkyTaskContext({ context, robotId = null, robotN
                 return (await clientFor(body.ref.split('/').at(-1))).ensureAgentRunning(body.ref);
             }
             if (path === '/task-status') {
-                if (!name(body.agent) || typeof body.taskId !== 'string') throw refused();
+                if (!name(body.agent) || typeof body.taskId !== 'string'
+                    || launched.get(body.taskId)?.agentName !== body.agent) throw refused();
                 return (await clientFor(body.agent)).getTaskStatus(body.taskId);
             }
             if (path === '/task-started') {
                 const task = body.task;
                 if (!task || !name(task.agentName) || !name(task.toolName) || typeof task.taskId !== 'string') throw refused();
+                const tracked = launched.get(task.taskId);
+                if (!tracked || tracked.agentName !== task.agentName || tracked.toolName !== task.toolName) throw refused();
                 const status = await (await clientFor(task.agentName)).getTaskStatus(task.taskId);
                 if (!status || status.status === 'not_found' || status.isError || status.ok === false) throw refused();
-                await onTask?.(sanitize({ ...(launched.get(task.taskId) || task), metadata: task.metadata || {} }));
+                await onTask?.(sanitize({ ...tracked, metadata: { ...tracked.metadata, ...(task.metadata?.liveSession && { liveSession: task.metadata.liveSession }) } }));
                 return { ok: true };
             }
             throw refused();
