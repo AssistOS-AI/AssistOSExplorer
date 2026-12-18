@@ -56,6 +56,32 @@ test('successful phases advance and finish using their native results without au
     assert.equal(f.resumed.length, 0);
 });
 
+test('a workflow releases each graphical workstation on completion or failure', async t => {
+    const f = await fixture(t);
+    const released = [];
+    f.service.runtimeManager.releaseWorkflowSession = id => released.push(id);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { executionType: 'browser' }),
+        task('b', { executionType: 'desktop' })], edges: [edge('a', 'b')] });
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.finish(0);
+    assert.deepEqual(released, [f.started[0].taskId]);
+    await f.finish(1, 'Error', 'failed');
+    assert.equal((await f.service.getFlow(flow.id)).status, 'failed');
+    assert.deepEqual(released, f.started.map(entry => entry.taskId));
+});
+
+test('a paused graphical phase keeps its workstation until termination', async t => {
+    const f = await fixture(t);
+    const released = [];
+    f.service.runtimeManager.releaseWorkflowSession = id => released.push(id);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { executionType: 'desktop' })], edges: [] });
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
+    await f.service.pauseFlow(flow.id);
+    assert.deepEqual(released, []);
+    await f.service.terminateFlow(flow.id);
+    assert.deepEqual(released, [f.started[0].taskId]);
+});
+
 test('flow observers see committed phase changes even when overall status is unchanged, but never failed transactions', async t => {
     const f = await fixture(t);
     await f.service.createWorkflow(graph());
@@ -226,7 +252,11 @@ test('a pinned policy change invalidates both decisions and rechecks without dow
 
 test('a failure to start response correction fails the phase without a second automatic attempt', async t => {
     const f = await fixture(t);
-    await f.service.createWorkflow(graph());
+    const released = [];
+    f.service.runtimeManager.releaseWorkflowSession = id => released.push(id);
+    const workflow = graph();
+    workflow.tasks[0].executionType = 'browser';
+    await f.service.createWorkflow(workflow);
     const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
     f.service.runtimeManager.resumeTask = async () => { throw new Error('Native session unavailable'); };
     await f.finish(0, 'Invalid response');
@@ -234,6 +264,7 @@ test('a failure to start response correction fails the phase without a second au
     assert.equal(failed.status, 'failed');
     assert.ok(failed.instances[0].responseRetry);
     assert.match(failed.error, /response correction could not start: Native session unavailable/);
+    assert.ok(released.includes(f.started[0].taskId));
     assert.equal(f.service.bindings.size, 0);
 });
 
@@ -986,7 +1017,9 @@ test('Save needs a description, a task and every prompt; other gaps are warnings
 
 test('human input commits before routing and concurrent answers resume the same visit once', async t => {
     const f = await fixture(t);
-    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { allowsHumanInput: true }), task('b')], edges: [edge('a', 'b')] });
+    const released = [];
+    f.service.runtimeManager.releaseWorkflowSession = id => released.push(id);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { allowsHumanInput: true, executionType: 'browser' }), task('b')], edges: [edge('a', 'b')] });
     const flow = await f.service.startFlow({ workflowTypeId: 'example', objective: 'Work' });
     const runtimeTaskId = f.started[0].taskId;
     assert.equal(f.started[0].request.allowsHumanInput, true);
@@ -998,6 +1031,7 @@ test('human input commits before routing and concurrent answers resume the same 
     await assert.rejects(f.service.resumeFlow(flow.id), /pending human-input/);
     await assert.rejects(f.service.resumeInstance(flow.id, flow.instances[0].id, 'skip'), /pending human-input/);
     await f.finish(0, 'Waiting for the user.');
+    assert.deepEqual(released, []);
     const paused = await f.service.getFlow(flow.id);
     assert.equal(paused.humanInput.executionEnded, true);
     assert.equal(paused.instances.length, 1);
@@ -1017,6 +1051,7 @@ test('human input commits before routing and concurrent answers resume the same 
     f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: resumed.instances[0].runtimeTaskId, state: 'completed', result: 'Now done' });
     while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     assert.equal(f.started.length, 2);
+    assert.deepEqual(released, [resumed.instances[0].runtimeTaskId]);
     assert.equal((await f.service.getFlow(flow.id)).instances[1].taskId, 'b');
 });
 
@@ -1494,7 +1529,9 @@ test('terminating an independent batch still stops its children and never advanc
 
 test('native account failure retries the same phase on each matching robot at most once', async t => {
     const f = await fixture(t);
-    await f.service.createWorkflow({ ...graph(), tasks: [task('a')], edges: [] });
+    const released = [];
+    f.service.runtimeManager.releaseWorkflowSession = id => released.push(id);
+    await f.service.createWorkflow({ ...graph(), tasks: [task('a', { executionType: 'desktop' })], edges: [] });
     const run = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Work' });
     const fail = async (index, extra = {}) => {
         f.service.onRuntimeTaskEvent({ kind: 'terminal', taskId: f.started[index].taskId, state: 'failed', error: 'Native account unavailable',
@@ -1502,6 +1539,7 @@ test('native account failure retries the same phase on each matching robot at mo
         while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
     };
     await fail(0);
+    assert.deepEqual(released, [f.started[0].taskId]);
     assert.equal(f.started.length, 2);
     assert.notEqual(f.started[0].robot.id, f.started[1].robot.id);
     assert.notEqual(f.started[0].taskId, f.started[1].taskId);
@@ -1523,6 +1561,7 @@ test('native account failure retries the same phase on each matching robot at mo
     await fail(0); // Late duplicate belongs to the retired attempt.
     assert.equal(f.started.length, 2);
     await fail(1);
+    assert.deepEqual(released, f.started.map(entry => entry.taskId));
     current = await f.service.store.get(run.id);
     assert.equal(current.status, 'failed');
     assert.equal(current.instances[0].availabilityAttempts.length, 2);

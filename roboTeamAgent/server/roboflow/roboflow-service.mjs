@@ -575,6 +575,11 @@ export class RoboFlowService {
         if (!this.skillsets) return start(robot);
         return this.skillsets.start(robot, { cwd: request.cwd, skillSets, skills, task: request.task, ca: 'auto', workflowCreator, allowsHumanInput }, start);
     }
+    _releaseWorkstation(phase) {
+        if (phase?.runtimeTaskId && ['browser', 'desktop'].includes(phase.executionType)) {
+            this.runtimeManager.releaseWorkflowSession?.(phase.runtimeTaskId);
+        }
+    }
     async _fail(id, message, status = 'failed') {
         const flow = await this.store.get(id);
         if (!flow || flow.status === 'terminated') return;
@@ -589,6 +594,7 @@ export class RoboFlowService {
         }
         const started = new Map();
         for (const instance of active) if (instance.runtimeTaskId) {
+            if (status === 'failed') this._releaseWorkstation(instance);
             this.bindings.delete(instance.runtimeTaskId);
             const robot = await this.robotStore.get(instance.robotId);
             if (robot) {
@@ -663,6 +669,7 @@ export class RoboFlowService {
             }
             const results = await Promise.allSettled(children.map(child => this.terminateFlow(child)));
             for (const visit of flow.instances) if (visit.runtimeTaskId && !['completed', 'failed'].includes(visit.state)) {
+                this._releaseWorkstation(visit);
                 this.bindings.delete(visit.runtimeTaskId);
                 const robot = await this.robotStore.get(visit.robotId);
                 if (robot) results.push(await Promise.resolve().then(() => this.runtimeManager.stopTask(
@@ -796,6 +803,7 @@ export class RoboFlowService {
                 current.error = event.error;
                 this._derive(current);
             });
+            this._releaseWorkstation(instance);
             return;
         }
         if (event.state === 'failed') await recordWorkflowAlaFailure(this, flow, instance, event, { replacementStatus: 'none' });
@@ -826,7 +834,7 @@ export class RoboFlowService {
         await this._advance(flow.id, instance.id, edge, plan);
     }
     async _advance(id, instanceId, edge, plan = null, { deferred = 0, awaitingReview = 0, reviewItems = [] } = {}) {
-        await this.store.update(id, current => {
+        const updated = await this.store.update(id, current => {
             const visit = current.instances.find(item => item.id === instanceId);
             visit.state = 'completed'; visit.endedAt = new Date().toISOString(); visit.nextEdgeId = edge?.id || null;
             if (deferred > 0) visit.inputGuardDeferred = deferred;
@@ -843,6 +851,7 @@ export class RoboFlowService {
             }
             this._derive(current);
         });
+        this._releaseWorkstation(updated.instances.find(visit => visit.id === instanceId));
         if (edge) await this._dispatch(id);
     }
     onRuntimeTaskEvent(event) {

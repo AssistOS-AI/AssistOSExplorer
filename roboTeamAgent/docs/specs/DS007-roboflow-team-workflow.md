@@ -101,6 +101,8 @@ Validation inspects the assembled working tree and child outcomes, checks integr
 
 ### Dispatch and transitions
 
+RoboFlow releases the workstation when a Browser or Desktop phase completes, fails or is terminated, and when a failed attempt moves to another robot. The phase view removes its live workstation tab on completion, failure or termination. Phase logs and reports remain available. A pause, a human-input request or an automatic response correction within the phase keeps the workstation available.
+
 Starting a run captures the saved graph and creates a queued task instance at entryTaskId. RoboFlow chooses randomly from matching available robots. Terminal tasks run concurrently without a container-count limit. Desktop and browser share a FIFO GUI slot per robot; an idle matching GUI-capable robot is preferred, otherwise the task waits in an eligible robot's queue. Current GUI backends are Codex and OpenCode. Matching is checked again before runtime preparation.
 
 Each graph visit creates a distinct task instance and runtime task id. A cycle A -> B -> A therefore records two separate instances of A. A run allows 500 visits by default, configurable with ROBOTEAM_WORKFLOW_MAX_VISITS. Per-run serialized transitions and instance terminal guards prevent duplicate runtime events from advancing twice. Pause halts active work and prevents further dispatch until Resume.

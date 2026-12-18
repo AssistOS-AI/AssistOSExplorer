@@ -26,6 +26,8 @@ export async function retryWorkflowResponse(service, flow, instance, error) {
         await service.runtimeManager.resumeTask(robot, instance.runtimeTaskId, prompt, { runtimeTaskId, workflowInstanceId: instance.id });
     } catch (failure) {
         service.bindings.delete(runtimeTaskId);
+        // The new task never took over the original phase's workstation.
+        service._releaseWorkstation(instance);
         throw new Error(`${error.message}; response correction could not start: ${failure.message}`);
     }
     return true;

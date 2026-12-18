@@ -443,6 +443,14 @@ test('a phase opens on Logs with its name, state, prompt and settings in a Statu
     // Selecting another phase renders it on the tab chosen last.
     context.renderStage();
     assert.deepEqual(body.children[0].children.slice(1).filter(panel => !panel.hidden).map(panel => panel.className), ['phase-status']);
+    const phase = context.currentFlow.instances[0];
+    Object.assign(phase, { executionType: 'browser', sessionUrl: '/own/session/' });
+    for (const state of ['running', 'paused', 'completed', 'failed', 'terminated']) {
+        phase.state = state;
+        context.renderStage();
+        const labels = body.children[0].children[0].children.map(tab => tab.textContent);
+        assert.equal(labels.includes('Browser'), ['running', 'paused'].includes(state), state);
+    }
 });
 
 test('the Phase logs title names the robot, coding agent and model of the phase as they become known', async () => {
