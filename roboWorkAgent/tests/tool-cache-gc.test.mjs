@@ -179,7 +179,7 @@ test('T8: generations a terminal descriptor names stay, and bad or hidden descri
     await fs.mkdir(f.terminals, { recursive: true });
     await fs.writeFile(path.join(f.terminals, 'robot-a.default.json'), JSON.stringify({ alaEntry: path.join(alaX, 'bin', 'ala.mjs'), bwrap: path.join(bwrapY, 'bin', 'bwrap'), binPath: '/ignored' }));
     await fs.writeFile(path.join(f.terminals, 'bad.json'), '{ not json');
-    await fs.writeFile(path.join(f.terminals, 'big.json'), JSON.stringify({ alaEntry: path.join(hidden, 'bin', 'ala.mjs'), pad: 'x'.repeat(40000) }));
+    await fs.writeFile(path.join(f.terminals, 'big.json'), JSON.stringify({ alaEntry: path.join(hidden, 'bin', 'ala.mjs'), pad: 'x'.repeat(128 * 1024 + 1) }));
     await fs.writeFile(path.join(f.terminals, '.hidden.json'), JSON.stringify({ alaEntry: path.join(hidden, 'bin', 'ala.mjs') }));
     await fs.writeFile(path.join(f.terminals, 'naming-a-missing-generation.json'), JSON.stringify({ alaEntry: path.join(f.root, 'ala', 'generations', gen(9), 'bin', 'ala.mjs'), bwrap: 7 }));
     await collect(f);
@@ -459,7 +459,7 @@ test('a collection failure never rejects: an unreadable terminal state directory
 // listening, defers the trash cleanup and the warmups until after listen, and survives a failing collection.
 const MAIN = await fs.readFile(new URL('../server/main.mjs', import.meta.url), 'utf8');
 
-async function runMain(t, mode) {
+async function runMain(t, mode, { env = {}, terminateOn = null } = {}) {
     const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rw-main-')));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
     await fs.mkdir(path.join(directory, 'proxy-pool'));
@@ -487,15 +487,21 @@ async function runMain(t, mode) {
                 trace('collect.done');
                 return { cleanup: async () => trace('cleanup') };
             }
+            startCollection({ busy, ...options }) {
+                trace('live.start', options, busy());
+                // Once the migration has settled, what makes the service busy is a run or a GUI session that is starting.
+                setTimeout(() => trace('busy.later', busy()), 150);
+                return () => trace('live.stop');
+            }
             async prepareMode(mode) { trace('toolCache.' + mode); }
             async prepareShellTools() { trace('toolCache.shell'); }
         }`,
         './runtime-bundle.mjs': "export class RuntimeBundle { async prepareAla() { trace('runtimeBundle.ala'); } warmup() { trace('runtimeBundle.warmup'); return Promise.resolve(); } close() {} }",
         './opencode-migration.mjs': "export function createOpenCodeMigration() { return { guard() {}, status() { return { state: 'complete' }; }, start() { trace('migration.start'); return Promise.resolve().then(() => trace('migration.done')); } }; }",
-        './run-manager.mjs': "export class RunManager { async initialize() { trace('runs.initialize'); } list() { return []; } async close() {} }",
+        './run-manager.mjs': "export class RunManager { async initialize() { trace('runs.initialize'); } list() { return process.env.STUB_RUN ? [{ state: process.env.STUB_RUN }] : []; } async close() {} }",
         './robot-manager.mjs': "export class RobotManager { async initialize() {} async restoreGitCredentials() {} async status() { return { robots: [{ id: 'one' }] }; } async require() { return { name: 'one', codingAgents: [] }; } async ensure() { trace('robot.ensure'); } }",
-        './gui-manager.mjs': "export class GuiManager { images = {}; async initialize() { trace('gui.initialize'); } async shutdown() {} }\nexport const proxySessionHttp = deep(); export const proxySessionWebSocket = deep();",
-        './http-server.mjs': "export function createRoboWorkServer() { return { listen(_port, _host, ready) { trace('listen'); ready(); }, close() {}, closeAllConnections() {} }; }",
+        './gui-manager.mjs': "export class GuiManager { images = {}; sessions = new Map(process.env.STUB_GUI ? [['s', { state: process.env.STUB_GUI }]] : []); async initialize() { trace('gui.initialize'); } async shutdown() {} }\nexport const proxySessionHttp = deep(); export const proxySessionWebSocket = deep();",
+        './http-server.mjs': "export function createRoboWorkServer() { return { listen(_port, _host, ready) { trace('listen'); ready(); if (process.env.STUB_STAY) setInterval(() => {}, 1000); }, close() {}, closeAllConnections() {} }; }",
     };
     const specifiers = [...MAIN.matchAll(/import \{([^}]+)\} from '(\.\/[^']+)'/gu)].map(match => ({ names: match[1].split(',').map(name => name.trim()), file: match[2] }));
     for (const { names: exported, file } of specifiers) {
@@ -504,9 +510,10 @@ async function runMain(t, mode) {
         await fs.writeFile(path.join(directory, file), `${deep}${body}\n`);
     }
     await fs.writeFile(path.join(directory, 'main.mjs'), MAIN);
-    const child = spawn(process.execPath, ['main.mjs'], { cwd: directory, env: { PATH: process.env.PATH, ROBOWORK_INTERNAL_TOKEN: 'token', STUB_MODE: mode } });
+    const child = spawn(process.execPath, ['main.mjs'], { cwd: directory, timeout: 10000, killSignal: 'SIGKILL',
+        env: { PATH: process.env.PATH, ROBOWORK_INTERNAL_TOKEN: 'token', STUB_MODE: mode, ...env } });
     let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stdout.on('data', chunk => { stdout += chunk; if (terminateOn && stdout.includes(terminateOn) && !child.killed) child.kill('SIGTERM'); });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
     const events = stdout.split('\n').filter(line => line.startsWith('TRACE ')).map(line => JSON.parse(line.slice(6)));
@@ -527,8 +534,25 @@ test('T17: the startup entry point collects after both kill steps, before listen
     for (const name of ['cleanup', 'runtimeBundle.warmup', ...startupTools]) assert.ok(at('listen') < at(name), `${name} runs after listen`);
     assert.deepEqual(events.find(event => event[0] === 'collect.start')[1], { terminalStateDir: '/root/server-state/terminal', legacyNpmCache: '/root/.npm' },
         'a successful retention passes no keepBundles');
+    assert.ok(at('listen') < at('live.start'), 'later updates are collected beside live sessions');
+    assert.deepEqual(events.find(event => event[0] === 'live.start').slice(1), [{ terminalStateDir: '/root/server-state/terminal' }, 'robot homes are being migrated'],
+        'the live collection uses the same rules and waits for the migration');
     assert.deepEqual(events.find(event => event[0] === 'retain.start')[1], { cacheRoot: '/root/tool-cache', cacheSchema: 'schema-x',
         root: '/root/server-state/migrations/opencode-v2-1' });
+});
+
+test('T17: the live collection waits while a run or a GUI session is starting, and stops with the service', async (t) => {
+    const later = async (env) => (await runMain(t, 'ok', { env })).events.find(event => event[0] === 'busy.later')[1];
+    assert.equal(await later({}), null, 'nothing is starting');
+    assert.equal(await later({ STUB_RUN: 'starting' }), 'a run is starting');
+    assert.equal(await later({ STUB_GUI: 'starting' }), 'a GUI session is starting');
+    assert.equal(await later({ STUB_RUN: 'running', STUB_GUI: 'ready' }), null, 'a running run and a ready session do not block');
+    // live.start is emitted synchronously before main installs SIGTERM. The first timer
+    // callback observes the fully initialized service and cannot race handler registration.
+    const closed = await runMain(t, 'ok', { env: { STUB_STAY: '1' }, terminateOn: '"busy.later"' });
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.ok(closed.order.includes('live.start') && closed.order.indexOf('live.start') < closed.order.indexOf('busy.later'));
+    assert.ok(closed.order.includes('live.stop'), `close() stops the timer: ${closed.order}`);
 });
 
 test('T17: a failing V1 retention keeps every OpenCode generation through keepBundles, says so loudly, and does not stop startup', async (t) => {
@@ -539,6 +563,7 @@ test('T17: a failing V1 retention keeps every OpenCode generation through keepBu
     assert.ok(order.indexOf('retain.start') < order.indexOf('collect.start'));
     assert.deepEqual(events.find(event => event[0] === 'collect.start')[1], { terminalStateDir: '/root/server-state/terminal', legacyNpmCache: '/root/.npm',
         keepBundles: ['opencode'] });
+    assert.deepEqual(events.find(event => event[0] === 'live.start')[1].keepBundles, ['opencode'], 'the live collection keeps them too');
     for (const name of ['listen', 'migration.start', ...startupTools]) assert.ok(order.includes(name), `${name} in ${order}`);
 });
 
@@ -548,4 +573,42 @@ test('T17: a failing collection does not prevent startup', async (t) => {
     assert.match(stderr, /\[tool-cache\] garbage collection failed: EBOOM/u);
     assert.equal(order.includes('collect.done'), false);
     for (const name of ['listen', 'runtimeBundle.warmup', ...startupTools]) assert.ok(order.includes(name), `${name} in ${order}`);
+});
+
+test('terminal descriptor size boundary retains both referenced paths', async (t) => {
+    const f = await fixture(t);
+    await fs.mkdir(f.terminals, { recursive: true });
+    const { terminalDescriptorPaths } = await import('../server/tool-cache-gc.mjs');
+    for (const size of [32767, 32768, 32769, 65535, 65536, 65537, 131071, 131072, 131073]) {
+        const descriptor = { alaEntry: '/ala', bwrap: '/bwrap', pad: '' };
+        descriptor.pad = 'x'.repeat(size - Buffer.byteLength(JSON.stringify(descriptor)));
+        const file = path.join(f.terminals, 'boundary.json');
+        await fs.writeFile(file, JSON.stringify(descriptor));
+        assert.equal((await fs.stat(file)).size, size);
+        assert.deepEqual(await terminalDescriptorPaths(f.terminals), size <= 128 * 1024 ? ['/ala', '/bwrap'] : []);
+    }
+});
+
+test('large terminal descriptors retain ALA and bwrap during startup and live collection', async (t) => {
+    for (const mode of ['startup', 'live']) {
+        await t.test(mode, async (t) => {
+            const f = await fixture(t, { collectionGraceMs: 0, readHolds: async () => ({ holders: new Map(), viewUsers: [] }) });
+            const ala = await makeGeneration(f.root, 'ala', gen(1));
+            const bwrap = await makeGeneration(f.root, 'bwrap', gen(3));
+            const victim = await makeGeneration(f.root, 'ala', gen(5));
+            await makeGeneration(f.root, 'ala', gen(2));
+            await makeGeneration(f.root, 'bwrap', gen(4));
+            await setCurrent(f.root, 'ala', gen(2));
+            await setCurrent(f.root, 'bwrap', gen(4));
+            await fs.mkdir(f.terminals, { recursive: true });
+            await fs.writeFile(path.join(f.terminals, 'large.json'), JSON.stringify({
+                alaEntry: path.join(ala, 'bin', 'ala.mjs'), bwrap: path.join(bwrap, 'bin', 'bwrap'), pad: 'x'.repeat(70 * 1024),
+            }));
+            if (mode === 'startup') await (await collect(f))();
+            else await f.cache.collectSuperseded({ terminalStateDir: f.terminals });
+            assert.equal(await exists(ala), true);
+            assert.equal(await exists(bwrap), true);
+            assert.equal(await exists(victim), false, 'unreferenced control was collected');
+        });
+    }
 });

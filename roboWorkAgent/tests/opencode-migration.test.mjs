@@ -426,7 +426,8 @@ test('when the tool cache refuses an installation for lack of space, needing rob
     await new Promise(resolve => setTimeout(resolve, 20));
     refuse = false;
     await migration.retryPaused();
-    assert.deepEqual(s.prepared, ['opencode']);
+    // Each robot asks for the current generation, since an earlier one may have been collected; the real cache answers from memory.
+    assert.deepEqual(s.prepared, ['opencode', 'opencode']);
     assert.deepEqual(s.calls.map(call => call.id), ['aaa', 'bbb', 'ccc']);
     assert.ok(s.calls.slice(1).every(call => call.input.binary === '/tools/bin/opencode'));
     for (const id of ['bbb', 'ccc']) { assert.equal(migration.status(id).state, 'complete'); assert.doesNotThrow(() => migration.guard(id)); }

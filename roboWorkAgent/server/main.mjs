@@ -60,9 +60,10 @@ robots.gui = gui; runs.gui = gui;
 await gui.initialize();
 robots.migrationGuard = id => migration.guard(id);
 robots.migrationStatus = id => migration.status(id);
-// Superseded tool generations are collected exactly here: leftover runs are already killed (runs.initialize) and Browser and
-// Desktop containers are already removed (gui.initialize), and the container, with its terminals, ends when this service
-// exits, so nothing can still use a generation. Only the renames are awaited; deleting the trash happens after listen.
+// Superseded tool generations are collected here without looking at processes: leftover runs are already killed
+// (runs.initialize) and Browser and Desktop containers are already removed (gui.initialize), and the container, with its
+// terminals, ends when this service exits, so nothing can still use a generation. Only the renames are awaited; deleting the
+// trash happens after listen. Later updates are collected beside live sessions, by toolCache.startCollection below.
 // The OpenCode 1 generation is the migration's rollback target, so it moves into the migration backup first. When that fails,
 // collection keeps every OpenCode generation, because it could otherwise delete the only copy.
 let keepBundles = [];
@@ -75,13 +76,14 @@ try {
     console.error(`[opencode-v1-tools] retention failed (${error.consecutiveFailures ?? 1} consecutive starts): ${error?.code || error?.message}; `
         + 'every OpenCode generation stays in the tool cache until it succeeds');
 }
-const collection = await toolCache.collectGarbage({ terminalStateDir: path.join(paths.dataDir, 'server-state', 'terminal'),
-    legacyNpmCache: path.join(DATA_DIR, '.npm'), ...(keepBundles.length ? { keepBundles } : {}) }).catch(error => {
+const collectionRules = { terminalStateDir: path.join(paths.dataDir, 'server-state', 'terminal'), ...(keepBundles.length ? { keepBundles } : {}) };
+const collection = await toolCache.collectGarbage({ ...collectionRules, legacyNpmCache: path.join(DATA_DIR, '.npm') }).catch(error => {
     console.error(`[tool-cache] garbage collection failed: ${error?.code || 'FAILED'}`);
     return { cleanup: async () => {} };
 });
 const workerControl = createWorkerControl({ root: path.join(paths.dataDir, 'server-state', 'worker-control') });
-const migrationReady = migration.start();
+let migrating = true;
+const migrationReady = migration.start().finally(() => { migrating = false; });
 const codingReadiness = createCodingReadiness({ prepare: () => prepareCodingEnvironment({
     migrationReady, migration, robots, toolCache, runtimeBundle,
 }) });
@@ -110,11 +112,19 @@ server.listen(Number(process.env.ROBOWORK_SERVICE_PORT || 3001), process.env.ROB
             () => console.error(`[tool-cache] startup ${mode} preparation failed; will retry on demand`));
     }
 });
+// A starting run or GUI session has its tools but no process that shows it, for as long as its own preparation takes.
+const stopCollection = toolCache.startCollection({ ...collectionRules, busy: () => {
+    if (migrating) return 'robot homes are being migrated';
+    if (runs.list().some(run => run.state === 'starting')) return 'a run is starting';
+    if ([...gui.sessions.values()].some(session => session.state === 'starting')) return 'a GUI session is starting';
+    return null;
+} });
 let closing;
 async function close() {
     if (closing) return closing;
     closing = (async () => {
         codingReadiness.close();
+        stopCollection();
         csvMailGit?.close();
         csvMailGit?.closeAllConnections();
         server.close(); await opinions.close(); await workerControl.close(); await runs.close(); await gui.shutdown(); await runtimeBundle.close(); await soulGateway.close(); await gitCredentials.sockets.close(); server.closeAllConnections();

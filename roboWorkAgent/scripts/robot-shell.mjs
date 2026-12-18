@@ -10,6 +10,7 @@ import { buildPrivateLaunch } from '../server/launch.mjs';
 import { nativeEnvironment } from '../server/native-environment.mjs';
 import { EnvironmentManager } from '../server/environment.mjs';
 import { alaWorkspaceOptions } from '../server/workspace-view.mjs';
+import { TERMINAL_DESCRIPTOR_LIMIT } from '../server/constants.mjs';
 import { CODING_AGENT_NAMES } from '../server/coding-agents.mjs';
 
 const script = fileURLToPath(import.meta.url);
@@ -31,7 +32,7 @@ export async function readTerminalDescriptor(paths, profile, selectedHome, cwd) 
     let descriptor;
     try {
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 131072 || stat.uid !== process.getuid()) throw new Error();
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > TERMINAL_DESCRIPTOR_LIMIT || stat.uid !== process.getuid()) throw new Error();
         descriptor = JSON.parse(await handle.readFile('utf8'));
     } finally { await handle.close(); }
     const stub = path.join(paths.robot(id), 'terminal');
@@ -130,6 +131,7 @@ export async function buildShellSandbox(descriptor, { loadSandbox = async entry 
     // Tool paths are service-selected. Every parent credential and environment value is discarded.
     const boundary = args.indexOf('--');
     args.splice(boundary, 0, '--setenv', 'PATH', `${descriptor.binPath}:/usr/local/bin:/usr/bin:/bin`,
+        '--setenv', 'ROBOWORK_MANAGED_PROMPT', '1',
         '--setenv', 'ROBOTEAM_WORKING_DIRECTORY', cwd, '--setenv', 'PS1', '\\w $ ');
     return { command: bwrap, args, options: { env, stdio: pin ? ['inherit', 'inherit', 'inherit', pin.fd] : 'inherit', detached: false } };
 }

@@ -23,7 +23,7 @@ async function prepare(toolCache, agent, signal) {
 export async function opinionLaunch(input, robots, signal) {
     const { robotId, agent, model, deadline } = input;
     const tools = await prepare(robots.toolCache, agent, signal);
-    // Only the exact immutable generation and its own npm dependencies are mounted. GC runs before service startup.
+    // Only the exact immutable generation and its own npm dependencies are mounted. Its collection waits longer than a deadline.
     const generation = await fs.realpath(tools.path);
     const root = await fs.realpath(robots.toolCache.root);
     const binary = await fs.realpath(path.join(tools.binPath, agent));
