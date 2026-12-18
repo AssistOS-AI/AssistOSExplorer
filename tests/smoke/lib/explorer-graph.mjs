@@ -104,7 +104,8 @@ export function gitContainsRevision(dir, revision) {
 // The production resolver adds the enable list of the active profile (or of
 // the default profile) to `enable`. Any profile can be the active one, so
 // every profile's list is walked. Explorer's manifest enables local-llms/local-llm
-// in the default and dev profiles only, so QA and production run one runtime less than this walk finds.
+// in the default and dev profiles only, and data-sharing-agent/dataSharingAgent in every profile
+// except prod, so QA runs one runtime less than this walk finds and production two less.
 export function enableEntries(manifest) {
     const entries = [...(manifest.enable || [])];
     for (const profile of Object.values(manifest.profiles || {})) {

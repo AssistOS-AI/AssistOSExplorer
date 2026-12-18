@@ -2079,12 +2079,21 @@ test('QA and production do not enable the local model agent, and QA does not wai
     assert.deepEqual(Object.keys(profiles).sort(), ['default', 'dev', 'prod', 'qa']);
     // Ploinky reads the list of the active profile alone: a declared profile does not inherit the list of default.
     for (const name of ['default', 'dev']) assert.deepEqual(names(profiles[name].enable), ['local-llms/local-llm no-wait'], name);
-    for (const name of ['qa', 'prod']) assert.equal(Object.hasOwn(profiles[name], 'enable'), false, name);
+    for (const name of ['qa', 'prod']) assert.deepEqual(names(profiles[name].enable), [], name);
     for (const name of ['deploy-explorer-qa-ploinky.yml', 'deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
         const lists = [...read(name).matchAll(/^ *GRAPH_RUNTIMES=(.*)$/gm)].map(match => match[1]);
         assert.ok(lists.length > 0, name);
         for (const list of lists) assert.doesNotMatch(list, /local-llm/, name);
     }
+});
+
+test('every profile except prod enables Data Sharing, and its repository stays installed for Marketplace', () => {
+    const { enable, profiles, repos } = JSON.parse(fs.readFileSync(path.join(ROOT, 'explorer/manifest.json'), 'utf8'));
+    const names = entries => (entries || []).filter(entry => /data-?sharing/i.test(typeof entry === 'string' ? entry : entry.agent));
+    assert.deepEqual(names(enable), [], 'a root entry would reach every profile, prod included');
+    for (const name of ['default', 'dev', 'qa']) assert.deepEqual(names(profiles[name].enable), ['data-sharing-agent/dataSharingAgent'], name);
+    assert.deepEqual(names(profiles.prod.enable), []);
+    assert.equal(repos['data-sharing-agent'], 'https://github.com/AssistOS-AI/data-sharing-agent.git');
 });
 
 test('the four QA workflows neither provision nor inspect the retired local model runtime, nor manage retired stack repositories', () => {

@@ -18,7 +18,6 @@
             "profile": "explorer"
         },
         "dpuAgent global",
-        "data-sharing-agent/dataSharingAgent",
         "roboTeamAgent global no-wait",
         "soul-gateway no-wait",
         "workspaceMonitorAgent no-wait",
@@ -70,15 +69,21 @@
             ],
             "preinstall": "scripts/hooks/preinstall.sh",
             "enable": [
+                "data-sharing-agent/dataSharingAgent",
                 "local-llms/local-llm no-wait"
             ]
         },
         "dev": {
             "enable": [
+                "data-sharing-agent/dataSharingAgent",
                 "local-llms/local-llm no-wait"
             ]
         },
-        "qa": {},
+        "qa": {
+            "enable": [
+                "data-sharing-agent/dataSharingAgent"
+            ]
+        },
         "prod": {}
     },
     "runtime": {
