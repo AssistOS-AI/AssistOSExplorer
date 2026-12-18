@@ -237,6 +237,7 @@ test('shell sandbox requires private proc, one layer, own home, service mounts o
         { source: descriptor.cacheRoot, target: descriptor.cacheRoot },
         { source: f.paths.soul('robot-a'), target: '/workspace/roboteam-soul' }]);
     assert.ok(launch.args.indexOf('--setenv') < launch.args.indexOf('--'));
+    assert.ok(launch.args.includes('ROBOWORK_MANAGED_PROMPT'));
     await assert.rejects(buildShellSandbox(descriptor, { loadSandbox: async () => ({ canMountPrivateProc: () => false }) }), { code: 'SANDBOX_UNAVAILABLE' });
 });
 
@@ -638,8 +639,9 @@ test('a coding agent sandbox runs the agent through a login shell instead of an 
     const previous = process.env.ALA_SANDBOX_HOME;
     t.after(() => { if (previous === undefined) delete process.env.ALA_SANDBOX_HOME; else process.env.ALA_SANDBOX_HOME = previous; });
     let options;
-    await buildShellSandbox(descriptor, { loadSandbox: async () => ({ buildInteractiveCommand, canMountPrivateProc: () => true,
+    const launch = await buildShellSandbox(descriptor, { loadSandbox: async () => ({ buildInteractiveCommand, canMountPrivateProc: () => true,
         buildNativeSessionLaunch: input => { options = input; return { command: '/usr/bin/bwrap', args: ['--', input.binary], options: {} }; } }) });
+    assert.equal(launch.args.includes('ROBOWORK_MANAGED_PROMPT'), false);
     const binary = path.join(descriptor.binPath, 'opencode');
     assert.equal(options.agent, 'opencode');
     assert.equal(options.binary, path.join(descriptor.binPath, 'opencode'));
@@ -980,4 +982,21 @@ test('launch presentation is immutable, directory scoped and validated for both 
         assert.deepEqual(res.body, { ok: true, surface, simultaneousViews: false });
     }
     assert.equal(codingSessionInput('launch', { ...base, surface: 'anything' }), null);
+});
+
+test('cleanup sees a large instruction descriptor that the launcher accepts', async t => {
+    const f = await fixture(t);
+    const { terminalDescriptorPaths } = await import('../server/tool-cache-gc.mjs');
+    const entry = path.join(f.paths.dataDir, 'tool-cache', 'ala', 'generations', '1'.repeat(64), 'bin', 'ala.mjs');
+    f.runtimeBundle.prepareAla = async () => ({ entry });
+    const body = { robot: 'robot-a', codingAgent: 'codex', directory: '', resume: null, systemPrompt: '\u0001'.repeat(12000) };
+    const request = codingSessionInput('launch', body);
+    assert.ok(request);
+    const { profile } = await f.api.launch(request);
+    const { descriptor } = await readTerminalDescriptor(f.paths, profile, f.stub, f.paths.workspaceRoot);
+    assert.equal(descriptor.alaEntry, entry);
+    const state = path.join(f.paths.dataDir, 'server-state', 'terminal');
+    const bytes = (await fs.stat(path.join(state, profile + '.json'))).size;
+    assert.ok(bytes > 64 * 1024 && bytes < 128 * 1024);
+    assert.ok((await terminalDescriptorPaths(state)).includes(entry), 'GC ignored a valid ' + bytes + ' byte terminal descriptor');
 });

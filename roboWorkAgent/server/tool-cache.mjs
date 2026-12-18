@@ -2,19 +2,21 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { DATA_DIR, TOOL_REFRESH_INTERVAL_MS, TOOL_FALLBACK_RETRY_MS, BROWSER_IMAGE, DESKTOP_IMAGE, OPENCODE_MIGRATION_MIN_FREE_BYTES } from './constants.mjs';
+import { DATA_DIR, TOOL_REFRESH_INTERVAL_MS, TOOL_FALLBACK_RETRY_MS, TOOL_COLLECTION_INTERVAL_MS, TOOL_COLLECTION_GRACE_MS, BROWSER_IMAGE, DESKTOP_IMAGE, OPENCODE_MIGRATION_MIN_FREE_BYTES } from './constants.mjs';
 import { freeBytesAt } from './free-space.mjs';
 import { RUNTIME_BUNDLE_FILES } from './runtime-bundle.mjs';
-import { collectToolCache } from './tool-cache-gc.mjs';
+import { collectToolCache, generationKey } from './tool-cache-gc.mjs';
+import { readToolCacheHolds } from './tool-cache-holds.mjs';
 import { prepareKiroAgent, requireKiroVersion } from './tool-cache-kiro.mjs';
 import { prepareDevinAgent, requireDevinVersion } from './tool-cache-devin.mjs';
 
 const execFileAsync = promisify(execFile);
 const CACHE_SCHEMA = 'roboteam-tool-cache-v1';
 const NPM_INSTALL_ARGS = ['install', '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock'];
-// Bundles that earlier releases prepared and nothing prepares now; startup collection removes every generation of them.
+// Bundles that earlier releases prepared and nothing prepares now; collection removes every generation of them.
 const RETIRED_BUNDLES = Object.freeze(['opencode-plugin']);
 const TOOL_MOUNT_PATH = '/opt/roboteam-tools';
 const NESTED_CONTAINER_ARGS = ['--ipc', 'none'];
@@ -40,8 +42,16 @@ const AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036
 // A virtual environment records absolute paths (its interpreter, script headers), so a uv generation is installed at
 // its final path under an exclusive lock instead of being renamed from staging. A lock older than this is abandoned.
 const IN_PLACE_LOCK_STALE_MS = 30 * 60 * 1000;
+// A standing reason for a live pass to wait is logged again this often; a change is logged at once. The lists are capped.
+const COLLECTION_REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+// The longest a read of /proc may take, and the reason given while it, or an earlier one that timed out, has not returned.
+const READ_HOLDS_LIMIT_MS = 60 * 1000;
+const READING_REASON = 'reading the processes has not finished';
+const STILL_RUNNING_REASON = 'the previous pass is still running';
+const HELD_LOGGED = 10;
+const PIDS_LOGGED = 5;
 const UV_PYTHON = '3.12';
-// The bundles startup collection looks into.
+// The bundles collection looks into.
 const COLLECTED_BUNDLES = Object.freeze([...Object.keys(CODING_AGENT_PACKAGES), 'desktop', 'browser', 'bwrap', 'ala']);
 
 // Every host npm command gets its own throwaway cache, so nothing accumulates in the shared HOME cache.
@@ -112,6 +122,25 @@ async function isExecutable(filePath) {
     }
 }
 
+// npm installs every Linux build of OpenCode for the architecture (glibc and musl, each also for older processors; about 257 MB
+// each), and the package's install script puts the one that fits beside its launcher. Removes the builds when `bin/opencode`
+// resolves to such a native copy outside them; in any other layout they may be needed, so nothing is removed.
+async function removeUnusedOpenCodeBuilds(directory) {
+    const packageRoot = path.join(await fs.realpath(directory), 'lib', 'node_modules', '@opencode', 'cli');
+    const selected = await fs.realpath(path.join(directory, 'bin', 'opencode'));
+    if (path.dirname(selected) !== path.join(packageRoot, 'bin')) return [];
+    const handle = await fs.open(selected);
+    try {
+        const { buffer, bytesRead } = await handle.read(Buffer.alloc(4), 0, 4, 0);
+        if (bytesRead !== 4 || buffer.toString('latin1') !== '\x7fELF') return [];
+    } finally { await handle.close(); }
+    const builds = path.join(packageRoot, 'node_modules', '@opencode');
+    const unused = (await fs.readdir(builds, { withFileTypes: true }).catch(error => { if (error.code !== 'ENOENT') throw error; return []; }))
+        .filter(entry => entry.isDirectory() && entry.name.startsWith('cli-')).map(entry => entry.name);
+    for (const name of unused) await fs.rm(path.join(builds, name), { recursive: true, force: true });
+    return unused;
+}
+
 export class ToolCache {
     constructor(options = {}) {
         this.root = path.resolve(options.root || path.join(options.dataDir || DATA_DIR, 'tool-cache'));
@@ -144,6 +173,21 @@ export class ToolCache {
         this.inflight = new Map();
         this.npmHostQueue = Promise.resolve();
         this.npmContainerQueue = Promise.resolve();
+        this.collectionGraceMs = options.collectionGraceMs ?? TOOL_COLLECTION_GRACE_MS;
+        // Live collection counts marks, grace and process starts on the uptime (CLOCK_BOOTTIME, the clock of the start ticks in
+        // /proc/<pid>/stat), which a step of the wall clock cannot move. `now` stays the wall clock for file ages and the log.
+        this.uptimeMs = options.uptimeMs || (() => os.uptime() * 1000);
+        this.readHolds = options.readHolds || readToolCacheHolds;
+        // A read of /proc that never returns must not hold a pass, and with it every preparation, for ever.
+        this.readHoldsLimitMs = options.readHoldsLimitMs ?? READ_HOLDS_LIMIT_MS;
+        this.reading = null;
+        // Preparations in progress, and the live collection they wait for; see _preparing.
+        this.preparations = 0;
+        this.collecting = null;
+        this.collectionMarks = new Map();
+        // What the last live pass reported, to log a change once and a standing problem daily; see _reportCollection.
+        this.collectionReport = { signature: '', loggedAt: null };
+        this.lastRemovalAt = null;
     }
 
     prepareCodex() {
@@ -163,6 +207,108 @@ export class ToolCache {
             this.log(`[tool-cache] garbage collection skipped: ${error?.code || error?.message}`);
             return { cleanup: async () => {} };
         }
+    }
+
+    // Removes superseded generations while the service runs. Beyond the startup rules, a generation must have been unreferenced
+    // for the grace period, which covers a caller that has its path and no process yet, and no process may hold it (see
+    // tool-cache-holds.mjs). `busy` returns a reason to wait, or nothing. Never rejects; resolves after the trash is deleted.
+    async collectSuperseded({ terminalStateDir = null, keepBundles = [], busy = () => null } = {}) {
+        const blocked = () => (this.preparations ? 'a preparation is running' : this.reading ? READING_REASON : busy() || null);
+        // Use the same timestamp for the entire pass, including the grace check and the wait report.
+        const uptime = this.uptimeMs();
+        if (this.collecting) { this._reportCollection({ skipped: STILL_RUNNING_REASON, held: [], uptime }); return; }
+        let cleanup, skipped = blocked(), skippedPid, held = [];
+        if (!skipped) {
+            const now = this.now();
+            // Set before the pass takes its first step, so every preparation that begins from here on waits for it. The marks are
+            // assigned inside the promise, so a preparation that resumes after it never has its clear overwritten.
+            this.collecting = Promise.resolve().then(async () => {
+                const result = await collectToolCache({ root: this.root, bundles: COLLECTED_BUNDLES, retiredBundles: RETIRED_BUNDLES,
+                    keepBundles, cacheSchema: CACHE_SCHEMA, terminalStateDir, now, leftoverMs: IN_PLACE_LOCK_STALE_MS, log: this.log,
+                    live: { readHolds: () => this._readHoldsWithin(), marks: this.collectionMarks, graceMs: this.collectionGraceMs,
+                        now: uptime, blocked } });
+                this.collectionMarks = result.marks;
+                return result;
+            });
+            try {
+                const result = await this.collecting;
+                ({ cleanup, skipped, skippedPid, held } = result);
+                if (result.removed) this.lastRemovalAt = new Date(this.now());
+            } finally { this.collecting = null; }
+        }
+        this._reportCollection({ skipped, skippedPid, held, uptime });
+        await cleanup?.();
+    }
+
+    // Reads the holds, giving up after the limit. A read that is still running keeps the next pass from starting (see `blocked`), so a
+    // stuck /proc cannot pile up reads, each holding one of Node's few file system threads; its late result is ignored.
+    _readHoldsWithin() {
+        const reading = Promise.resolve().then(() => this.readHolds({ root: this.root }));
+        const settled = reading.then(() => {}, () => {}).then(() => { if (this.reading === settled) this.reading = null; });
+        this.reading = settled;
+        let timer;
+        const limit = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error(READING_REASON), { code: 'COLLECTION_BLOCKED' })), this.readHoldsLimitMs);
+            timer.unref?.();
+        });
+        return Promise.race([reading, limit]).finally(() => clearTimeout(timer));
+    }
+
+    // Logs one line when the reason a pass waits or the set of generations it holds changes (never for process ids, which change
+    // without a change of state), and once a day while it persists. Process ids and generation names are the only things named: what
+    // a robot's process shows in its command line, environment or name is under the robot's control and is never logged.
+    _reportCollection({ skipped, skippedPid, held, uptime }) {
+        const overdue = [...this.collectionMarks.values()].filter(since => uptime - since >= this.collectionGraceMs).length;
+        const shown = held.slice(0, HELD_LOGGED).map(({ key, pids }) => {
+            const [bundle, generation] = key.split('/');
+            return `${bundle}/${generation.slice(0, 12)} by process ${pids.slice(0, PIDS_LOGGED).join(', ')}${pids.length > PIDS_LOGGED ? ` and ${pids.length - PIDS_LOGGED} more` : ''}`;
+        });
+        const reason = skipped ? `${skipped}${skippedPid === undefined ? '' : ` (process ${skippedPid})`}`
+            : held.length ? `${held.length} generation${held.length === 1 ? '' : 's'} in use past the grace period: ${shown.join('; ')}${held.length > shown.length ? `; ${held.length - shown.length} more` : ''}`
+                : '';
+        const signature = skipped || held.length ? JSON.stringify([skipped || null, held.map(({ key }) => key)])
+            : overdue ? 'removal failed' : '';
+        const report = this.collectionReport;
+        const waiting = Boolean(signature) || overdue > 0;
+        const due = waiting && (report.loggedAt === null || uptime - report.loggedAt >= COLLECTION_REPORT_INTERVAL_MS);
+        if (signature === report.signature && !due) return;
+        const removal = this.lastRemovalAt ? `last removal ${this.lastRemovalAt.toISOString()}` : 'no removal since this service started';
+        if (reason) this.log(`[tool-cache] live collection waits: ${reason}; ${overdue} past the grace period; ${removal}`);
+        else if (overdue) this.log(`[tool-cache] live collection waits: ${overdue} generation${overdue === 1 ? '' : 's'} past the grace period could not be removed; ${removal}`);
+        else this.log(`[tool-cache] live collection is free again; ${removal}`);
+        this.collectionReport = { signature, loggedAt: uptime };
+    }
+
+    // Runs collectSuperseded periodically. Returns a function that stops it; a service that exits during a pass loses nothing,
+    // because each rename is complete or absent and the next startup deletes what is left in the trash.
+    startCollection(options = {}, intervalMs = TOOL_COLLECTION_INTERVAL_MS) {
+        const timer = setInterval(() => {
+            void this.collectSuperseded(options).catch(error => this.log(`[tool-cache] live collection failed: ${error?.code || error?.message}`));
+        }, intervalMs);
+        timer.unref?.();
+        return () => clearInterval(timer);
+    }
+
+    // A generation that is selected again has no mark: it is not superseded any more, and when it is superseded again, that is a new
+    // supersession with its own grace period. Called inside _preparing before the selection changes, because a pass cannot run then
+    // and a mark lost early only delays a removal. `directories` are generation paths; one that does not parse as a generation of this
+    // cache clears every mark, because a mark that was missed is the unsafe direction.
+    _clearMarks(directories) {
+        for (const directory of directories) {
+            const parts = path.relative(this.root, directory).split(path.sep);
+            const bundle = parts[0] === 'shell-generations' ? parts[0] : parts[1] === 'generations' ? parts[0] : null;
+            const generation = bundle === 'shell-generations' ? parts[1] : parts[2];
+            if (!bundle || !/^[0-9a-f]{64}$/u.test(generation || '')) { this.collectionMarks.clear(); return; }
+            this.collectionMarks.delete(generationKey(bundle, generation));
+        }
+    }
+
+    // A preparation may select any generation on disk again, also a superseded one that upstream rolled back to, so it never
+    // overlaps the renames of a live collection: it waits for a pass in progress, and a pass does not begin beside it.
+    async _preparing(operation) {
+        while (this.collecting) await this.collecting;
+        this.preparations += 1;
+        try { return await operation(); } finally { this.preparations -= 1; }
     }
 
     async warmup() {
@@ -187,49 +333,55 @@ export class ToolCache {
         const shellName = selected.length === Object.keys(CODING_AGENT_PACKAGES).length ? 'shell' : `shell-${selected.join('-')}`;
         return this._once(shellName, async () => {
             const agents = await this.prepareCodingAgents(selected, { maxAgeMs });
-            const generation = generationName(Object.fromEntries(Object.entries(agents).map(([name, value]) => [name, value.path])));
-            const directory = path.join(this.root, 'shell-generations', generation);
-            await fs.mkdir(path.dirname(directory), { recursive: true, mode: 0o700 });
-            const staging = await fs.mkdtemp(path.join(this.root, 'shell-generations', '.staging-'));
-            try {
-                await fs.mkdir(path.join(staging, 'bin'));
-                for (const [name, agent] of Object.entries(agents)) {
-                    for (const executable of agentExecutables(name)) {
-                        const target = path.resolve(agent.binPath, executable);
-                        if (!target.startsWith(this.root + path.sep)) throw new Error('Coding-agent executable is outside the shared cache');
-                        const relative = path.relative(path.join(directory, 'bin'), target);
-                        await fs.symlink(relative, path.join(staging, 'bin', executable));
-                    }
-                }
-                await fs.rename(staging, directory).catch(error => {
-                    if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
-                });
-                for (const name of Object.keys(agents)) {
-                    for (const executable of agentExecutables(name)) {
-                        if (!await isExecutable(path.join(directory, 'bin', executable))) throw new Error(`Shared ${executable} executable is unavailable`);
-                        if (await fs.realpath(path.join(directory, 'bin', executable)) !== await fs.realpath(path.join(agents[name].binPath, executable))) {
-                            throw new Error(`Shared ${executable} executable does not match its cache generation`);
-                        }
-                    }
-                }
-                const candidate = path.join(this.root, `.shell-${crypto.randomUUID()}`);
-                try {
-                    await fs.symlink(path.relative(this.root, directory), candidate);
-                    await fs.rename(candidate, path.join(this.root, shellName));
-                } finally { await fs.unlink(candidate).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
-                // Keep the same directory depth as shell-generations/<generation> so
-                // relative package links also resolve when this view is bind-mounted.
-                const selections = path.join(this.root, 'shell-selections');
-                await fs.mkdir(selections, { recursive: true, mode: 0o700 });
-                const selection = path.join(selections, shellName);
-                const stagedSelection = path.join(selections, `.shell-${crypto.randomUUID()}`);
-                try {
-                    await fs.symlink(path.relative(selections, directory), stagedSelection);
-                    await fs.rename(stagedSelection, selection);
-                } finally { await fs.unlink(stagedSelection).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
-                return { root: this.root, path: directory, binPath: path.join(selection, 'bin'), agents };
-            } finally { await fs.rm(staging, { recursive: true, force: true }); }
+            return this._preparing(() => this._linkShellView(shellName, agents));
         });
+    }
+
+    async _linkShellView(shellName, agents) {
+        const generation = generationName(Object.fromEntries(Object.entries(agents).map(([name, value]) => [name, value.path])));
+        const directory = path.join(this.root, 'shell-generations', generation);
+        await fs.mkdir(path.dirname(directory), { recursive: true, mode: 0o700 });
+        const staging = await fs.mkdtemp(path.join(this.root, 'shell-generations', '.staging-'));
+        try {
+            await fs.mkdir(path.join(staging, 'bin'));
+            for (const [name, agent] of Object.entries(agents)) {
+                for (const executable of agentExecutables(name)) {
+                    const target = path.resolve(agent.binPath, executable);
+                    if (!target.startsWith(this.root + path.sep)) throw new Error('Coding-agent executable is outside the shared cache');
+                    const relative = path.relative(path.join(directory, 'bin'), target);
+                    await fs.symlink(relative, path.join(staging, 'bin', executable));
+                }
+            }
+            await fs.rename(staging, directory).catch(error => {
+                if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+            });
+            for (const name of Object.keys(agents)) {
+                for (const executable of agentExecutables(name)) {
+                    if (!await isExecutable(path.join(directory, 'bin', executable))) throw new Error(`Shared ${executable} executable is unavailable`);
+                    if (await fs.realpath(path.join(directory, 'bin', executable)) !== await fs.realpath(path.join(agents[name].binPath, executable))) {
+                        throw new Error(`Shared ${executable} executable does not match its cache generation`);
+                    }
+                }
+            }
+            // The view is about to select this shell generation and the agent generations it links.
+            this._clearMarks([directory, ...Object.values(agents).map(agent => agent.path)]);
+            const candidate = path.join(this.root, `.shell-${crypto.randomUUID()}`);
+            try {
+                await fs.symlink(path.relative(this.root, directory), candidate);
+                await fs.rename(candidate, path.join(this.root, shellName));
+            } finally { await fs.unlink(candidate).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+            // Keep the same directory depth as shell-generations/<generation> so
+            // relative package links also resolve when this view is bind-mounted.
+            const selections = path.join(this.root, 'shell-selections');
+            await fs.mkdir(selections, { recursive: true, mode: 0o700 });
+            const selection = path.join(selections, shellName);
+            const stagedSelection = path.join(selections, `.shell-${crypto.randomUUID()}`);
+            try {
+                await fs.symlink(path.relative(selections, directory), stagedSelection);
+                await fs.rename(stagedSelection, selection);
+            } finally { await fs.unlink(stagedSelection).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+            return { root: this.root, path: directory, binPath: path.join(selection, 'bin'), agents };
+        } finally { await fs.rm(staging, { recursive: true, force: true }); }
     }
 
     // Read-only, network-free view of the shell generation a long-lived service
@@ -587,7 +739,13 @@ export class ToolCache {
                 identity: { package: definition.packageName, version, runtime: process.versions.node,
                     ...(companions.length ? { companions: companionVersions } : {}) },
                 versions,
-                install: (directory) => this._npmInstallHost(directory, packages, null, { global: true, name }),
+                install: async (directory) => {
+                    await this._npmInstallHost(directory, packages, null, { global: true, name });
+                    if (name !== 'opencode') return;
+                    // Validation follows, so a build that was needed after all fails the installation instead of a robot.
+                    const removed = await removeUnusedOpenCodeBuilds(directory);
+                    if (removed.length) this.log(`[tool-cache] removed ${removed.length} unused OpenCode builds`);
+                },
                 validate: async (directory) => {
                     const bin = path.join(directory, 'bin');
                     for (const executable of agentExecutables(definition)) {
@@ -644,7 +802,11 @@ export class ToolCache {
         });
     }
 
-    async _prepare(name, resolvePlan) {
+    _prepare(name, resolvePlan) {
+        return this._preparing(() => this._prepareGeneration(name, resolvePlan));
+    }
+
+    async _prepareGeneration(name, resolvePlan) {
         let plan;
         try {
             plan = await resolvePlan();
@@ -687,6 +849,7 @@ export class ToolCache {
                 }
             }
             await plan.validate(target);
+            this._clearMarks([target]);
             await this._writeCurrent(bundleRoot, { schema: CACHE_SCHEMA, name, generation, versions: plan.versions });
             this.log(`[tool-cache] using ${name} cache generation ${generation.slice(0, 12)}`);
             return plan.result(target);

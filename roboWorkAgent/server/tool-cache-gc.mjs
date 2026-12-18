@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { TERMINAL_DESCRIPTOR_LIMIT } from './constants.mjs';
 
-// Startup-only garbage collection of the tool cache (`/root/tool-cache`). It runs once, after leftover runs are killed and
-// GUI containers are removed and before the service listens, so no live consumer of a generation can exist. Superseded
-// generations are renamed into `<root>/.trash/<uuid>` (a metadata-only step that precedes `listen`) and deleted afterwards
-// by the returned cleanup. Whenever a reference is unreadable or unexpected the whole pass is skipped: when unsure, keep.
+// Garbage collection of the tool cache (`/root/tool-cache`). The startup pass runs once, after leftover runs are killed and
+// GUI containers are removed and before the service listens, so no live consumer of a generation can exist. A live pass runs
+// while the service works and also needs the grace period and the process holds of tool-cache-holds.mjs. Superseded
+// generations are renamed into `<root>/.trash/<uuid>` (a metadata-only step) and deleted afterwards by the returned cleanup.
+// Whenever a reference is unreadable or unexpected the whole pass is skipped: when unsure, keep.
 
 const GENERATION = /^[0-9a-f]{64}$/u;
 const GENERATION_LOCK = /^([0-9a-f]{64})\.lock$/u;
@@ -13,7 +16,27 @@ const CURRENT_TEMPORARY = /^current\.json\..+\.tmp$/u;
 const TRASH = '.trash';
 const SHELL_GENERATIONS = 'shell-generations';
 const SHELL_SELECTIONS = 'shell-selections';
-const DESCRIPTOR_LIMIT = 32768;
+
+// An idle managed shell must cross this lock after withdrawing its prompt marker and before
+// executing a command. The service keeps the open file description, so the lock survives the
+// short flock helper and is released on close or service exit. A directory needs no writable
+// file in the robot's read-only cache mount.
+async function lockCommands(root) {
+    const handle = await fs.open(root, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    try {
+        await new Promise((resolve, reject) => {
+            const child = spawn('flock', ['--exclusive', '--nonblock', '3'], {
+                stdio: ['ignore', 'ignore', 'ignore', handle.fd],
+            });
+            child.once('error', reject);
+            child.once('exit', code => code === 0 ? resolve() : reject(new Error('terminal command lock unavailable')));
+        });
+        return handle;
+    } catch (error) {
+        await handle.close();
+        throw error;
+    }
+}
 
 async function lstatOrNull(target) {
     try { return await fs.lstat(target); } catch (error) {
@@ -66,10 +89,18 @@ async function linkTarget(link) {
 
 const sizeOf = (map, key) => map.get(key)?.size || 0;
 
+export const generationKey = (bundle, generation) => `${bundle}/${generation}`;
+
 // Selects what to remove. Throws on any unreadable or unexpected reference; changes nothing on disk.
-export async function planCollection({ root: rawRoot, bundles, retiredBundles = [], keepBundles = [], cacheSchema, terminalPaths = [], now, leftoverMs }) {
+//
+// `live` adds the rules of a pass that runs beside live sessions: { holds, marks, graceMs, now }. `marks` maps a generation that
+// the rules below do not keep to the time a pass first saw it so, and `plan.marks` is the map for the next pass: a generation that
+// is referenced again loses its mark. Such a generation goes only after `graceMs`, and only when no process holds it. Marks, the
+// grace period and the holds' process starts are all uptime milliseconds, so `live.now` is the uptime; the plain `now` stays the
+// wall clock, which only the age of leftovers uses (file times).
+export async function planCollection({ root: rawRoot, bundles, retiredBundles = [], keepBundles = [], cacheSchema, terminalPaths = [], now, leftoverMs, live = null }) {
     const root = path.resolve(rawRoot);
-    const plan = { remove: [], leftovers: [], retained: 0 };
+    const plan = { remove: [], leftovers: [], retained: 0, marks: new Map(), held: [] };
     if (!await realDirectoryOrNull(root, 'tool cache root')) return plan;
     await realDirectoryOrNull(path.join(root, TRASH), 'tool cache trash');
     const bundleNames = [...bundles, ...retiredBundles];
@@ -154,19 +185,24 @@ export async function planCollection({ root: rawRoot, bundles, retiredBundles = 
         const reached = generationOf(root, await linkTarget(view), names);
         if (reached?.bundle === SHELL_GENERATIONS && candidates.get(SHELL_GENERATIONS)?.has(reached.generation)) keptShells.add(reached.generation);
     }
-    for (const shell of keptShells) {
-        retain(SHELL_GENERATIONS, shell);
+    const shellReaches = async (shell) => {
         const binDirectory = path.join(root, SHELL_GENERATIONS, shell, 'bin');
         let links;
         try { links = await fs.readdir(binDirectory, { withFileTypes: true }); } catch (error) {
-            if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue;
+            if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return [];
             throw error;
         }
+        const reaches = [];
         for (const link of links) {
             if (!link.isSymbolicLink()) continue;
             const reached = generationOf(root, await linkTarget(path.join(binDirectory, link.name)), names);
-            if (reached && reached.bundle !== SHELL_GENERATIONS) retain(reached.bundle, reached.generation);
+            if (reached && reached.bundle !== SHELL_GENERATIONS) reaches.push(reached);
         }
+        return reaches;
+    };
+    for (const shell of keptShells) {
+        retain(SHELL_GENERATIONS, shell);
+        for (const reached of await shellReaches(shell)) retain(reached.bundle, reached.generation);
     }
 
     // K4: generations a stored terminal descriptor names.
@@ -176,10 +212,37 @@ export async function planCollection({ root: rawRoot, bundles, retiredBundles = 
         if (reached) retain(reached.bundle, reached.generation);
     }
 
+    // A sandbox can open even a previously superseded version by a saved path. Service-side view
+    // users need only the versions selected since they started. Exact holds include a shell's links.
+    const heldBy = new Map();
+    const holdBy = (key, pids) => { for (const pid of pids) (heldBy.get(key) || heldBy.set(key, new Set()).get(key)).add(pid); };
+    if (live) {
+        for (const [key, pids] of live.holds.holders) holdBy(key, pids);
+        for (const [bundle, found] of candidates) {
+            for (const generation of found) {
+                const key = generationKey(bundle, generation);
+                const since = live.marks.get(key) ?? live.now;
+                holdBy(key, live.holds.viewUsers.filter(user => user.allGenerations || since >= user.started).map(user => user.pid));
+            }
+        }
+        for (const shell of candidates.get(SHELL_GENERATIONS) || []) {
+            const key = generationKey(SHELL_GENERATIONS, shell);
+            if (!heldBy.has(key)) continue;
+            for (const reached of await shellReaches(shell)) holdBy(generationKey(reached.bundle, reached.generation), heldBy.get(key));
+        }
+    }
+
     for (const [bundle, found] of candidates) {
         if (keepAll.has(bundle)) { plan.retained += found.size - sizeOf(current, bundle); continue; }
         for (const generation of [...found].sort()) {
             if (keep.get(bundle)?.has(generation)) { if (!current.get(bundle)?.has(generation)) plan.retained += 1; continue; }
+            if (live) {
+                const key = generationKey(bundle, generation);
+                const since = live.marks.get(key) ?? live.now;
+                plan.marks.set(key, since);
+                if (live.now - since < live.graceMs) { plan.retained += 1; continue; }
+                if (heldBy.has(key)) { plan.retained += 1; plan.held.push({ key, pids: [...heldBy.get(key)].sort((a, b) => a - b) }); continue; }
+            }
             plan.remove.push(path.join(root, bundle === SHELL_GENERATIONS ? SHELL_GENERATIONS : path.join(bundle, 'generations'), generation));
         }
     }
@@ -194,7 +257,7 @@ export async function terminalDescriptorPaths(stateRoot) {
         if (entry.name.startsWith('.') || !entry.name.endsWith('.json') || !entry.isFile()) continue;
         const file = path.join(stateRoot, entry.name);
         const stat = await lstatOrNull(file);
-        if (!stat || stat.size > DESCRIPTOR_LIMIT) continue;
+        if (!stat || stat.size > TERMINAL_DESCRIPTOR_LIMIT) continue;
         const descriptor = await readJson(file);
         for (const field of ['alaEntry', 'bwrap']) if (typeof descriptor?.[field] === 'string') paths.push(descriptor[field]);
     }
@@ -226,14 +289,29 @@ async function emptyTrash(root, trash, log) {
 }
 
 // Plans and renames; resolves with the cleanup that deletes the trash and the legacy npm cache. Never rejects: a failure
-// is logged, and the cleanup it returns never rejects either.
+// is logged, and the cleanup it returns never rejects either. `live` is { readHolds, marks, graceMs, now, blocked } for a pass
+// beside live sessions (`now` is its uptime reading; the outer `now` stays the wall clock). Its result also has the marks for the
+// next pass, the generations that were `held` past their grace period with the process ids behind them, how many were `removed`
+// and, when nothing was examined, why it was `skipped` (`skippedPid`: the process that could not be read).
 export async function collectToolCache({ root: rawRoot, bundles, retiredBundles, keepBundles, cacheSchema, terminalStateDir, legacyNpmCache = null,
-    now, leftoverMs, log = () => {} }) {
+    now, leftoverMs, live = null, log = () => {} }) {
     const root = path.resolve(rawRoot);
     const trash = path.join(root, TRASH);
+    let marks = live?.marks, skipped = null, skippedPid, held = [], removed = 0, lock;
     try {
         const terminalPaths = terminalStateDir ? await terminalDescriptorPaths(terminalStateDir) : [];
-        const plan = await planCollection({ root, bundles, retiredBundles, keepBundles, cacheSchema, terminalPaths, now, leftoverMs });
+        // The service runs on Linux. Only a pass that can retire a generation needs to stop
+        // new terminal commands between sampling a prompt and completing the last rename.
+        if (live && process.platform === 'linux' && (live.graceMs === 0 || [...live.marks.values()].some(since => live.now - since >= live.graceMs))) {
+            lock = await lockCommands(root);
+        }
+        const plan = await planCollection({ root, bundles, retiredBundles, keepBundles, cacheSchema, terminalPaths, now, leftoverMs,
+            live: live && { holds: await live.readHolds(), marks: live.marks, graceMs: live.graceMs, now: live.now } });
+        // A session may have begun to start while processes were read; its tools are not visible there yet.
+        const blocked = live?.blocked();
+        if (blocked) throw Object.assign(new Error(blocked), { code: 'COLLECTION_BLOCKED' });
+        marks = plan.marks;
+        held = plan.held;
         const victims = [...plan.remove.map(target => ({ target, generation: true })), ...plan.leftovers.map(target => ({ target, generation: false }))];
         if (victims.length) {
             await fs.mkdir(trash, { recursive: true, mode: 0o700 });
@@ -246,6 +324,8 @@ export async function collectToolCache({ root: rawRoot, bundles, retiredBundles,
                 const stat = await fs.lstat(target);
                 if (generation && (!stat.isDirectory() || !GENERATION.test(path.basename(target)))) throw new Error('not a generation directory');
                 await fs.rename(target, path.join(trash, randomUUID()));
+                // A removed generation has no mark left, so one that is installed again starts a new grace period.
+                if (generation) { marks?.delete(generationKey(relative.split(path.sep)[0], path.basename(target))); removed += 1; }
                 log(generation
                     ? `[tool-cache] removed ${relative.split(path.sep)[0]} generation ${path.basename(target).slice(0, 12)}`
                     : `[tool-cache] removed abandoned ${relative}`);
@@ -253,12 +333,18 @@ export async function collectToolCache({ root: rawRoot, bundles, retiredBundles,
                 log(`[tool-cache] could not remove ${relative}: ${error?.code || error?.message}`);
             }
         }
-        if (plan.retained) log(`[tool-cache] kept ${plan.retained} superseded generations in use`);
+        if (plan.retained && !live) log(`[tool-cache] kept ${plan.retained} superseded generations in use`);
     } catch (error) {
-        log(`[tool-cache] garbage collection skipped: ${error?.code || error?.message}`);
+        skipped = error?.code === 'COLLECTION_BLOCKED' ? error.message : error?.code || error?.message || 'FAILED';
+        skippedPid = error?.pid;
+        // The caller of a live pass reports a repeated reason once.
+        if (!live) log(`[tool-cache] garbage collection skipped: ${skipped}`);
+    } finally {
+        await lock?.close().catch(error => log(`[tool-cache] releasing command lock failed: ${error.code || 'FAILED'}`));
     }
     let cleaning;
     return {
+        ...(live ? { marks, skipped, skippedPid, held: skipped ? [] : held, removed } : {}),
         cleanup() {
             cleaning ||= (async () => {
                 try { await emptyTrash(root, trash, log); } catch (error) { log(`[tool-cache] trash cleanup failed: ${error?.code || error?.message}`); }

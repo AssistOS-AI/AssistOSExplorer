@@ -49,7 +49,6 @@ export function createOpenCodeMigration({ paths, toolCache, homeOperation, alaEn
     const retrying = new Set();
     const requested = new Map();
     const root = path.join(paths.dataDir, 'server-state', 'migrations', MIGRATION_ID);
-    let tools;
     let timer;
     let work;
 
@@ -58,8 +57,7 @@ export function createOpenCodeMigration({ paths, toolCache, homeOperation, alaEn
     async function prepareTools() {
         try {
             const prepared = await toolCache.prepareCodingAgent('opencode');
-            tools = { binary: path.join(prepared.binPath, 'opencode') };
-            return tools;
+            return { binary: path.join(prepared.binPath, 'opencode') };
         } catch (error) {
             if (error?.code === 'INSUFFICIENT_SPACE') return { reason: 'INSUFFICIENT_SPACE', neededBytes: error.neededBytes, freeBytes: error.freeBytes };
             throw error;
@@ -120,7 +118,8 @@ export function createOpenCodeMigration({ paths, toolCache, homeOperation, alaEn
         try {
             release = await lockImpl(path.join(root, 'migration.lock'));
             if (!paused.has(id)) return false;
-            const prepared = tools ?? await prepareTools();
+            // Asked again rather than kept since startup: a superseded generation is collected while the service runs.
+            const prepared = await prepareTools();
             if (!prepared.binary) { log(`[opencode-migration] robot=${id} still paused: ${prepared.reason} needed=${prepared.neededBytes} free=${prepared.freeBytes}`); return false; }
             const outcome = await step(id, { binary: prepared.binary }, false);
             if (outcome === 'done') log(`[opencode-migration] robot=${id} resumed`);

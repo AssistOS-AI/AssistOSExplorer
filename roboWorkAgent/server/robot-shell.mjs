@@ -10,6 +10,10 @@ import { TOOL_CACHE_DIR } from './constants.mjs';
 function shellEnvironment({ binPath, cacheRoot = TOOL_CACHE_DIR } = {}) {
     const directory = binPath || `${cacheRoot}/shell-selections/shell/bin`;
     const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    // Bash expands PS0 in a subshell before executing the whole input, including a
+    // parenthesized command. Reading one byte advances the shared file offset even in the
+    // parent. Cross the cache lock only after withdrawing the idle signal.
+    const commandLock = `/usr/bin/flock --shared ${quote(cacheRoot)} /bin/true`;
     return `# Desktop shells use the same home as every other robot execution.
 if [ -n "\${ROBOTEAM_SHELL_HOME:-}" ]; then
     roboteam_previous_home=$HOME
@@ -65,6 +69,46 @@ export PATH="$HOME/${UPDATE_BIN}":${quote(directory)}:"$roboteam_clean_path"
 export PI_SELF_UPDATE_COMMAND='npm install -g {installSpec}'
 ${CODING_AGENT_NAMES.map(name => `export ${name.toUpperCase()}_BIN=${quote(path.join(directory, name))}`).join('\n')}
 unset roboteam_saved_ifs roboteam_clean_path roboteam_path
+# Only an ordinary managed Bash prompt can release the cache. Leave custom hooks alone.
+case "\${ROBOWORK_MANAGED_PROMPT:-}:\${BASH_VERSION:-}:$-" in
+    1:4.[4-9].*:*i*|1:[5-9].*:*i*)
+        if [ -z "\${PROMPT_COMMAND+x}\${PS0+x}\${robowork_prompt_fd+x}" ] && [ -z "$(trap -p)" ] &&
+            ! type robowork_at_prompt >/dev/null 2>&1 && ! type robowork_before_command >/dev/null 2>&1 &&
+            ! type robowork_prompt_is_managed >/dev/null 2>&1 &&
+            [ -x /usr/bin/flock ] && [ -r /proc/self/fdinfo/0 ] && ${commandLock}; then
+            # Some login profiles predeclare PROMPT_COMMAND as an indexed array. In both
+            # forms the managed hook must be the only command, even after startup.
+            robowork_prompt_is_managed() {
+                case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+                    'declare -- PROMPT_COMMAND="robowork_at_prompt"'|'declare -a PROMPT_COMMAND=([0]="robowork_at_prompt")') return 0 ;;
+                    *) return 1 ;;
+                esac
+            }
+            robowork_before_command() {
+                if [ -n "\${robowork_prompt_fd:-}" ] && robowork_prompt_is_managed &&
+                    ! { IFS= read -r -u "$robowork_prompt_fd" -n 1 && ${commandLock}; }; then
+                    printf '%s\\n' 'Tool cache lock unavailable. Retry the command.' >&2
+                    builtin kill -INT "$$"
+                fi
+            }
+            robowork_at_prompt() {
+                if [ -n "\${robowork_prompt_fd:-}" ]; then
+                    exec {robowork_prompt_fd}<&-
+                    unset robowork_prompt_fd
+                fi
+                # A custom prompt can run commands before the next line is read.
+                case "\${PS1-}\${PS2-}" in *'$('*|*'@P}'*|*'\`'*) return ;; esac
+                if robowork_prompt_is_managed &&
+                    [ "\${PS0-}" = '$(robowork_before_command)' ] && shopt -q promptvars &&
+                    [ -z "$(trap -p)" ] && [ -z "$(bind -X; complete -p)" ]; then
+                    exec {robowork_prompt_fd}</proc/self/fdinfo/0
+                fi
+            }
+            PROMPT_COMMAND=robowork_at_prompt
+            PS0='$(robowork_before_command)'
+        fi ;;
+esac
+unset ROBOWORK_MANAGED_PROMPT
 `;
 }
 const SOURCE = '\n# RoboTeam shared coding-agent environment\n. "$HOME/.roboteam-env.sh"\n';
