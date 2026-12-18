@@ -161,52 +161,58 @@ export function normalizeHistoryRequest(input = {}) {
     return { fromMs, toMs, maxPoints, stepMs, series };
 }
 
+function openHistoryReader(env) {
+    const target = databasePath(env);
+    if (!fs.existsSync(target)) return null;
+    const database = new DatabaseSync(target, { readOnly: true });
+    try {
+        database.exec('PRAGMA busy_timeout = 5000');
+        return database;
+    } catch (error) {
+        database.close();
+        throw error;
+    }
+}
+
 export function queryHistory(input, {
     env = process.env,
-    openDatabaseImpl = openDatabase,
+    openDatabaseImpl = openHistoryReader,
 } = {}) {
     const request = normalizeHistoryRequest(input);
     const database = openDatabaseImpl(env);
     const result = {};
     try {
-        const query = database.prepare(`
-            WITH bucketed AS (
-                SELECT sampled_at, value, threshold,
-                       CAST((sampled_at - ?) / ? AS INTEGER) AS bucket
-                FROM resource_samples
-                WHERE metric = ? AND sampled_at >= ? AND sampled_at <= ?
-            )
-            SELECT bucket,
-                   MAX(value) AS value,
-                   (SELECT sampled_at
-                      FROM bucketed AS peak
-                     WHERE peak.bucket = bucketed.bucket
-                     ORDER BY peak.value DESC, peak.sampled_at DESC
-                     LIMIT 1) AS value_sampled_at,
-                   (SELECT threshold
-                      FROM bucketed AS peak
-                     WHERE peak.bucket = bucketed.bucket
-                     ORDER BY peak.value DESC, peak.sampled_at DESC
-                     LIMIT 1) AS value_threshold,
-                   (SELECT threshold
-                      FROM bucketed AS latest
-                     WHERE latest.bucket = bucketed.bucket
-                     ORDER BY latest.sampled_at DESC
-                     LIMIT 1) AS threshold
-              FROM bucketed
-             GROUP BY bucket
-             ORDER BY bucket
+        // Older databases may still be awaiting the writer's first migration.
+        const tables = database?.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() || [];
+        const table = ['resource_samples', 'resource_exceedances'].find(name => tables.some(row => row.name === name));
+        const query = table && database.prepare(`
+            SELECT sampled_at, value, threshold FROM ${table}
+            WHERE metric = ? AND sampled_at BETWEEN ? AND ?
+            ORDER BY sampled_at
         `);
         for (const key of request.series) {
-            const rows = query.all(request.fromMs, request.stepMs, key, request.fromMs, request.toMs);
-            result[key] = {
-                values: rows.map((row) => [Number(row.value_sampled_at), Number(row.value)]),
-                valueThresholds: rows.map((row) => [Number(row.value_sampled_at), Number(row.value_threshold)]),
-                thresholds: rows.map((row) => [request.fromMs + Number(row.bucket) * request.stepMs, Number(row.threshold)]),
-            };
+            const values = [], valueThresholds = [], thresholds = [];
+            let previousBucket = -1;
+            for (const row of query?.iterate(key, request.fromMs, request.toMs) || []) {
+                const bucket = Math.floor((row.sampled_at - request.fromMs) / request.stepMs);
+                if (bucket !== previousBucket) {
+                    values.push([row.sampled_at, row.value]);
+                    valueThresholds.push([row.sampled_at, row.threshold]);
+                    thresholds.push([request.fromMs + bucket * request.stepMs, row.threshold]);
+                    previousBucket = bucket;
+                } else {
+                    const last = values.length - 1;
+                    thresholds[last][1] = row.threshold;
+                    if (row.value >= values[last][1]) {
+                        values[last] = [row.sampled_at, row.value];
+                        valueThresholds[last] = [row.sampled_at, row.threshold];
+                    }
+                }
+            }
+            result[key] = { values, valueThresholds, thresholds };
         }
     } finally {
-        database.close();
+        database?.close();
     }
     return {
         ok: true,

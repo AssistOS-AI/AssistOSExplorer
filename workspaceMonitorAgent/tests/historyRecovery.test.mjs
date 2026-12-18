@@ -299,10 +299,30 @@ test('overview history also guards range replacements', async (t) => {
     assert.equal(presenter.history.to, calls[1].args.to);
 });
 
+test('settings load error survives live updates until settings retry succeeds', async (t) => {
+    const retry = deferred();
+    const { presenter, node, calls } = dashboard(t, (_name, _args, count) => {
+        if (count === 1) throw gatewayError();
+        return retry.promise;
+    });
+    presenter.status = node('global-status');
+    await presenter.loadSettings();
+    presenter.resources.onLiveUpdate(new Date());
+    assert.match(presenter.status.textContent, /Live update/);
+    assert.equal(node('settings-load-error').hidden, false);
+    const pending = presenter.loadSettings();
+    assert.equal(node('settings-load-error').hidden, false);
+    retry.resolve({ settings: { workspaceCpuPercent: 70 } });
+    await pending;
+    assert.equal(node('settings-load-error').hidden, true);
+    assert.equal(node('workspace-cpu-threshold').value, '70.0');
+    assert.deepEqual(calls.map(call => call.name), Array(2).fill('workspace_monitor_settings_get'));
+});
+
 test('unload during initial settings cannot launch a late history request', async (t) => {
     const settings = deferred();
     const { presenter, calls } = dashboard(t, () => settings.promise);
-    const pending = presenter.loadSettingsAndHistory();
+    const pending = presenter.loadSettings();
     await flush();
     presenter.afterUnload();
     await pending;
@@ -316,4 +336,24 @@ test('history retry control uses the WebSkel action lifecycle and shared button 
     const html = await readFile(new URL('workspace-monitor-dashboard.html', componentRoot), 'utf8');
     assert.match(html, /class="general-button secondary" data-role="runtime-history-retry"\s+data-local-action="loadSelectedRuntimeHistory" hidden>Retry history/);
     assert.match(html, /data-role="runtime-history-state" role="status"/);
+});
+
+test('Overview starts one snapshot and one history request while settings are pending', async (t) => {
+    const settings = deferred();
+    const { presenter, calls } = dashboard(t, (name, args) => {
+        if (name.endsWith('settings_get')) return settings.promise;
+        if (name === HISTORY_TOOL) return history(args);
+        return { available: true, snapshot: { runtimes: [] } };
+    });
+    presenter.renderOverview = () => {};
+    presenter.resources.renderSnapshot = () => presenter.resources.onSelectionChange();
+    presenter.startOverview();
+    await flush();
+    assert.deepEqual(calls.map(call => call.name).sort(), [
+        HISTORY_TOOL, 'workspace_monitor_settings_get', 'workspace_monitor_snapshot_get',
+    ]);
+    assert.ok(presenter.history);
+    settings.resolve({ settings: {} });
+    await flush();
+    assert.equal(calls.filter(call => call.name === HISTORY_TOOL).length, 1);
 });

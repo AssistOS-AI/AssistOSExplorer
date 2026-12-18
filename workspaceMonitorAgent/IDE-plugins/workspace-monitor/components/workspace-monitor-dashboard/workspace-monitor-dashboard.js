@@ -62,7 +62,7 @@ export class WorkspaceMonitorDashboard {
       getStatus: () => this.status?.textContent
     });
     this.resources = new WorkspaceMonitorResources(element, {
-      onSelectionChange: () => void this.loadSelectedRuntimeHistory(),
+      onSelectionChange: () => { if (this.activeTab === 'resources') void this.loadSelectedRuntimeHistory(); },
       onSelectionCleared: () => void this.loadSelectedRuntimeHistory(),
       onLiveUpdate: (date) => this.setStatus(`Live update ${date.toLocaleTimeString()}`)
     });
@@ -130,24 +130,27 @@ export class WorkspaceMonitorDashboard {
   }
 
   startOverview() {
-    void this.loadOverview();
-    void this.loadSettingsAndHistory();
+    void this.loadHistory();
+    void this.loadSettings();
     void this.startResourcePolling();
   }
 
-  async loadSettingsAndHistory() {
+  async loadSettings() {
     const controller = this.beginHistoryRequest('settings');
+    const errorPanel = this.element.querySelector('[data-role="settings-load-error"]');
     try {
       const payload = await callMonitor('workspace_monitor_settings_get', {}, { signal: controller.signal });
       if (controller.signal.aborted) return;
       this.settings = payload.settings;
       this.renderSettings();
-      await this.loadHistory();
-    } catch (error) {
-      if (!controller.signal.aborted) this.renderHistoryUnavailable(historyFailureMessage(error), true);
+      if (errorPanel) errorPanel.hidden = true;
+    } catch {
+      if (!controller.signal.aborted && errorPanel) errorPanel.hidden = false;
+      return;
     } finally {
       if (this.controllers.get('settings') === controller) this.controllers.delete('settings');
     }
+    if (this.history) this.renderHistoryCharts();
   }
 
   renderSettings() {
@@ -268,8 +271,7 @@ export class WorkspaceMonitorDashboard {
   }
 
   retryHistory() {
-    if (this.settings) return this.loadHistory();
-    return this.loadSettingsAndHistory();
+    return this.loadHistory();
   }
 
   async saveThresholds() {
@@ -296,6 +298,7 @@ export class WorkspaceMonitorDashboard {
   async loadHistory() {
     if (this.unloaded) return;
     const controller = this.beginHistoryRequest('history');
+    this.history = null;
     this.setHistoryRetryVisible('history-retry', false);
     const { from, to } = this.historyWindow();
     const now = Date.now();
@@ -352,20 +355,16 @@ export class WorkspaceMonitorDashboard {
     renderHistoryChart(host, definitions, { from, to, stepMs, transform, minimumScale, unit });
   }
 
-  async loadOverview() {
-    try {
-      const payload = requireCurrentSnapshot(await callMonitor('workspace_monitor_snapshot_get'));
-      const runtimes = Array.isArray(payload.runtimes) ? payload.runtimes : [];
-      const ready = runtimes.filter(runtimeIsReady).length;
-      this.renderCards('[data-role="overview"]', [
-        ['Workspace', payload.workspace || 'Current workspace'],
-        ['Router', payload.router?.status || 'running'],
-        ['Runtimes', String(runtimes.length)],
-        ['Ready', String(ready)],
-        ['Static agent', payload.static?.agent || '—']
-      ]);
-      this.setStatus('Overview updated');
-    } catch (error) { this.setStatus(`Overview unavailable: ${error.message}`); }
+  renderOverview(payload) {
+    const runtimes = Array.isArray(payload.runtimes) ? payload.runtimes : [];
+    const ready = runtimes.filter(runtimeIsReady).length;
+    this.renderCards('[data-role="overview"]', [
+      ['Workspace', payload.workspace || 'Current workspace'],
+      ['Router', payload.router?.status || 'running'],
+      ['Runtimes', String(runtimes.length)],
+      ['Ready', String(ready)],
+      ['Static agent', payload.static?.agent || '—']
+    ]);
   }
 
   renderCards(selector, entries) {
@@ -378,7 +377,10 @@ export class WorkspaceMonitorDashboard {
     while (!controller.signal.aborted) {
       try {
         const payload = requireCurrentSnapshot(await callMonitor('workspace_monitor_snapshot_get'));
-        if (!controller.signal.aborted) this.resources.renderSnapshot(payload);
+        if (!controller.signal.aborted) {
+          if (this.activeTab === 'overview') this.renderOverview(payload);
+          this.resources.renderSnapshot(payload);
+        }
       } catch (error) {
         if (!controller.signal.aborted) this.setStatus(`Resource update unavailable: ${error.message}`);
       }

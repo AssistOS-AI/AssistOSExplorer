@@ -149,6 +149,10 @@
                         <p>All resource samples are retained; thresholds draw reference lines. Router and Policy logs
                             are retained for 7 days by default.</p>
                     </div>
+                    <div data-role="settings-load-error" hidden>
+                        <span role="alert">Monitor settings could not be loaded.</span>
+                        <button type="button" class="general-button secondary" data-local-action="loadSettings">Retry settings</button>
+                    </div>
                     <div class="threshold-grid">
                         <label>Agents CPU (%)<input type="number" min="0" step="0.1"
                                                     data-role="workspace-cpu-threshold"></label>
