@@ -232,7 +232,17 @@ function extractAgentAvatarDefaults(manifest) {
   return candidates.find((candidate) => isPlainObject(candidate)) || null;
 }
 
-export function createAvatarSettingsStore({ fs, path, workspaceRoot, fetchImpl = globalThis.fetch }) {
+// Ploinky enables the root list plus the list of the active profile. A manifest that does not
+// declare the active profile uses its default profile.
+function enabledEntries(manifest, profileName) {
+  const profiles = isPlainObject(manifest.profiles) ? manifest.profiles : {};
+  const profile = (Object.hasOwn(profiles, profileName) ? profiles[profileName] : null) || profiles.default;
+  return [manifest.enable, profile?.enable].flatMap((list) => (Array.isArray(list) ? list : []));
+}
+
+export function createAvatarSettingsStore({
+  fs, path, workspaceRoot, fetchImpl = globalThis.fetch, profileName = process.env.PLOINKY_PROFILE || 'default'
+}) {
   const cwd = path.resolve(process.cwd());
   const fsApi = fs?.promises || fs;
   const privateData = createExplorerPrivateDataBoundary({ fs: fsApi, path, workspaceRoot });
@@ -301,8 +311,7 @@ export function createAvatarSettingsStore({ fs, path, workspaceRoot, fetchImpl =
 
   async function listManifestAgents() {
     const { manifest, manifestPath } = await readManifest();
-    const enabled = Array.isArray(manifest.enable) ? manifest.enable : [];
-    const refs = enabled
+    const refs = enabledEntries(manifest, profileName)
       .map(parseAgentEnableRef)
       .filter((ref) => ref?.agentId && ref.agentId !== 'explorer')
       .filter((ref) => isPotentialAiAgent(ref.agentId));
