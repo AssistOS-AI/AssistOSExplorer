@@ -602,7 +602,7 @@ jobs:
 
           # The graph this deploy expects. Every runtime of it, and Bizanso, PromotionScoutV2 and ScriptaHub beside it,
           # must already run: this workflow only restarts what exists.
-          GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent securityMonitorAgent local-llm'
+          GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent securityMonitorAgent'
           # Prints "agent state" for the runtime block of `ploinky status`, whose repository block also has badges.
           runtime_states() {
             awk '/^Agent runtimes:/ { on = 1; next }

@@ -22,8 +22,7 @@
         "roboTeamAgent global no-wait",
         "soul-gateway no-wait",
         "workspaceMonitorAgent no-wait",
-        "securityMonitorAgent no-wait",
-        "local-llms/local-llm no-wait"
+        "securityMonitorAgent no-wait"
     ],
     "repos": {
         "webmeet": "https://github.com/AssistOS-AI/webmeet.git",
@@ -69,11 +68,22 @@
                     "value": "0"
                 }
             ],
-            "preinstall": "scripts/hooks/preinstall.sh"
+            "preinstall": "scripts/hooks/preinstall.sh",
+            "enable": [
+                "local-llms/local-llm no-wait"
+            ]
         },
-        "dev": {},
+        "dev": {
+            "enable": [
+                "local-llms/local-llm no-wait"
+            ]
+        },
         "qa": {},
-        "prod": {}
+        "prod": {
+            "enable": [
+                "local-llms/local-llm no-wait"
+            ]
+        }
     },
     "runtime": {
         "resources": {
