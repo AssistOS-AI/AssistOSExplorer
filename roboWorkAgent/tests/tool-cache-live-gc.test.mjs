@@ -1242,10 +1242,15 @@ test('a failed removal logs its wait and recovery', async t => {
 
 // Exercise the generated Bash profile and the kernel lock together. The fixture /proc
 // tests above cover the separate tty, mount and namespace checks.
-test('managed Bash withdraws its prompt before a command and waits for collection', {
-    skip: process.platform !== 'linux' && 'requires Linux procfs and flock',
-    timeout: 15000,
-}, async t => {
+for (const arrayPrompt of [false, true]) {
+    const label = 'managed Bash withdraws its prompt before a command and waits for collection';
+    test(arrayPrompt ? label + ' with an indexed PROMPT_COMMAND' : label, {
+        skip: process.platform !== 'linux' && 'requires Linux procfs and flock',
+        timeout: 15000,
+    }, t => checkManagedPrompt(t, arrayPrompt));
+}
+
+async function checkManagedPrompt(t, arrayPrompt) {
     const { prepareRobotShell } = await import('../server/robot-shell.mjs');
     const f = await superseded(t);
     const home = path.join(f.base, 'home');
@@ -1276,6 +1281,7 @@ test('managed Bash withdraws its prompt before a command and waits for collectio
         }
         return null;
     };
+    if (arrayPrompt) shell.stdin.write('declare -a PROMPT_COMMAND=()\n');
     shell.stdin.write('. "$HOME/.roboteam-env.sh"\n');
     await waitFor(async () => await position() === 0, 'managed prompt was not advertised');
     await f.pass();
@@ -1312,4 +1318,4 @@ test('managed Bash withdraws its prompt before a command and waits for collectio
         assert.equal(await position(), null, 'an appended prompt hook must keep the tools');
         shell.stdin.write('resume\n');
     }
-});
+}

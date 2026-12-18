@@ -74,9 +74,18 @@ case "\${ROBOWORK_MANAGED_PROMPT:-}:\${BASH_VERSION:-}:$-" in
     1:4.[4-9].*:*i*|1:[5-9].*:*i*)
         if [ -z "\${PROMPT_COMMAND+x}\${PS0+x}\${robowork_prompt_fd+x}" ] && [ -z "$(trap -p)" ] &&
             ! type robowork_at_prompt >/dev/null 2>&1 && ! type robowork_before_command >/dev/null 2>&1 &&
+            ! type robowork_prompt_is_managed >/dev/null 2>&1 &&
             [ -x /usr/bin/flock ] && [ -r /proc/self/fdinfo/0 ] && ${commandLock}; then
+            # Some login profiles predeclare PROMPT_COMMAND as an indexed array. In both
+            # forms the managed hook must be the only command, even after startup.
+            robowork_prompt_is_managed() {
+                case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+                    'declare -- PROMPT_COMMAND="robowork_at_prompt"'|'declare -a PROMPT_COMMAND=([0]="robowork_at_prompt")') return 0 ;;
+                    *) return 1 ;;
+                esac
+            }
             robowork_before_command() {
-                if [ -n "\${robowork_prompt_fd:-}" ] && [ "$(declare -p PROMPT_COMMAND 2>/dev/null)" = 'declare -- PROMPT_COMMAND="robowork_at_prompt"' ] &&
+                if [ -n "\${robowork_prompt_fd:-}" ] && robowork_prompt_is_managed &&
                     ! { IFS= read -r -u "$robowork_prompt_fd" -n 1 && ${commandLock}; }; then
                     printf '%s\\n' 'Tool cache lock unavailable. Retry the command.' >&2
                     builtin kill -INT "$$"
@@ -89,7 +98,7 @@ case "\${ROBOWORK_MANAGED_PROMPT:-}:\${BASH_VERSION:-}:$-" in
                 fi
                 # A custom prompt can run commands before the next line is read.
                 case "\${PS1-}\${PS2-}" in *'$('*|*'@P}'*|*'\`'*) return ;; esac
-                if [ "$(declare -p PROMPT_COMMAND 2>/dev/null)" = 'declare -- PROMPT_COMMAND="robowork_at_prompt"' ] &&
+                if robowork_prompt_is_managed &&
                     [ "\${PS0-}" = '$(robowork_before_command)' ] && shopt -q promptvars &&
                     [ -z "$(trap -p)" ] && [ -z "$(bind -X; complete -p)" ]; then
                     exec {robowork_prompt_fd}</proc/self/fdinfo/0
