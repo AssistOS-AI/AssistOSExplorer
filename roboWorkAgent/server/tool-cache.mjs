@@ -142,6 +142,8 @@ export class ToolCache {
             : codingAgentVersionPins(options.processEnv || process.env);
         this.processEnv = toolProcessEnv(options.processEnv || process.env);
         this.inflight = new Map();
+        this.npmHostQueue = Promise.resolve();
+        this.npmContainerQueue = Promise.resolve();
     }
 
     prepareCodex() {
@@ -446,23 +448,32 @@ export class ToolCache {
         await fs.chmod(path.join(bin, 'agy'), 0o755);
     }
 
-    async _npmInstallHost(directory, packageName, version, { global = false } = {}) {
+    _queueNpm(queue, install) {
+        const result = this[queue].then(install);
+        this[queue] = result.catch(() => {});
+        return result;
+    }
+
+    async _npmInstallHost(directory, packageName, version, { global = false, name = null } = {}) {
         const args = [NPM_INSTALL_ARGS[0], ...(global ? ['--global'] : []), ...NPM_INSTALL_ARGS.slice(1)];
         const specifications = Array.isArray(packageName) ? packageName : [`${packageName}@${version}`];
-        await this._withNpmCache(cacheArgs => this.execFileImpl(this.npmCommand, [...args, ...cacheArgs, '--prefix', directory, ...specifications], {
-            timeout: 10 * 60 * 1000,
-            maxBuffer: 8 * 1024 * 1024,
-            env: this.processEnv,
-        }));
+        await this._queueNpm('npmHostQueue', async () => {
+            if (name) await this._requireInstallSpace(name);
+            await this._withNpmCache(cacheArgs => this.execFileImpl(this.npmCommand, [...args, ...cacheArgs, '--prefix', directory, ...specifications], {
+                timeout: 10 * 60 * 1000,
+                maxBuffer: 8 * 1024 * 1024,
+                env: this.processEnv,
+            }));
+        });
     }
 
     async _npmInstallContainer(directory, image, packageName, version) {
-        await this.execFileImpl(this.podmanCommand, [
+        await this._queueNpm('npmContainerQueue', () => this.execFileImpl(this.podmanCommand, [
             'run', '--rm', ...NESTED_CONTAINER_ARGS, '--network', 'pasta', '--user', '0:0',
             '-v', `${directory}:/install`, '-w', '/install',
             '--entrypoint', '/usr/local/bin/npm', image,
             ...NPM_INSTALL_ARGS, '--prefix', '/install', `${packageName}@${version}`,
-        ], { timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, env: process.env });
+        ], { timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, env: process.env }));
     }
 
     async _downloadComputerUse(directory, release) {
@@ -576,7 +587,7 @@ export class ToolCache {
                 identity: { package: definition.packageName, version, runtime: process.versions.node,
                     ...(companions.length ? { companions: companionVersions } : {}) },
                 versions,
-                install: (directory) => this._npmInstallHost(directory, packages, null, { global: true }),
+                install: (directory) => this._npmInstallHost(directory, packages, null, { global: true, name }),
                 validate: async (directory) => {
                     const bin = path.join(directory, 'bin');
                     for (const executable of agentExecutables(definition)) {

@@ -467,7 +467,8 @@ async function runMain(t, mode) {
         + "const trace = (...event) => console.log('TRACE ' + JSON.stringify(event));\n";
     const overrides = {
         './robot-paths.mjs': 'export class RobotPaths { dataDir = "/root"; robotsDir = "/robots"; workspaceRoot = "/workspace"; soul() { return "/soul"; } }',
-        './constants.mjs': 'export const DATA_DIR = "/root"; export const PUBLIC_BASE_PATH = "/public/";',
+        './coding-readiness.mjs': await fs.readFile(new URL('../server/coding-readiness.mjs', import.meta.url), 'utf8'),
+        './constants.mjs': 'export const TOOL_SESSION_CHECK_MS = 60000; export const DATA_DIR = "/root"; export const PUBLIC_BASE_PATH = "/public/";',
         './opencode-home-migration.mjs': 'export const MIGRATION_ID = "opencode-v2-1";',
         './opencode-v1-tools.mjs': `export async function retainV1OpenCode(options) {
             trace('retain.start', options);
@@ -486,12 +487,13 @@ async function runMain(t, mode) {
                 trace('collect.done');
                 return { cleanup: async () => trace('cleanup') };
             }
-            warmup() { trace('toolCache.warmup'); return Promise.resolve(); }
+            async prepareMode(mode) { trace('toolCache.' + mode); }
+            async prepareShellTools() { trace('toolCache.shell'); }
         }`,
-        './runtime-bundle.mjs': "export class RuntimeBundle { warmup() { trace('runtimeBundle.warmup'); return Promise.resolve(); } close() {} }",
-        './opencode-migration.mjs': "export function createOpenCodeMigration() { return { guard() {}, status() {}, start() { trace('migration.start'); return Promise.resolve().then(() => trace('migration.done')); } }; }",
+        './runtime-bundle.mjs': "export class RuntimeBundle { async prepareAla() { trace('runtimeBundle.ala'); } warmup() { trace('runtimeBundle.warmup'); return Promise.resolve(); } close() {} }",
+        './opencode-migration.mjs': "export function createOpenCodeMigration() { return { guard() {}, status() { return { state: 'complete' }; }, start() { trace('migration.start'); return Promise.resolve().then(() => trace('migration.done')); } }; }",
         './run-manager.mjs': "export class RunManager { async initialize() { trace('runs.initialize'); } list() { return []; } async close() {} }",
-        './robot-manager.mjs': "export class RobotManager { async initialize() {} async restoreGitCredentials() {} async status() { return { robots: [] }; } }",
+        './robot-manager.mjs': "export class RobotManager { async initialize() {} async restoreGitCredentials() {} async status() { return { robots: [{ id: 'one' }] }; } async require() { return { name: 'one', codingAgents: [] }; } async ensure() { trace('robot.ensure'); } }",
         './gui-manager.mjs': "export class GuiManager { images = {}; async initialize() { trace('gui.initialize'); } async shutdown() {} }\nexport const proxySessionHttp = deep(); export const proxySessionWebSocket = deep();",
         './http-server.mjs': "export function createRoboWorkServer() { return { listen(_port, _host, ready) { trace('listen'); ready(); }, close() {}, closeAllConnections() {} }; }",
     };
@@ -511,16 +513,18 @@ async function runMain(t, mode) {
     return { code, stderr, events, order: events.map(event => event[0]) };
 }
 
+const startupTools = ['toolCache.shell', 'toolCache.desktop', 'toolCache.browser', 'runtimeBundle.ala'];
+
 test('T17: the startup entry point collects after both kill steps, before listen and every warmup', async (t) => {
     const { code, stderr, events, order } = await runMain(t, 'ok');
     assert.equal(code, 0, stderr);
     const at = name => order.indexOf(name);
-    for (const name of ['runs.initialize', 'gui.initialize', 'retain.start', 'retain.done', 'collect.start', 'collect.done', 'listen', 'cleanup', 'runtimeBundle.warmup', 'toolCache.warmup']) assert.notEqual(at(name), -1, `${name} in ${order}`);
+    for (const name of ['runs.initialize', 'gui.initialize', 'retain.start', 'retain.done', 'collect.start', 'collect.done', 'listen', 'cleanup', 'runtimeBundle.warmup', ...startupTools]) assert.notEqual(at(name), -1, `${name} in ${order}`);
     assert.ok(at('runs.initialize') < at('collect.start') && at('gui.initialize') < at('collect.start'), order.join(' '));
     assert.ok(at('gui.initialize') < at('retain.start') && at('retain.done') < at('collect.start'), `the V1 generation is retained before collection: ${order}`);
     assert.ok(at('collect.done') < at('listen'), 'the rename phase is awaited before listen');
-    assert.ok(at('gui.initialize') < at('migration.start') && at('migration.done') < at('toolCache.warmup'));
-    for (const name of ['cleanup', 'runtimeBundle.warmup', 'toolCache.warmup']) assert.ok(at('listen') < at(name), `${name} runs after listen`);
+    assert.ok(at('gui.initialize') < at('migration.start') && at('migration.done') < at('toolCache.shell'));
+    for (const name of ['cleanup', 'runtimeBundle.warmup', ...startupTools]) assert.ok(at('listen') < at(name), `${name} runs after listen`);
     assert.deepEqual(events.find(event => event[0] === 'collect.start')[1], { terminalStateDir: '/root/server-state/terminal', legacyNpmCache: '/root/.npm' },
         'a successful retention passes no keepBundles');
     assert.deepEqual(events.find(event => event[0] === 'retain.start')[1], { cacheRoot: '/root/tool-cache', cacheSchema: 'schema-x',
@@ -535,7 +539,7 @@ test('T17: a failing V1 retention keeps every OpenCode generation through keepBu
     assert.ok(order.indexOf('retain.start') < order.indexOf('collect.start'));
     assert.deepEqual(events.find(event => event[0] === 'collect.start')[1], { terminalStateDir: '/root/server-state/terminal', legacyNpmCache: '/root/.npm',
         keepBundles: ['opencode'] });
-    for (const name of ['listen', 'migration.start', 'toolCache.warmup']) assert.ok(order.includes(name), `${name} in ${order}`);
+    for (const name of ['listen', 'migration.start', ...startupTools]) assert.ok(order.includes(name), `${name} in ${order}`);
 });
 
 test('T17: a failing collection does not prevent startup', async (t) => {
@@ -543,5 +547,5 @@ test('T17: a failing collection does not prevent startup', async (t) => {
     assert.equal(code, 0, stderr);
     assert.match(stderr, /\[tool-cache\] garbage collection failed: EBOOM/u);
     assert.equal(order.includes('collect.done'), false);
-    for (const name of ['listen', 'runtimeBundle.warmup', 'toolCache.warmup']) assert.ok(order.includes(name), `${name} in ${order}`);
+    for (const name of ['listen', 'runtimeBundle.warmup', ...startupTools]) assert.ok(order.includes(name), `${name} in ${order}`);
 });
