@@ -1,6 +1,6 @@
 import { initCreateRobotDialog, initRobotMenu } from './robot-controls.js';
 import { initScheduleFolderPicker } from './schedule-folder-picker.js';
-import { renderExecutionState, executionStatePresentation } from './workflow-execution-state.js';
+import { renderExecutionState } from './workflow-execution-state.js';
 
 export function scheduleSummary(timing) {
     if (timing.kind === 'daily') return `Daily at ${timing.times.join(', ')} · ${timing.timeZone}`;
@@ -12,28 +12,71 @@ export function schedulePayload(values, times) {
     const timing = values.scheduleKind === 'daily'
         ? { kind: 'daily', times, timeZone: values.timeZone.trim() }
         : { kind: 'interval', everyMinutes: Number(values.intervalValue) * Number(values.intervalUnit) };
-    return { workflowTypeId: values.workflowTypeId, folder: values.folder.trim(), objective: values.objective.trim(),
+    const title = values.title?.trim() || '';
+    return { workflowTypeId: values.workflowTypeId, title: title === (values.defaultTitle || values.workflowName) ? '' : title, folder: values.folder.trim(), objective: values.objective.trim(),
         enabled: values.enabled, timing, ...(values.defaultWorkflow ? { executionType: values.executionType } : {}) };
 }
 export function cronJobPresentation(job) {
     const workflow = job.workflowName || job.workflowTypeId;
     const objective = job.effectiveObjective || job.objective || '';
-    return { workflow, objective, label: [workflow, objective].filter(Boolean).join(' · ') };
+    const title = job.title || workflow;
+    return { title, workflow, objective, label: [title, objective].filter(Boolean).join(' · ') };
 }
-export function renderCronLastAttempt(element, status, job, attemptedAt, ownerDocument = document) {
-    element.replaceChildren();
-    status.hidden = !job.lastAttemptAt && !job.launching;
-    if (status.hidden) { element.textContent = 'Not run yet'; return; }
-    element.textContent = job.lastAttemptAt ? `Last attempt · ${attemptedAt}` : 'Last attempt';
-    const outcome = job.launching ? 'starting' : job.lastOutcome === 'skipped' ? 'skipped' : job.lastFlowStatus || job.lastOutcome || '—';
+export function relativeRunTime(value, now) {
+    const delta = Date.parse(value) - now;
+    const minutes = Math.abs(delta) / 60000;
+    if (minutes < 1) return delta > 0 ? 'In under a minute' : 'Just now';
+    const total = Math.round(minutes);
+    const hours = Math.floor(total / 60);
+    const amount = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
+    const duration = hours >= 24
+        ? [amount(Math.floor(hours / 24), 'day'), hours % 24 && amount(hours % 24, 'hour')].filter(Boolean).join(' ')
+        : [hours && amount(hours, 'hour'), total % 60 && amount(total % 60, 'minute')].filter(Boolean).join(' ');
+    return delta > 0 ? `In ${duration}` : `${duration} ago`;
+}
+
+export function renderCronStatus(status, job, ownerDocument = document) {
+    const outcome = job.launching ? 'starting' : job.lastFlowStatus;
+    status.hidden = !outcome;
+    if (!outcome) return;
     renderExecutionState(status, outcome, ownerDocument);
     if (job.launching) status.children[1].textContent = 'Launching';
-    else if (outcome === 'skipped') status.children[1].textContent = 'Skipped';
-    else status.children[1].textContent = executionStatePresentation(outcome).label;
     if (outcome === 'running' || outcome === 'starting') {
         status.children[0].children[0].setAttribute('d', 'M21 12a9 9 0 1 1-9-9');
     }
 }
+
+function renderSchedule(card, job, now, root) {
+    const { timing, lastRunAt } = job;
+    const daily = timing.kind === 'daily';
+    const format = new Intl.DateTimeFormat('en-GB', {
+        dateStyle: 'medium', timeStyle: 'short', timeZone: daily ? timing.timeZone : undefined,
+    });
+    const date = value => format.format(new Date(value));
+    const showTime = (selector, value, empty, upcoming = false) => {
+        const element = card.querySelector(selector);
+        if (!value) {
+            element.textContent = empty;
+            return;
+        }
+        element.dateTime = value;
+        element.textContent = upcoming && Date.parse(value) <= now ? 'Due now' : relativeRunTime(value, now);
+        element.closest('dd').querySelector('.cron-date').textContent = date(value);
+    };
+    showTime('.cron-last', lastRunAt, job.lastFlowId ? 'Time unavailable' : 'Not run yet');
+    showTime('.cron-next', job.enabled && job.nextRunAt, 'No upcoming run', true);
+    card.querySelector('.cron-timing-label').textContent = daily ? 'Daily times' : 'Interval';
+    card.querySelector('.cron-timing').textContent = daily ? timing.times.join(', ') : scheduleSummary(timing);
+    card.querySelector('.cron-zone').textContent = format.resolvedOptions().timeZone;
+    renderCronStatus(card.querySelector('.cron-run-status'), job, root);
+    // A missed launch has its own timestamp, independent of the last created workflow.
+    const attempt = !job.launching && job.lastAttemptAt && ['skipped', 'failed'].includes(job.lastOutcome)
+        ? `Launch ${job.lastOutcome} · ${date(job.lastAttemptAt)}` : '';
+    const error = card.querySelector('.cron-error');
+    error.textContent = [attempt, job.lastError || job.lastFlowError].filter(Boolean).join(' — ');
+    error.hidden = !error.textContent;
+}
+
 export function initCronJobs({ root = document, api, endpoint, bindLink, closeMenus }) {
     const panel = root.querySelector('#kronJobsPanel'), list = root.querySelector('#cronList'), template = root.querySelector('#cronTemplate');
     const trigger = root.querySelector('#createCronButton'), dialog = root.querySelector('#cronDialog'), form = root.querySelector('#cronForm');
@@ -44,13 +87,12 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
     let workflows = [], jobs = [], admin = false, editing = null, loading = null, busy = false, stopped = false, timer = null, newDraft = null, opener = trigger, savedClose = false, requestEpoch = 0, requestController = null;
     const close = root.querySelector('#cronClose'), cancel = root.querySelector('#cronCancel');
     const owner = initCreateRobotDialog({ dialog, trigger, closeButton: close, cancelButton: cancel, onOpen: () => open(null, trigger, false) });
-    const date = (value, timing) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', ...(timing.kind === 'daily' ? { timeZone: timing.timeZone } : {}) }).format(new Date(value));
     function setBusy(value) {
         busy = value; owner.setBusy(value);
         for (const input of form.querySelectorAll('input, select, textarea, button')) input.disabled = value;
         if (!value) syncFields();
     }
-    function values() { return Object.fromEntries(['workflowTypeId', 'folder', 'objective', 'scheduleKind', 'timeZone', 'intervalValue', 'intervalUnit', 'executionType'].map(name => [name, control(name).value])); }
+    function values() { return Object.fromEntries(['workflowTypeId', 'title', 'folder', 'objective', 'scheduleKind', 'timeZone', 'intervalValue', 'intervalUnit', 'executionType'].map(name => [name, control(name).value])); }
     function captureDraft() {
         if (!editing && !busy) newDraft = { ...values(), enabled: control('enabled').checked, times: [...timesList.querySelectorAll('input')].map(input => input.value) };
     }
@@ -72,6 +114,8 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
         control('intervalValue').max = String(Math.floor(525600 / Number(control('intervalUnit').value)));
         root.querySelector('#cronAddTime').disabled = busy || timesList.children.length >= 24;
         const workflow = workflows.find(workflow => workflow.id === control('workflowTypeId').value);
+        const title = control('title');
+        title.placeholder = (workflow?.id === editing?.workflowTypeId && editing?.defaultTitle) || workflow?.name || '';
         const defaultWorkflow = workflow?.kind === 'default';
         root.querySelector('#cronExecutionField').hidden = !defaultWorkflow; control('executionType').disabled = !defaultWorkflow || busy;
         // The prompt each scheduled run starts with (the run's objective). It is always shown; it is required only when
@@ -103,6 +147,7 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
             for (const [name, value] of Object.entries(newDraft)) if (name !== 'times' && name !== 'enabled') control(name).value = value;
             control('enabled').checked = newDraft.enabled;
         }
+        control('title').value = job?.title || (!job && newDraft?.title) || select.selectedOptions[0]?.textContent || '';
         for (const time of (job?.timing.kind === 'daily' ? job.timing.times : !job && newDraft?.times || ['09:00'])) addTime(time);
         folderPicker.setFolder(control('folder').value, job?.folderLabel);
         root.querySelector('#cronFolderNote').textContent = job?.jobFolder
@@ -113,7 +158,14 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
         control('workflowTypeId').focus();
     }
     root.querySelector('#cronAddTime').onclick = () => { addTime(''); timesList.lastElementChild.querySelector('input').focus(); };
-    control('scheduleKind').onchange = syncFields; control('workflowTypeId').onchange = syncFields; control('intervalUnit').onchange = syncFields;
+    control('scheduleKind').onchange = syncFields;
+    control('workflowTypeId').onchange = () => {
+        const title = control('title');
+        const inherited = !title.value.trim() || title.value.trim() === title.placeholder;
+        syncFields();
+        if (inherited) title.value = title.placeholder;
+    };
+    control('intervalUnit').onchange = syncFields;
     const zones = root.querySelector('#cronTimeZones');
     for (const timeZone of [...new Set(['UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, ...(Intl.supportedValuesOf?.('timeZone') || [])])].filter(Boolean)) {
         const option = root.createElement('option'); option.value = timeZone; zones.append(option);
@@ -121,8 +173,10 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
     form.onsubmit = async event => {
         event.preventDefault(); if (!admin || busy) return;
         const job = editing;
-        const payload = schedulePayload({ ...values(), enabled: control('enabled').checked,
-            defaultWorkflow: workflows.find(workflow => workflow.id === control('workflowTypeId').value)?.kind === 'default' }, [...timesList.querySelectorAll('input')].map(input => input.value));
+        const workflow = workflows.find(item => item.id === control('workflowTypeId').value);
+        const payload = schedulePayload({
+            ...values(), defaultTitle: control('title').placeholder, enabled: control('enabled').checked, defaultWorkflow: workflow?.kind === 'default',
+        }, [...timesList.querySelectorAll('input')].map(input => input.value));
         setBusy(true); formMessage.textContent = '';
         let saved = false;
         try {
@@ -161,20 +215,21 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
             const hint = root.createElement('p'); hint.textContent = admin ? 'Create a job to run a workflow automatically.' : 'An administrator can create scheduled workflows.';
             empty.append(heading, hint); list.append(empty);
         }
+        const now = Date.now();
         for (const job of jobs) {
             const card = template.content.firstElementChild.cloneNode(true);
             const presentation = cronJobPresentation(job);
+            card.classList.toggle('is-disabled', !job.enabled);
+            const title = card.querySelector('.cron-title'); title.textContent = presentation.title; title.title = presentation.title;
             const workflow = card.querySelector('.cron-workflow'); workflow.textContent = presentation.workflow; workflow.title = presentation.workflow;
+            workflow.hidden = presentation.title === presentation.workflow;
             const objective = card.querySelector('.cron-objective'); objective.textContent = presentation.objective; objective.title = presentation.objective; objective.hidden = !presentation.objective;
             const state = card.querySelector('.cron-state'); state.textContent = job.enabled ? 'Enabled' : 'Disabled'; state.classList.add(job.enabled ? 'enabled' : 'disabled');
-            card.querySelector('.cron-timing').textContent = scheduleSummary(job.timing);
-            card.querySelector('.cron-next').textContent = job.nextRunAt ? `Next run · ${date(job.nextRunAt, job.timing)}` : 'No upcoming run';
-            renderCronLastAttempt(card.querySelector('.cron-last'), card.querySelector('.cron-run-status'), job, job.lastAttemptAt ? date(job.lastAttemptAt, job.timing) : '', root);
-            const error = card.querySelector('.cron-error'); error.hidden = !job.lastError && !job.lastFlowError; error.textContent = job.lastError || job.lastFlowError || '';
+            renderSchedule(card, job, now, root);
             const run = card.querySelector('.cron-view-run'); run.hidden = !job.lastFlowId;
             if (job.lastFlowId) { run.href = endpoint(`flows?flowId=${encodeURIComponent(job.lastFlowId)}`); run.dataset.navigationKey = `cron-run:${job.id}`; bindLink(run); }
             const toggle = card.querySelector('.cron-toggle'); toggle.textContent = job.enabled ? 'Disable' : 'Enable'; toggle.dataset.navigationKey = `cron-toggle:${job.id}`;
-            toggle.setAttribute('aria-label', `${job.enabled ? 'Disable' : 'Enable'} ${presentation.workflow}`); toggle.onclick = () => mutate(job, toggle, 'toggle');
+            toggle.setAttribute('aria-label', `${job.enabled ? 'Disable' : 'Enable'} ${presentation.title}`); toggle.onclick = () => mutate(job, toggle, 'toggle');
             const edit = card.querySelector('.cron-edit'); edit.onclick = () => open(job, card.querySelector('.manage-toggle'));
             const remove = card.querySelector('.cron-delete'); remove.onclick = () => mutate(job, remove, 'delete');
             const runNow = card.querySelector('.cron-run-now'); runNow.onclick = () => mutate(job, runNow, 'run-now');
@@ -184,7 +239,7 @@ export function initCronJobs({ root = document, api, endpoint, bindLink, closeMe
             if (pendingMutations.has(job.id)) card.querySelectorAll('[data-robot-menu-options] button').forEach(control => { control.disabled = true; });
             card.querySelector('.manage-toggle').dataset.navigationKey = `cron-menu:${job.id}`;
             card.querySelector('.cron-actions').hidden = !admin;
-            initRobotMenu({ menu: card.querySelector('.robot-manage'), id: `cron-options-${job.id}`, label: `More actions for ${presentation.workflow}`, closeMenus });
+            initRobotMenu({ menu: card.querySelector('.robot-manage'), id: `cron-options-${job.id}`, label: `More actions for ${presentation.title}`, closeMenus });
             list.append(card);
         }
         if (focused) [...list.querySelectorAll('[data-navigation-key]')].find(element => element.dataset.navigationKey === focused)?.focus({ preventScroll: true });

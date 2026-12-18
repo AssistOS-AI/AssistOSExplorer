@@ -290,8 +290,10 @@ export class RoboFlowService {
             delete record.untrustedObjective;
             if (this.runFolders.isLegacyDefault(record.folder, root)) record.folder = path.join(root, 'workflow-runs');
             const workflow = this.registry.getSync(job.workflowTypeId);
+            const workflowName = workflow?.name || job.workflowTypeId;
             const flow = job.lastFlowId && this.store.getSync(job.lastFlowId);
-            return { ...record, folderLabel: this.scheduleFolders.label(record.folder, root), jobFolder: jobFolderName(job.workflowTypeId, job.id), workflowName: workflow?.name || job.workflowTypeId,
+            return { ...record, folderLabel: this.scheduleFolders.label(record.folder, root), jobFolder: jobFolderName(job.workflowTypeId, job.id), workflowName,
+                title: job.title || job.defaultTitle || workflowName, lastRunAt: flow?.createdAt || null,
                 effectiveObjective: job.objective || workflow?.defaultObjective || '',
                 lastFlowStatus: flow?.status || null, lastFlowError: flow?.error || null, launching: Boolean(pendingLaunch) };
         });

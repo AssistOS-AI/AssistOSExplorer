@@ -89,7 +89,11 @@ test('cron resumes an explicitly paused attempt on the next slot', async t => {
     };
     f.advance(60); await f.service.scheduler.tick();
     assert.equal(f.started.length, 1);
-    assert.equal((await f.service.listSchedules())[0].lastOutcome, 'skipped');
+    const [skipped] = await f.service.listSchedules();
+    assert.equal(skipped.lastOutcome, 'skipped');
+    assert.equal(job.lastRunAt, f.service.store.getSync(job.lastFlowId).createdAt);
+    assert.equal(skipped.lastRunAt, job.lastRunAt);
+    assert.notEqual(skipped.lastAttemptAt, job.lastAttemptAt);
 
     const limit = 'Task paused by user';
     await f.service.store.update(job.lastFlowId, flow => { flow.instances.at(-1).startedAt = new Date(f.now()).toISOString(); });
@@ -237,13 +241,33 @@ test('Cron jobs inherit the current workflow objective while explicit legacy ove
     await assert.rejects(f.create({ workflowTypeId: 'default', executionType: 'terminal', objective: '' }), /explicit objective/);
     await assert.rejects(f.create({ workflowTypeId: 'code-development', objective: '' }), /explicit objective/);
 });
+test('Cron titles follow workflow renames unless overridden, and editing a title keeps the slot', async t => {
+    const f = await fixture(t), job = await f.create();
+    assert.equal(job.title, definition.name);
+    assert.equal(job.lastRunAt, null);
+    const change = (current, input) => f.service.saveSchedule({ revision: current.revision, ...input }, 'admin', job.id);
+    for (const title of [false, 'a'.repeat(161)]) await assert.rejects(change(job, { title }), /title/);
+    const custom = await change(job, { title: '   Morning review   ' });
+    assert.equal(custom.title, 'Morning review');
+    assert.equal(custom.nextRunAt, job.nextRunAt);
+    const workflow = await f.service.registry.get('scheduled');
+    await f.service.updateWorkflow('scheduled', { ...workflow, name: 'Renamed' });
+    const disabled = await change(custom, { enabled: false });
+    assert.equal(disabled.title, 'Morning review');
+    assert.equal(disabled.workflowName, 'Renamed');
+    const reset = await change(disabled, { title: ' ' });
+    assert.equal(reset.title, 'Renamed');
+    await f.service.updateWorkflow('scheduled', { ...await f.service.registry.get('scheduled'), name: 'Latest' });
+    assert.equal((await f.service.listSchedules())[0].title, 'Latest');
+});
 test('names are unnecessary and legacy named jobs keep their identity, schedule and history', async t => {
     const f = await fixture(t), job = await f.create();
     assert.equal(Object.hasOwn(job, 'name'), false);
     assert.equal(Object.hasOwn(f.service.schedules.getSync(job.id), 'name'), false);
-    const record = f.service.schedules.getSync(job.id); record.name = 'Legacy display name'; record.lastFlowId = 'historical-flow';
+    const record = f.service.schedules.getSync(job.id); delete record.title; record.name = 'Legacy display name'; record.lastFlowId = 'historical-flow';
     f.service.schedules.saveSync(record);
     const listed = (await f.service.listSchedules())[0];
+    assert.equal(listed.title, definition.name);
     assert.equal(Object.hasOwn(listed, 'name'), false); assert.equal(listed.lastFlowId, 'historical-flow');
     assert.equal(f.service.schedules.getSync(job.id).name, 'Legacy display name');
     const edited = await f.service.saveSchedule({ revision: job.revision, name: 'Ignored legacy input' }, 'admin', job.id);
@@ -447,4 +471,32 @@ test('disabling an agent schedule does not revalidate its workflow', async t => 
         assert.equal(off.schedule.nextRunAt, null);
     } finally { f.service.registry.getSync = getSync; }
     f.advance(1440); await f.service.scheduler.tick(); assert.equal(f.started.length, 0);
+});
+
+test('agent defaults fill existing schedules without disturbing launches or overriding administrator titles', async t => {
+    const { agentSchedule } = await import('../server/roboflow/agent-schedules.mjs');
+    const f = await fixture(t);
+    const call = input => agentSchedule(f.service, 'agent:example/producer', { key: 'review', ...input });
+    const input = { operation: 'upsert-schedule', workflowTypeId: 'scheduled', objective: 'Review',
+        timing: { kind: 'interval', everyMinutes: 720 }, enabled: true };
+    const { schedule } = await call(input);
+    const record = f.service.schedules.getSync(schedule.id);
+    const pendingLaunch = { token: 'in-flight', scheduledAt: record.nextRunAt };
+    f.service.schedules.saveSync({ ...record, pendingLaunch });
+    const defaultTitle = 'x'.repeat(160);
+    const { schedule: updated } = await call({ ...input, defaultTitle });
+    assert.equal(updated.id, schedule.id);
+    assert.equal(updated.nextRunAt, schedule.nextRunAt);
+    assert.deepEqual(f.service.schedules.getSync(schedule.id).pendingLaunch, pendingLaunch);
+    assert.equal((await f.service.listSchedules())[0].title, defaultTitle);
+    assert.deepEqual((await call({ ...input, defaultTitle })).schedule, updated);
+    await assert.rejects(call({ ...input, defaultTitle: 'x'.repeat(161) }), /defaultTitle/);
+    const saved = await f.service.saveSchedule({ revision: updated.revision, title: 'Editorial review' }, 'admin', schedule.id);
+    const { schedule: changed } = await call({ ...input, defaultTitle: 'New research title' });
+    assert.equal((await f.service.listSchedules())[0].title, 'Editorial review');
+    assert.equal(changed.nextRunAt, saved.nextRunAt);
+    const cleared = await f.service.saveSchedule({ revision: changed.revision, title: '' }, 'admin', schedule.id);
+    assert.equal(cleared.title, 'New research title');
+    const { schedule: created } = await call({ ...input, key: 'second', defaultTitle });
+    assert.equal((await f.service.listSchedules()).find(job => job.id === created.id).title, defaultTitle);
 });
