@@ -1,0 +1,198 @@
+<div class="security-probe-page">
+    <header class="sp-heading">
+        <div class="sp-heading-title">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/>
+                <circle cx="12" cy="11.5" r="2.2"/>
+                <path d="M12 7.5v1.8M12 13.7v1.8M8 11.5h1.8M14.2 11.5H16" stroke-linecap="round"/>
+            </svg>
+            <h1>Security probe</h1>
+            <span class="sp-badge sp-badge-neutral" data-role="mode-badge">read-only-shared</span>
+        </div>
+        <div class="sp-heading-actions">
+            <button type="button" class="general-button secondary" data-role="reload-btn">Reload</button>
+            <button type="button" class="general-button danger" data-role="stop-all-btn">Stop all</button>
+        </div>
+    </header>
+
+    <section class="sp-banner sp-banner-error" data-role="connection-banner" role="alert" hidden>
+        <div class="sp-banner-body">
+            <p class="sp-banner-text" data-role="connection-message"></p>
+            <button type="button" class="general-button primary" data-role="retry-auth-btn">Retry authorization</button>
+        </div>
+    </section>
+
+    <section class="sp-banner" data-role="stop-banner" role="status" aria-live="polite" hidden></section>
+
+    <main class="sp-content">
+        <section class="sp-shell">
+            <nav class="sp-tabs" role="tablist" aria-label="Security probe sections">
+                <button type="button" class="sp-tab active" data-tab="launcher" role="tab" id="sp-tab-launcher" aria-controls="sp-panel-launcher" aria-selected="true" tabindex="0">Anomaly launcher</button>
+                <button type="button" class="sp-tab" data-tab="runs" role="tab" id="sp-tab-runs" aria-controls="sp-panel-runs" aria-selected="false" tabindex="-1">Live runs and verdicts</button>
+                <button type="button" class="sp-tab" data-tab="suites" role="tab" id="sp-tab-suites" aria-controls="sp-panel-suites" aria-selected="false" tabindex="-1">Suites</button>
+                <button type="button" class="sp-tab" data-tab="setup" role="tab" id="sp-tab-setup" aria-controls="sp-panel-setup" aria-selected="false" tabindex="-1">Disposable Box setup</button>
+            </nav>
+
+            <section class="sp-panel active" data-panel="launcher" id="sp-panel-launcher" role="tabpanel" aria-labelledby="sp-tab-launcher">
+                <div class="sp-summary-grid" data-role="launcher-summary"></div>
+                <div class="sp-blockers" data-role="launcher-blockers" hidden></div>
+                <div class="sp-filters" data-role="launcher-filters" role="group" aria-label="Scenario filters">
+                    <label class="sp-field">
+                        <span>Family</span>
+                        <select class="form-input sp-input-compact" data-role="filter-family" aria-label="Filter by family">
+                            <option value="all">All families</option>
+                        </select>
+                    </label>
+                    <label class="sp-field">
+                        <span>Expected finding</span>
+                        <select class="form-input sp-input-compact" data-role="filter-finding" aria-label="Filter by expected finding">
+                            <option value="all">All findings</option>
+                        </select>
+                    </label>
+                    <label class="sp-field">
+                        <span>Control</span>
+                        <select class="form-input sp-input-compact" data-role="filter-control" aria-label="Filter by control type">
+                            <option value="all">All controls</option>
+                            <option value="positive">Positive</option>
+                            <option value="negative">Negative</option>
+                            <option value="ineligible">Ineligible</option>
+                        </select>
+                    </label>
+                    <label class="sp-field">
+                        <span>Mode</span>
+                        <select class="form-input sp-input-compact" data-role="filter-mode" aria-label="Filter by execution mode">
+                            <option value="all">All modes</option>
+                            <option value="offline">Offline</option>
+                            <option value="live">Live</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="sp-table-wrap">
+                    <table aria-label="Probe scenarios">
+                        <thead>
+                        <tr>
+                            <th>Scenario</th>
+                            <th>Family</th>
+                            <th>Expected finding</th>
+                            <th>Control</th>
+                            <th>Mode</th>
+                            <th>Eligibility</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="scenario-rows"></tbody>
+                    </table>
+                    <p class="sp-empty" data-role="scenario-empty" hidden></p>
+                </div>
+            </section>
+
+            <section class="sp-panel" data-panel="runs" id="sp-panel-runs" role="tabpanel" aria-labelledby="sp-tab-runs" hidden>
+                <div class="sp-run-toolbar" data-role="runs-toolbar">
+                    <div class="sp-field">
+                        <span>Active / resumed run</span>
+                        <span class="sp-mono" data-role="active-run-id">—</span>
+                    </div>
+                    <button type="button" class="general-button secondary" data-role="evaluate-run-btn" hidden>Evaluate snapshot</button>
+                </div>
+                <div class="sp-stage-grid" data-role="run-stages"></div>
+                <article class="sp-evidence-box" data-role="run-evidence" hidden></article>
+                <div class="sp-table-wrap">
+                    <table aria-label="Probe run history">
+                        <thead>
+                        <tr>
+                            <th>Run ID</th>
+                            <th>Scenario</th>
+                            <th>Stage</th>
+                            <th>Expected</th>
+                            <th>Actual</th>
+                            <th>Verdict</th>
+                            <th>Cleanup</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="runs-rows"></tbody>
+                    </table>
+                    <p class="sp-empty" data-role="runs-empty" hidden></p>
+                </div>
+            </section>
+
+            <section class="sp-panel" data-panel="suites" id="sp-panel-suites" role="tabpanel" aria-labelledby="sp-tab-suites" hidden>
+                <div class="sp-suite-controls" data-role="suite-controls">
+                    <label class="sp-field">
+                        <span>Suite mode</span>
+                        <select class="form-input sp-input-compact" data-role="suite-mode" aria-label="Suite mode">
+                            <option value="forward">Forward</option>
+                            <option value="repeat">Repeat</option>
+                            <option value="reverse">Reverse</option>
+                            <option value="full">Full</option>
+                        </select>
+                    </label>
+                    <button type="button" class="general-button primary" data-role="suite-start-btn">Start serial suite</button>
+                </div>
+                <div class="sp-suite-selection" data-role="suite-scenarios"></div>
+                <div class="sp-totals-grid" data-role="suite-totals"></div>
+                <div class="sp-table-wrap">
+                    <table aria-label="Suite case outcomes">
+                        <thead>
+                        <tr>
+                            <th>Run ID</th>
+                            <th>Scenario</th>
+                            <th>Mode</th>
+                            <th>Control</th>
+                            <th>Verdict</th>
+                            <th>Finding</th>
+                            <th>Cleanup</th>
+                        </tr>
+                        </thead>
+                        <tbody data-role="suite-rows"></tbody>
+                    </table>
+                    <p class="sp-empty" data-role="suite-empty" hidden></p>
+                </div>
+                <section class="sp-export-box" aria-label="Suite report export">
+                    <div class="sp-export-actions">
+                        <button type="button" class="general-button secondary" data-role="export-json-btn">Preview JSON</button>
+                        <button type="button" class="general-button secondary" data-role="export-md-btn">Preview Markdown</button>
+                        <button type="button" class="general-button secondary" data-role="download-json-btn">Download JSON</button>
+                        <button type="button" class="general-button secondary" data-role="download-md-btn">Download Markdown</button>
+                    </div>
+                    <textarea class="form-input sp-export-preview sp-mono" rows="8" readonly data-role="export-preview" aria-label="Redacted export preview"></textarea>
+                </section>
+            </section>
+
+            <section class="sp-panel" data-panel="setup" id="sp-panel-setup" role="tabpanel" aria-labelledby="sp-tab-setup" hidden>
+                <div class="sp-setup-grid">
+                    <section class="sp-card">
+                        <h2>Selected disposable fixture</h2>
+                        <div data-role="setup-fixture"></div>
+                    </section>
+                    <section class="sp-card">
+                        <h2>Journal and recovery owner</h2>
+                        <div data-role="setup-journal"></div>
+                    </section>
+                </div>
+                <section class="sp-card">
+                    <h2>Ordered setup checklist</h2>
+                    <ol class="sp-checklist" data-role="setup-checklist"></ol>
+                </section>
+                <section class="sp-card">
+                    <h2>Effective policy comparison</h2>
+                    <p class="sp-hint">Compares Monitor requested lists against the Router hello echo. The probe never writes Monitor settings, changes grants, or invokes blanket cleanup.</p>
+                    <div class="sp-table-wrap">
+                        <table aria-label="Effective policy comparison">
+                            <thead>
+                            <tr>
+                                <th>Policy list</th>
+                                <th>Monitor requested</th>
+                                <th>Router echo</th>
+                                <th>Status</th>
+                            </tr>
+                            </thead>
+                            <tbody data-role="setup-policy"></tbody>
+                        </table>
+                    </div>
+                </section>
+                <section class="sp-card" data-role="setup-locks"></section>
+            </section>
+
+            <div class="sp-status" data-role="status" role="status" aria-live="polite"></div>
+        </section>
+    </main>
+</div>

@@ -61,6 +61,8 @@ Administrators edit CPU cores, RAM percentage and eligible NVIDIA GPU shares in 
 
 ## Development and verification
 
+[Security Probe](tests/security-probe-repo/README.md) tests Security Monitor in a disposable local workspace. The agent and its operator driver live under `tests/` so normal Explorer installations do not discover or enable the probe.
+
 Run the affected agent's tests before making a wider change:
 
 ```bash

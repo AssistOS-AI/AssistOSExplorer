@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Probe Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: true, theme: 'neutral' });
+  </script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel">
+      <h1>Security Probe Agent</h1>
+      <section class="lead">
+        <p><a href="wiki.html#definition-security-probe">Security Probe</a> is an administrator-only verification agent that runs small, fixed, benign workloads inside an explicitly authorized disposable test workspace and verifies what <a href="wiki.html#definition-security-monitor">Security Monitor</a> actually observed, evaluated, and reported. It pairs deterministic offline rule and scanner tests with guarded live execution through the Explorer <code>#security-probe-page</code> plugin.</p>
+      </section>
+
+      <section id="documentation-map" class="documentation-map">
+        <h2>Documentation Map</h2>
+        <div class="documentation-map__scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Security Probe</th>
+                <th scope="col">Reference</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><a href="index.html">Overview</a><p>Purpose, threat boundary, architecture outline, and implementation scope.</p></td>
+                <td><a href="wiki.html">Wiki</a><p>Canonical terminology for probe runs, leases, verdicts, and recovery.</p></td>
+              </tr>
+              <tr>
+                <td><a href="index.html#disposable-box-setup">Disposable Box Setup</a><p>Profile isolation, external fixture guard, setup journal, and policy comparison.</p></td>
+                <td><a href="specsLoader.html?spec=matrix.md">Specifications</a><p>Specification matrix and normative contracts DS000 through DS004.</p></td>
+              </tr>
+              <tr>
+                <td><a href="index.html#catalog-and-verdicts">Catalog and Verdicts</a><p>Versioned benign scenario families, attribution rules, and separate stage verdicts.</p></td>
+                <td></td>
+              </tr>
+              <tr>
+                <td><a href="index.html#limits-and-acceptance">Limits and Acceptance</a><p>Hardware limits, scratch quotas, process ownership, and T1–T6 acceptance gates.</p></td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Threat Boundary and Packaging</h2>
+        <p>Security Probe lives in a separate test-only repository outside <code>AssistOSExplorer</code> and <code>ploinky</code>. It holds zero <code>routerAccess.workspaceProcesses</code> grants, zero Monitor credentials, zero Monitor settings write handlers, and zero arbitrary shell, network, or file-access tools. In <code>default</code>, <code>dev</code>, <code>qa</code>, and <code>prod</code> profiles, <code>SECURITY_PROBE_WORKSPACE_MODE=read-only-shared</code> is assigned explicitly, permitting only status, catalog, and redacted history reads.</p>
+        <figure class="diagram">
+          <pre class="mermaid">flowchart LR
+  UI[Explorer Admin Page] -->|catalog and start request| Runner[Probe Runner and SQLite]
+  Driver[External Fixture Driver] -->|signed admit and evidence| Runner
+  Runner -->|typed lifecycle| Reaper[Launch Owner and Reaper]
+  Reaper -->|bounded benign worker| Router[Router Process Sampler]
+  Router -->|masked stream and bytes| Monitor[Security Monitor]
+  Monitor -->|read-only admin tools| UI</pre>
+          <figcaption><em>Security Probe request, admission, launch ownership, and verification boundary</em></figcaption>
+        </figure>
+      </section>
+
+      <section id="disposable-box-setup">
+        <h2>Disposable Box Setup</h2>
+        <p>Live launches require <code>SECURITY_PROBE_WORKSPACE_MODE=disposable-test</code> (via the opt-in <code>disposable-limited</code> profile), a verified external fixture driver with its Ed25519 signing key outside the workspace and browser, delegated cgroup v2 controllers, and independent scratch and database quotas. The administrator page never writes Monitor settings or changes grants; any temporary setup state is journaled exclusively by the external driver and verified before ordinary launches open.</p>
+      </section>
+
+      <section id="catalog-and-verdicts">
+        <h2>Catalog and Verdicts</h2>
+        <p>Each catalog scenario defines its version, execution mode (<code>offline</code> or <code>live</code>), control type (<code>positive</code>, <code>negative</code>, or <code>ineligible</code>), key class (<code>fresh</code>, <code>shared</code>, or <code>resource</code>), completion predicate, and cleanup obligations. Storage and the UI separate <code>launch</code>, <code>observation</code>, <code>evaluation</code>, <code>verdict</code>, and <code>cleanup</code> independently so missing proof, stream gaps, or unresolved cleanup stay explicit as <code>INCONCLUSIVE</code> or <code>NOT_RUN</code>.</p>
+      </section>
+
+      <section id="limits-and-acceptance">
+        <h2>Limits and Acceptance</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Control</th>
+                <th>Enforced Bound</th>
+                <th>Failure Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Container profile limits</td>
+                <td>2 CPUs, 1536 MiB container memory, 512 PIDs in <code>disposable-limited</code></td>
+                <td>Fail closed for all live workers if missing, unlimited, or mismatched</td>
+              </tr>
+              <tr>
+                <td>Workload aggregate budget</td>
+                <td>2 CPUs, 512 MiB worker RSS, 128 child processes, 600 s hard timeout</td>
+                <td>Monotonic reaper drain on breach or telemetry loss</td>
+              </tr>
+              <tr>
+                <td>Independent scratch and DB quotas</td>
+                <td>192 MiB root scratch, 192 MiB tmp scratch, 64 MiB DB volume, 100 retained runs</td>
+                <td>Reject new launches before exhaustion while preserving unresolved recovery state</td>
+              </tr>
+              <tr>
+                <td>A5 foreign grant and policy gate</td>
+                <td>Synthetic offline coverage only until reviewed three-list recovery fixture is provisioned</td>
+                <td>Live A5 remains pending and blocked</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+  <script src="partials-loader.js"></script>
+</body>
+</html>

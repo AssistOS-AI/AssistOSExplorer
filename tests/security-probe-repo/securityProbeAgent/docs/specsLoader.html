@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security Probe Specifications</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: false, theme: 'neutral' });
+    window.__probeMermaid = mermaid;
+  </script>
+</head>
+<body>
+  <div data-include="partials/header.html"></div>
+  <main class="page">
+    <div class="page__panel loader-frame">
+      <div class="loader-heading">
+        <div>
+          <p class="kicker">Specification Viewer</p>
+          <h1 id="spec-title">Specification Matrix</h1>
+        </div>
+        <small>
+          <a href="index.html">Home</a> |
+          <a href="specsLoader.html?spec=matrix.md">Specs</a> |
+          <span id="current-spec">Loading...</span>
+        </small>
+      </div>
+
+      <div id="spec-meta"></div>
+      <div id="content" class="content">
+        <div class="loading">Loading specification...</div>
+      </div>
+      <nav class="spec-nav" aria-label="Specification navigation">
+        <a id="previous-spec" href="#" hidden>Previous</a>
+        <a id="next-spec" href="#" hidden>Next</a>
+      </nav>
+    </div>
+  </main>
+  <footer class="site-footer" data-include="partials/footer.html"></footer>
+
+  <script>
+    const SPEC_ORDER = [
+      'matrix.md',
+      'DS000-vision.md',
+      'DS001-coding-style.md',
+      'DS002-runtime-limits-and-recovery.md',
+      'DS003-main-behavior.md',
+      'DS004-evidence-verdicts-and-acceptance.md'
+    ];
+
+    class SpecsLoader {
+      constructor() {
+        this.content = document.getElementById('content');
+        this.currentSpecSpan = document.getElementById('current-spec');
+        this.specTitle = document.getElementById('spec-title');
+        this.specMeta = document.getElementById('spec-meta');
+        this.prevLink = document.getElementById('previous-spec');
+        this.nextLink = document.getElementById('next-spec');
+        this.specPath = this.getSpecPath();
+        this.load();
+      }
+
+      getSpecPath() {
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get('spec') || 'matrix.md';
+        return SPEC_ORDER.includes(requested) ? requested : 'matrix.md';
+      }
+
+      parseFrontmatter(markdown) {
+        if (!markdown.startsWith('---\n')) {
+          return { metadata: {}, body: markdown };
+        }
+        const endIndex = markdown.indexOf('\n---\n', 4);
+        if (endIndex === -1) {
+          return { metadata: {}, body: markdown };
+        }
+        const metadata = {};
+        for (const line of markdown.slice(4, endIndex).trim().split('\n')) {
+          const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+          if (match) metadata[match[1]] = match[2];
+        }
+        return { metadata, body: markdown.slice(endIndex + 5) };
+      }
+
+      async load() {
+        try {
+          this.currentSpecSpan.textContent = `Loading: ${this.specPath}`;
+          const response = await fetch(`specs/${this.specPath}`);
+          if (!response.ok) throw new Error(`Specification not found: ${this.specPath}`);
+          const markdown = await response.text();
+          const { metadata, body } = this.parseFrontmatter(markdown);
+          this.content.innerHTML = this.markdownToHtml(body);
+          this.renderMetadata(metadata);
+          this.currentSpecSpan.textContent = this.specPath;
+          this.specTitle.textContent = metadata.title || body.match(/^#\s+(.+)$/m)?.[1] || this.specPath;
+          this.updateSpecNav();
+          if (window.__probeMermaid) {
+            await window.__probeMermaid.run({ querySelector: '.mermaid' });
+          }
+        } catch (error) {
+          this.showError(error.message);
+        }
+      }
+
+      updateSpecNav() {
+        const idx = SPEC_ORDER.indexOf(this.specPath);
+        if (idx > 0) {
+          this.prevLink.href = `specsLoader.html?spec=${SPEC_ORDER[idx - 1]}`;
+          this.prevLink.textContent = `Previous (${SPEC_ORDER[idx - 1].replace('.md', '')})`;
+          this.prevLink.hidden = false;
+        }
+        if (idx >= 0 && idx < SPEC_ORDER.length - 1) {
+          this.nextLink.href = `specsLoader.html?spec=${SPEC_ORDER[idx + 1]}`;
+          this.nextLink.textContent = `Next (${SPEC_ORDER[idx + 1].replace('.md', '')})`;
+          this.nextLink.hidden = false;
+        }
+      }
+
+      renderMetadata(metadata) {
+        if (!metadata || !metadata.summary) {
+          this.specMeta.innerHTML = '';
+          return;
+        }
+        this.specMeta.innerHTML = `<section class="spec-meta"><dl class="spec-meta__item"><dt>Summary</dt><dd>${this.escapeHtml(metadata.summary)}</dd></dl></section>`;
+      }
+
+      showError(message) {
+        this.specMeta.innerHTML = '';
+        this.content.innerHTML = `<div class="error-panel"><h3>Error Loading Specification</h3><p>${this.escapeHtml(message)}</p><p><a href="specsLoader.html?spec=matrix.md">Return to Specification Matrix</a></p></div>`;
+        this.currentSpecSpan.textContent = 'Error';
+      }
+
+      escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      applyInline(text) {
+        const codeStore = [];
+        const withPlaceholders = text.replace(/`([^`]+)`/g, (_, code) => {
+          codeStore.push(code);
+          return `@@CODE_${codeStore.length - 1}@@`;
+        });
+        let escaped = this.escapeHtml(withPlaceholders)
+          .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+          .replace(/\*(.+?)\*/g, '<em>$1</em>')
+          .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+        return escaped.replace(/@@CODE_(\d+)@@/g, (_, idx) => `<code>${this.escapeHtml(codeStore[idx])}</code>`);
+      }
+
+      parseTable(startIndex, lines) {
+        const headerLine = lines[startIndex];
+        const dividerLine = lines[startIndex + 1];
+        const rowPattern = /^\s*\|(.+)\|\s*$/;
+        const dividerPattern = /^\s*\|?[\s:|\-]+\|?\s*$/;
+        if (!rowPattern.test(headerLine) || !dividerLine || !dividerPattern.test(dividerLine)) return null;
+        const headers = headerLine.trim().slice(1, -1).split('|').map((cell) => this.applyInline(cell.trim()));
+        const rows = [];
+        let cursor = startIndex + 2;
+        while (cursor < lines.length && rowPattern.test(lines[cursor])) {
+          rows.push(lines[cursor].trim().slice(1, -1).split('|').map((cell) => this.applyInline(cell.trim())));
+          cursor += 1;
+        }
+        const thead = `<thead><tr>${headers.map((c) => `<th>${c}</th>`).join('')}</tr></thead>`;
+        const tbody = rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+        return { html: `<div class="table-wrap"><table>${thead}<tbody>${tbody}</tbody></table></div>`, nextIndex: cursor - 1 };
+      }
+
+      markdownToHtml(markdown) {
+        const lines = markdown.split('\n');
+        const out = [];
+        let paragraph = [];
+        let listItems = [];
+        let inCode = false;
+        let codeLang = '';
+        let codeBuf = [];
+
+        const flushP = () => {
+          if (!paragraph.length) return;
+          out.push(`<p>${paragraph.map((l) => this.applyInline(l.trim())).join(' ')}</p>`);
+          paragraph = [];
+        };
+        const flushL = () => {
+          if (!listItems.length) return;
+          out.push(`<ul>${listItems.map((i) => `<li>${i}</li>`).join('')}</ul>`);
+          listItems = [];
+        };
+        const flushC = () => {
+          if (!codeBuf.length) return;
+          if (codeLang === 'mermaid') {
+            out.push(`<pre class="mermaid">${this.escapeHtml(codeBuf.join('\n'))}</pre>`);
+          } else {
+            out.push(`<pre><code>${this.escapeHtml(codeBuf.join('\n'))}</code></pre>`);
+          }
+          codeBuf = [];
+          codeLang = '';
+        };
+
+        for (let i = 0; i < lines.length; i += 1) {
+          const raw = lines[i];
+          const trimmed = raw.trim();
+          if (trimmed.startsWith('```')) {
+            if (inCode) {
+              flushC();
+              inCode = false;
+            } else {
+              flushP();
+              flushL();
+              inCode = true;
+              codeLang = trimmed.slice(3).trim();
+            }
+            continue;
+          }
+          if (inCode) {
+            codeBuf.push(raw);
+            continue;
+          }
+          if (!trimmed) {
+            flushP();
+            flushL();
+            continue;
+          }
+          if (trimmed.startsWith('|') && trimmed.endsWith('|') && i + 1 < lines.length) {
+            const table = this.parseTable(i, lines);
+            if (table) {
+              flushP();
+              flushL();
+              out.push(table.html);
+              i = table.nextIndex;
+              continue;
+            }
+          }
+          const h = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          if (h) {
+            flushP();
+            flushL();
+            out.push(`<h${h[1].length}>${this.applyInline(h[2])}</h${h[1].length}>`);
+            continue;
+          }
+          const bullet = trimmed.match(/^-\s+(.+)$/);
+          if (bullet) {
+            flushP();
+            listItems.push(this.applyInline(bullet[1]));
+            continue;
+          }
+          flushL();
+          paragraph.push(raw.trimEnd());
+        }
+        flushC();
+        flushL();
+        flushP();
+        return out.join('\n');
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => new SpecsLoader());
+  </script>
+  <script src="partials-loader.js"></script>
+</body>
+</html>
