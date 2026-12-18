@@ -83,6 +83,23 @@ test('lists AI agents from manifest and applies saved overrides', async () => {
     await assert.rejects(fs.access(path.join(workspaceRoot, '.ploinky/explorer-agent-avatar-overrides.json')));
 });
 
+test('lists the agents of the root list and of the active profile only', async () => {
+    const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'avatar-settings-profile-'));
+    await fs.mkdir(path.join(workspaceRoot, 'explorer'), { recursive: true });
+    const local = { enable: ['local-llms/local-llm no-wait'] };
+    await fs.writeFile(path.join(workspaceRoot, 'explorer/manifest.json'), JSON.stringify({
+        enable: ['legacy-agents/webAssist'],
+        profiles: { default: local, prod: local, qa: {} }
+    }));
+    const ids = async (profileName) => (await createAvatarSettingsStore({
+        fs: await import('node:fs'), path, workspaceRoot, profileName
+    }).listAgents()).map((agent) => agent.id);
+
+    for (const name of ['default', 'prod', 'undeclared']) assert.deepEqual(await ids(name), ['local-llm', 'webAssist'], name);
+    assert.deepEqual(await ids('qa'), ['webAssist']);
+    await fs.rm(workspaceRoot, { recursive: true, force: true });
+});
+
 test('keeps saved agent override as missing when it is no longer in manifest', async () => {
     const workspaceRoot = await createTempWorkspace();
     const store = createAvatarSettingsStore({ fs: await import('node:fs'), path, workspaceRoot });
