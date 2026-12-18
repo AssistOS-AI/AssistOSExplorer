@@ -16,8 +16,8 @@ test('Explorer manifest has no agent-owned edge publication hooks', async () => 
 
     assert.deepEqual(Object.keys(profiles), ['default', 'dev', 'qa', 'prod']);
     for (const [name, profile] of Object.entries(profiles)) {
-        // The local model agent is the only profile-level edge; QA runs without it.
-        assert.deepEqual(profile.enable, name === 'qa' ? undefined : ['local-llms/local-llm no-wait'], name);
+        // The local model agent is the only profile-level edge; QA and production run without it.
+        assert.deepEqual(profile.enable, ['qa', 'prod'].includes(name) ? undefined : ['local-llms/local-llm no-wait'], name);
         assert.equal(Object.hasOwn(profile, 'configProviders'), false, name);
     }
 });

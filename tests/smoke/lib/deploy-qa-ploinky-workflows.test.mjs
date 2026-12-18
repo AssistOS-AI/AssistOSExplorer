@@ -2072,14 +2072,14 @@ test('the default Explorer graph the QA deploy waits for includes UserPersisto a
     assert.ok(enabled(provider).includes('emailAgent'));
 });
 
-test('QA does not enable or wait for the local model agent; every other profile enables it', () => {
+test('QA and production do not enable the local model agent, and QA does not wait for it', () => {
     const { enable, profiles } = JSON.parse(fs.readFileSync(path.join(ROOT, 'explorer/manifest.json'), 'utf8'));
     const names = entries => (entries || []).filter(entry => /local-llm/.test(typeof entry === 'string' ? entry : entry.agent));
-    assert.deepEqual(names(enable), [], 'a root entry would reach every profile, qa included');
+    assert.deepEqual(names(enable), [], 'a root entry would reach every profile, qa and prod included');
     assert.deepEqual(Object.keys(profiles).sort(), ['default', 'dev', 'prod', 'qa']);
     // Ploinky reads the list of the active profile alone: a declared profile does not inherit the list of default.
-    for (const name of ['default', 'dev', 'prod']) assert.deepEqual(names(profiles[name].enable), ['local-llms/local-llm no-wait'], name);
-    assert.equal(Object.hasOwn(profiles.qa, 'enable'), false);
+    for (const name of ['default', 'dev']) assert.deepEqual(names(profiles[name].enable), ['local-llms/local-llm no-wait'], name);
+    for (const name of ['qa', 'prod']) assert.equal(Object.hasOwn(profiles[name], 'enable'), false, name);
     for (const name of ['deploy-explorer-qa-ploinky.yml', 'deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
         const lists = [...read(name).matchAll(/^ *GRAPH_RUNTIMES=(.*)$/gm)].map(match => match[1]);
         assert.ok(lists.length > 0, name);
