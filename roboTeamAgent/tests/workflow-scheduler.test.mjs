@@ -80,6 +80,39 @@ test('scheduled and Run now objectives reach Input Guard before the robot', asyn
     assert.deepEqual(inspected, ['Submitted objective', 'Submitted objective']);
     assert.equal(f.started.length, 0);
 });
+test('a Cron job retries an exhausted objective scan once per slot', async t => {
+    const f = await fixture(t);
+    // Each prepared scan keeps its verdict until it is discarded.
+    let verdict = 'unavailable', scans = 0, discards = 0;
+    const jobs = new Map();
+    f.service.inputGuard.call = async (_agent, _tool, input) => {
+        if (input.action === 'discard') { discards++; return { ok: jobs.delete(input.id) }; }
+        if (!jobs.has(input.id)) { jobs.set(input.id, verdict); scans++; }
+        const digest = createHash('sha256').update(JSON.stringify({ fields: input.fields, files: input.files })).digest('hex');
+        return { id: input.id, digest, state: jobs.get(input.id), findings: [] };
+    };
+    const job = await f.create();
+    const slot = async () => {
+        f.advance(60);
+        for (let i = 0; i < 5; i++) await f.service.scheduler.tick();
+        while (f.service.chains.size) await Promise.allSettled(f.service.chains.values());
+        return f.service.store.get(f.service.schedules.getSync(job.id).lastFlowId);
+    };
+    const first = await slot();
+    assert.equal(first.status, 'paused');
+    assert.deepEqual([scans, discards], [1, 0]);
+    for (const resumes of [1, 2]) {
+        const current = await slot();
+        assert.equal(current.id, first.id);
+        assert.equal(current.status, 'paused');
+        assert.deepEqual([scans, discards], [resumes + 1, resumes]);
+    }
+    assert.equal(f.started.length, 0);
+    verdict = 'passed';
+    assert.equal((await slot()).id, first.id);
+    assert.equal(scans, 4);
+    assert.equal(f.started.length, 1);
+});
 test('cron resumes an explicitly paused attempt on the next slot', async t => {
     const f = await fixture(t); await f.create(); f.advance(60); await f.service.scheduler.tick();
     const job = (await f.service.listSchedules())[0], originalTask = f.started[0].runtimeTaskId;
@@ -499,4 +532,74 @@ test('agent defaults fill existing schedules without disturbing launches or over
     assert.equal(cleared.title, 'New research title');
     const { schedule: created } = await call({ ...input, key: 'second', defaultTitle });
     assert.equal((await f.service.listSchedules()).find(job => job.id === created.id).title, defaultTitle);
+});
+
+test('an unchanged agent upsert confirms the trust of an older schedule once without disturbing its launch', async t => {
+    const { agentSchedule } = await import('../server/roboflow/agent-schedules.mjs');
+    const f = await fixture(t);
+    const input = { operation: 'upsert-schedule', key: 'review', workflowTypeId: 'scheduled', objective: 'Review',
+        privateContext: 'Context', timing: { kind: 'interval', everyMinutes: 720 }, enabled: true };
+    const upsert = change => agentSchedule(f.service, 'agent:example/producer', { ...input, ...change });
+    const { schedule } = await upsert();
+    const store = f.service.schedules, read = () => store.getSync(schedule.id);
+    // A missing flag predates it. An explicit one can come from switching such a record, or from an administrator's text that the agent now sends.
+    for (const untrustedObjective of [undefined, true]) {
+        const before = store.saveSync({ ...read(), untrustedObjective, lastFlowId: 'flow_earlier', pendingLaunch: { token: 'in-flight' } });
+        f.advance(5);
+        await agentSchedule(f.service, 'agent:other/producer', { operation: 'get-schedule', key: input.key });
+        await agentSchedule(f.service, 'agent:example/producer', { operation: 'get-schedule', key: input.key });
+        assert.equal(read().untrustedObjective, untrustedObjective);
+        await upsert();
+        const confirmed = read();
+        assert.equal(confirmed.untrustedObjective, false);
+        for (const field of ['nextRunAt', 'lastFlowId', 'pendingLaunch', 'objective', 'privateContext', 'enabled']) assert.deepEqual(confirmed[field], before[field], field);
+        assert.equal(confirmed.revision, before.revision + 1);
+        f.advance(5);
+        await upsert();
+        assert.deepEqual(read(), confirmed);
+    }
+    // The label and the trust are saved together.
+    store.saveSync({ ...read(), untrustedObjective: undefined });
+    const { revision } = read();
+    await upsert({ defaultTitle: 'Weekly review' });
+    assert.equal(read().untrustedObjective, false);
+    assert.equal(read().defaultTitle, 'Weekly review');
+    assert.equal(read().revision, revision + 1);
+});
+
+test('switching a schedule keeps an unknown trust unknown and never confirms edited text', async t => {
+    const { agentSchedule } = await import('../server/roboflow/agent-schedules.mjs');
+    const f = await fixture(t);
+    const input = { operation: 'upsert-schedule', key: 'review', workflowTypeId: 'scheduled', objective: 'Review',
+        timing: { kind: 'interval', everyMinutes: 60 }, enabled: true };
+    const call = change => agentSchedule(f.service, 'agent:example/producer', { ...input, ...change });
+    const { schedule } = await call();
+    const store = f.service.schedules, read = () => store.getSync(schedule.id);
+    store.saveSync({ ...read(), untrustedObjective: undefined });
+    for (const enabled of [false, true]) {
+        await call({ operation: 'set-schedule-enabled', enabled });
+        assert.equal(Object.hasOwn(read(), 'untrustedObjective'), false);
+        await f.service.saveSchedule({ revision: read().revision, enabled: !enabled }, 'admin', schedule.id);
+        assert.equal(Object.hasOwn(read(), 'untrustedObjective'), false);
+        await f.service.saveSchedule({ revision: read().revision, enabled }, 'admin', schedule.id);
+    }
+    assert.ok(read().nextRunAt);
+    // Unknown still means untrusted at launch.
+    let launched;
+    const startFlow = f.service.scheduler.startFlow;
+    f.service.scheduler.startFlow = (flow, options) => { launched = flow.untrustedObjective; return startFlow(flow, options); };
+    f.advance(60); await f.service.scheduler.tick();
+    assert.equal(launched, true);
+    // An administrator's text stays untrusted, also when the agent only switches the schedule.
+    await f.service.saveSchedule({ revision: read().revision, objective: 'Edited' }, 'admin', schedule.id);
+    assert.equal(read().untrustedObjective, true);
+    for (const enabled of [false, true]) await call({ operation: 'set-schedule-enabled', enabled });
+    assert.equal(read().untrustedObjective, true);
+    assert.equal(read().objective, 'Edited');
+    // The agent replaces that text with its own.
+    await call();
+    assert.equal(read().objective, 'Review');
+    assert.equal(read().untrustedObjective, false);
+    for (const enabled of [false, true]) await call({ operation: 'set-schedule-enabled', enabled });
+    assert.equal(read().untrustedObjective, false);
 });

@@ -14,9 +14,8 @@ export async function agentSchedule(service, principal, input) {
     };
     if (input.operation === 'get-schedule') return { schedule: summary(current) };
     const defaultTitle = input.defaultTitle === undefined ? current?.defaultTitle : textField(input.defaultTitle, 'defaultTitle', 160);
-    const syncDefaultTitle = () => {
-        if (defaultTitle === current.defaultTitle) return { schedule: summary(current) };
-        const saved = service.schedules.updateMetadata(current.id, current.revision, principal, { defaultTitle });
+    const syncMetadata = (options = {}) => {
+        const saved = service.schedules.updateMetadata(current.id, current.revision, principal, { ...options, defaultTitle });
         return { schedule: summary(saved) };
     };
     if (input.operation === 'upsert-schedule') {
@@ -24,7 +23,8 @@ export async function agentSchedule(service, principal, input) {
             timing: input.timing, enabled: input.enabled, ...(input.folder !== undefined ? { folder: input.folder } : {}),
             ...(input.executionType !== undefined ? { executionType: input.executionType } : {}) };
         if (current && Object.entries(definition).every(([key, value]) => JSON.stringify(current[key]) === JSON.stringify(value))) {
-            return syncDefaultTitle();
+            // The agent sent this exact text itself, which also settles an earlier unknown or administrator origin.
+            return syncMetadata({ trustObjective: true });
         }
         const saved = await service.schedules.save({ ...definition, revision: current?.revision }, principal, current?.id,
             { agentPrincipal: principal, agentKey: input.key, defaultTitle });
@@ -33,7 +33,7 @@ export async function agentSchedule(service, principal, input) {
     if (!current) throw Object.assign(invalid('Cron job not found'), { statusCode: 404 });
     if (input.operation === 'set-schedule-enabled') {
         if (typeof input.enabled !== 'boolean') throw invalid('enabled must be boolean');
-        if (current.enabled === input.enabled) return syncDefaultTitle();
+        if (current.enabled === input.enabled) return syncMetadata();
         const saved = await service.schedules.save({ enabled: input.enabled, revision: current.revision }, principal, current.id, { defaultTitle });
         return { schedule: summary(saved) };
     }

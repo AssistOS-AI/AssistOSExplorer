@@ -56,9 +56,12 @@ export class ScheduleStore {
             const configChanged = !current || current.enabled !== enabled || JSON.stringify(current.timing) !== JSON.stringify(timing);
             const trustedObjective = Boolean(agentPrincipal) || (current?.untrustedObjective === false
                 && current.objective === objective && current.privateContext === privateContext);
+            // Switching a job says nothing about its text, so an unknown origin stays unknown.
+            const keepsUnknown = current && !agentPrincipal && current.untrustedObjective === undefined
+                && Object.keys(input).every(key => key === 'enabled' || key === 'revision');
             const record = { ...current, id: id || `cron_${crypto.randomBytes(12).toString('hex')}`, revision: (current?.revision || 0) + 1,
                 ...(defaultTitle !== undefined ? { defaultTitle } : {}),
-                title, objective, privateContext, untrustedObjective: !trustedObjective, folder, workflowTypeId: graph.id,
+                title, objective, privateContext, untrustedObjective: keepsUnknown ? undefined : !trustedObjective, folder, workflowTypeId: graph.id,
                 ...(graph.kind === 'default' ? { executionType: value.executionType } : {}), timing, enabled,
                 ...(agentPrincipal ? { agentPrincipal, agentKey } : {}),
                 createdBy: current?.createdBy || createdBy, updatedBy: createdBy, ownerPrincipal: ownerPrincipal || null,
@@ -72,15 +75,17 @@ export class ScheduleStore {
         });
     }
     // Label changes and disabling must still work when a workflow or its folder has disappeared.
-    updateMetadata(id, revision, updatedBy, { disable = false, defaultTitle }) {
+    updateMetadata(id, revision, updatedBy, { disable = false, trustObjective = false, defaultTitle }) {
         return this.database.transaction(() => {
             const current = this.getSync(id);
             if (!current) throw Object.assign(invalid('Cron job not found'), { statusCode: 404 });
             if (current.revision !== revision) throw conflict('Cron job changed; reload before saving');
             const turningOff = disable && current.enabled;
-            if (!turningOff && (defaultTitle === undefined || defaultTitle === current.defaultTitle)) return current;
+            const trusting = trustObjective && current.untrustedObjective !== false;
+            if (!turningOff && !trusting && (defaultTitle === undefined || defaultTitle === current.defaultTitle)) return current;
             return this.saveSync({ ...current,
                 ...(turningOff ? { enabled: false, nextRunAt: null, pendingLaunch: null } : {}),
+                ...(trusting ? { untrustedObjective: false } : {}),
                 ...(defaultTitle !== undefined ? { defaultTitle } : {}),
                 revision: current.revision + 1, updatedBy, updatedAt: new Date(this.now()).toISOString() });
         });
