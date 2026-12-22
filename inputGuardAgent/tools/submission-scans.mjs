@@ -4,7 +4,7 @@ import { scanInSandbox } from '../lib/sandbox.mjs';
 import { captureObservation, finishObservation, mayObserve } from './text-observation.mjs';
 import { withSessionLock } from './intake-storage.mjs';
 import { v2Name, readV2Job, sealCore, v2Policy, withStableId, reserveJob, reclaimSubmissions } from './scan-v2.mjs';
-import { ignoreMissing as missing, runScanAttempt, scanDispatcher, scanStatus } from './scan-queue.mjs';
+import { ignoreMissing as missing, resetExhaustedScan, runScanAttempt, scanDispatcher, scanStatus } from './scan-queue.mjs';
 
 const jobs = '/root/submission-scans';
 const input = '/quarantine-input';
@@ -13,9 +13,11 @@ const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const jobKey = /^([^_]+)_([a-f0-9]{64})$/;
 const unavailable = { state: 'unavailable' };
 
+const validRequest = (owner, id, digest) => owner === 'agent:ScriptaHubAgent/scriptahubAgent'
+    && idPattern.test(id || '') && digestPattern.test(digest || '');
+
 export async function requestScan(owner, id, digest) {
-    if (owner !== 'agent:ScriptaHubAgent/scriptahubAgent' || !idPattern.test(id || '')
-        || !digestPattern.test(digest || '')) return unavailable;
+    if (!validRequest(owner, id, digest)) return unavailable;
     const directory = path.join(jobs, id + '_' + digest);
     if (await fs.lstat(directory).catch(missing)) return scanStatus(directory, digest);
     return withStableId(jobs, owner, id, digest, undefined, async () => {
@@ -25,6 +27,14 @@ export async function requestScan(owner, id, digest) {
         });
         return scanStatus(directory, digest);
     });
+}
+
+// Only this explicit request starts a new set of attempts. Polling never does.
+export async function retryScan(owner, id, digest, { root = jobs, lock = withSessionLock } = {}) {
+    if (!validRequest(owner, id, digest)) return unavailable;
+    const directory = path.join(root, id + '_' + digest);
+    if (!await fs.lstat(directory).catch(missing)) return { ok: true };
+    return { ok: await lock(directory, () => resetExhaustedScan(directory)) === true };
 }
 
 async function scanSubmission(directory, id, digest) {

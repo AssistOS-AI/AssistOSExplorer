@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createScanIdentity, describeScanPolicy, sealScanResult, verifyScanResult } from '../lib/scan-contract.mjs';
-import { ignoreMissing, scanStatus } from './scan-queue.mjs';
+import { ignoreMissing, resetExhaustedScan, scanExhausted, scanStatus } from './scan-queue.mjs';
 import { sessionId, withSessionLock } from './intake-storage.mjs';
 
 const robo = 'agent:AchillesIDE/roboTeamAgent';
@@ -103,7 +103,8 @@ async function hasCapacity(root, caller, owner) {
 }
 
 // Admission and periodic maintenance both hold the queue root before taking job locks.
-// Only a matching terminal result and a withdrawn producer input release a reservation.
+// A withdrawn producer input releases a reservation once the job has a matching terminal
+// result or has used every attempt. Running jobs hold their lock.
 export async function reclaimSubmissions(root, input, lock = withSessionLock) {
     if (!(await fs.lstat(input).catch(ignoreMissing))?.isDirectory()) return;
     const entries = await fs.readdir(root, { withFileTypes: true });
@@ -116,12 +117,15 @@ export async function reclaimSubmissions(root, input, lock = withSessionLock) {
         if (await fs.lstat(source).catch(ignoreMissing)) continue;
         await lock(directory, async () => {
             try {
-                const result = await readJson(path.join(directory, 'result.json'));
-                if (!['passed', 'review', 'rejected'].includes(result.state)) return;
+                const result = await readJson(path.join(directory, 'result.json')).catch(ignoreMissing);
+                const exhausted = await scanExhausted(directory);
+                if (!exhausted && !['passed', 'review', 'rejected'].includes(result?.state)) return;
                 if (versioned) {
                     const { identity, caller } = await readV2Job(directory);
                     if (caller !== scripta || identity.id !== match[1] || v2Directory(root, identity) !== directory) return;
-                    verifyScanResult(identity, result);
+                    if (!exhausted) verifyScanResult(identity, result);
+                } else if (exhausted) {
+                    if (result && result.digest !== match[2]) return;
                 } else {
                     if (result.digest !== match[2] || !Array.isArray(result.findings)
                         || (result.pendingChecks !== undefined && (!Array.isArray(result.pendingChecks) || result.pendingChecks.length))
@@ -130,7 +134,7 @@ export async function reclaimSubmissions(root, input, lock = withSessionLock) {
                         : result.findings.length ? 'review' : 'passed';
                     if (result.state !== state) return;
                 }
-            } catch { return; } // A failed attempt or unreadable result is still charged.
+            } catch { return; } // An unreadable record is still charged.
             if (await fs.lstat(source).catch(ignoreMissing)) return;
             await fs.rm(directory, { recursive: true, force: true });
         });
@@ -276,7 +280,7 @@ export async function requestV2(caller, input, roots, lock = withSessionLock) {
     if (input.action === 'describe') return v2Policy();
     if (!input.identity || input.id !== input.identity.id) fail();
     const objective = caller === robo;
-    if (!objective && caller !== scripta) fail();
+    if (!objective && caller !== scripta || objective && input.action === 'retry') fail();
     const root = objective ? roots.objectives : roots.submissions;
     const directory = v2Directory(root, input.identity);
     if (input.action === 'discard') {
@@ -292,6 +296,15 @@ export async function requestV2(caller, input, roots, lock = withSessionLock) {
     const policy = v2Policy();
     if (!same([input.identity.policyId, input.identity.analysisId, input.identity.mode],
         [policy.policyId, policy.analysisId, policy.mode])) fail();
+    if (input.action === 'retry') {
+        if (!await fs.lstat(directory).catch(ignoreMissing)) return { ok: true };
+        const reset = await lock(directory, async () => {
+            const job = await readV2Job(directory);
+            if (job.caller !== caller || !same(job.identity, input.identity)) fail();
+            return resetExhaustedScan(directory);
+        });
+        return { ok: reset === true };
+    }
     if (input.action === 'prepare' && objective || input.action === 'scan' && !objective) {
         const source = objective ? { fields: input.fields, files: input.files } : await readJson(path.join(roots.input, input.id, 'input.json'));
         if (!source.fields || typeof source.fields !== 'object' || Array.isArray(source.fields)) fail();

@@ -8,10 +8,11 @@ import fs from 'node:fs/promises';
 import { importFromSibling } from '../helpers/sibling-roots.mjs';
 import { WorkflowInputGuard } from '../../roboTeamAgent/server/roboflow/inputGuard.mjs';
 import { requestV2, v2Directory, sealCore, validateContext } from '../../inputGuardAgent/tools/scan-v2.mjs';
-import { writeScanResult } from '../../inputGuardAgent/tools/scan-queue.mjs';
+import { runScanAttempt, scanStatus, writeScanResult } from '../../inputGuardAgent/tools/scan-queue.mjs';
+import { retryScan as resetSubmission } from '../../inputGuardAgent/tools/submission-scans.mjs';
 
 const hub = name => importFromSibling('ScriptaHubAgent', 'scriptahubAgent', name + '.mjs');
-const { inspectSubmission } = await hub('inputGuard-scan');
+const { inspectSubmission, retryScan } = await hub('inputGuard-scan');
 const { processQuarantine, writeQuarantineControl, decideQuarantine } = await hub('submission-quarantine');
 const { DashboardStore } = await hub('dashboard-store');
 const { sealRecord } = await hub('record-integrity');
@@ -191,4 +192,71 @@ test('the scanner and objective consumer preserve old pins and reject conflictin
     process.env.INPUT_GUARD_ANALYSIS_ID = 'b'.repeat(64);
     assert.throws(v2Policy);
     await assert.rejects(guard.objectiveIdentity({ id }));
+});
+
+test('an exhausted scan restarts on a resumed objective and on an explicit submission retry', async t => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'input-guard-exhausted-')));
+    const previous = process.env.INPUT_GUARD_ANALYSIS_ID;
+    process.env.INPUT_GUARD_ANALYSIS_ID = 'e'.repeat(64);
+    t.after(async () => {
+        if (previous === undefined) delete process.env.INPUT_GUARD_ANALYSIS_ID;
+        else process.env.INPUT_GUARD_ANALYSIS_ID = previous;
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+    const roots = { objectives: path.join(dir, 'objectives'), submissions: path.join(dir, 'submissions'), input: path.join(dir, 'input-guard-input') };
+    const lock = process.platform === 'linux' ? undefined : async (_dir, callback) => callback();
+    let directory;
+    const exhaust = async digest => {
+        for (let i = 0; i < 3; i++) await runScanAttempt(directory, async () => { throw Error('Inspector failed'); }, digest, 1 + i * 600_000);
+    };
+
+    const guard = new WorkflowInputGuard({ file: path.join(dir, 'controller.sqlite') }, (_agent, _tool, request) => {
+        if (request.identity) directory = v2Directory(roots.objectives, request.identity);
+        return requestV2('agent:AchillesIDE/roboTeamAgent', request, roots, lock);
+    });
+    const objective = await guard.quarantine('Describe the garden');
+    assert.equal((await guard.inspectObjective(objective)).state, 'pending');
+    await exhaust('unused');
+    assert.equal((await guard.inspectObjective(objective)).state, 'unavailable');
+    assert.equal((await guard.inspectObjective(objective)).state, 'unavailable');
+    assert.equal((await guard.inspectObjective(objective, { retryScan: true })).state, 'pending');
+
+    // ScriptaHub builds both requests. The scanner's published schema must accept them.
+    const { tools: [{ inputSchema }] } = JSON.parse(await fs.readFile(new URL('../../inputGuardAgent/mcp-config.json', import.meta.url), 'utf8'));
+    const caller = 'agent:ScriptaHubAgent/scriptahubAgent';
+    for (const version of [2, 1]) {
+        if (version === 1) delete process.env.INPUT_GUARD_ANALYSIS_ID;
+        const id = randomUUID();
+        const source = path.join(dir, 'submission-quarantine', id);
+        await fs.mkdir(source, { recursive: true });
+        const record = { id, owner: 'user:author', metadata: { kind: 'book-proposal', values: { description: 'A garden book' } }, files: [] };
+        let digest;
+        const actions = [];
+        const call = async request => {
+            assert.ok(inputSchema.properties.action.enum.includes(request.action));
+            assert.deepEqual(Object.keys(request).filter(key => !Object.hasOwn(inputSchema.properties, key)), []);
+            assert.equal(request.contractVersion ?? 1, version);
+            actions.push(request.action);
+            if (request.action === 'scan') ({ digest } = request);
+            if (version === 2) {
+                if (request.identity) directory = v2Directory(roots.submissions, request.identity);
+                return requestV2(caller, request, roots, lock);
+            }
+            if (request.action === 'retry') return resetSubmission(caller, request.id, request.digest, { root: roots.submissions, lock });
+            // The version 1 scan request has a fixed folder, so its job is created here.
+            assert.equal(request.action, 'scan');
+            directory = path.join(roots.submissions, `${request.id}_${request.digest}`);
+            await fs.mkdir(directory, { recursive: true });
+            return scanStatus(directory, request.digest, Date.now(), lock);
+        };
+        const scan = async () => (await inspectSubmission(source, record, call)).state;
+        assert.equal(await scan(), 'pending');
+        assert.equal(await retryScan(source, record, call), false);
+        await exhaust(digest);
+        assert.equal(await scan(), 'unavailable');
+        assert.equal(await scan(), 'unavailable');
+        assert.equal(await retryScan(source, record, call), true);
+        assert.equal(await scan(), 'pending');
+        assert.equal(actions.filter(action => action === 'retry').length, 2);
+    }
 });

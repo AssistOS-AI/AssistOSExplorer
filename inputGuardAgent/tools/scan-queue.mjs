@@ -70,6 +70,24 @@ export async function scanDue(directory, now = Date.now()) {
     return !retry || (retry.attempts < 3 && now >= retry.nextAt);
 }
 
+// Call under the per-job lock. This matches what scanStatus reports as unavailable:
+// every attempt is used and no worker can still finish the last one.
+export async function scanExhausted(directory, now = Date.now()) {
+    const result = await readScanResult(directory);
+    if (result && result.state !== 'unavailable') return false;
+    const retry = await readRetry(directory);
+    return retry?.attempts >= 3 && (retry.completed || now >= retry.nextAt);
+}
+
+// Call under the per-job lock. The attempt record goes last, so an interrupted reset
+// leaves the job exhausted and a later retry can finish it.
+export async function resetExhaustedScan(directory) {
+    if (!await scanExhausted(directory).catch(() => false)) return false;
+    await fs.rm(path.join(directory, scanResultFile), { force: true });
+    await fs.rm(path.join(directory, retryFile));
+    return true;
+}
+
 // Call under the per-job lock. Persist the attempt before executing external work.
 export async function runScanAttempt(directory, scan, digest, now) {
     const started = now ?? Date.now();

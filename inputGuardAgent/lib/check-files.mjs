@@ -67,11 +67,16 @@ function activePdf(objects) {
     }
 }
 
-async function inspectPdf(file) {
-    const password = await command('/usr/bin/qpdf', ['--requires-password', file]);
+async function inspectPdf(file, qpdf) {
+    const password = await command(qpdf, ['--requires-password', file]);
     if (password.code === 0) return rejected('password-protected');
     if (![2, 3].includes(password.code)) return review('invalid-pdf');
-    const pdf = await command('/usr/bin/qpdf', ['--json=2', '--json-key=qpdf', '--json-stream-data=none', file]);
+    const pdf = await command(qpdf, ['--json=2', '--json-key=qpdf', '--json-stream-data=none', file]).catch(error => {
+        // A listing over the output limit fails on every attempt, so report it instead of retrying.
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && error.message.startsWith('stdout ')) return null;
+        throw error;
+    });
+    if (!pdf) return review('inspection-incomplete', 'pdf-structure-limit');
     if (![0, 3].includes(pdf.code)) return review('invalid-pdf');
     const finding = activePdf(JSON.parse(pdf.stdout).qpdf);
     if (finding === 'embedded-content') return review(finding);
@@ -85,8 +90,8 @@ async function inspectWordArchive(file) {
     if (reason) return review(reason === 'embedded-content' ? reason : 'invalid-word-document');
 }
 
-export async function inspectFile(file, format) {
-    const security = format === 'pdf' ? await inspectPdf(file) : format === 'docx' ? await inspectWordArchive(file) : undefined;
+export async function inspectFile(file, format, qpdf = '/usr/bin/qpdf') {
+    const security = format === 'pdf' ? await inspectPdf(file, qpdf) : format === 'docx' ? await inspectWordArchive(file) : undefined;
     if (security) return [security];
     if (format === 'pdf') {
         const text = await readPdfText(file, checkOptions.maxBuffer);

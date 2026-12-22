@@ -142,8 +142,10 @@ test('cleanup after a policy change needs an authentic terminal result and a wit
     t.after(() => { process.env.INPUT_GUARD_ANALYSIS_ID = prior; });
     process.env.INPUT_GUARD_ANALYSIS_ID = 'c'.repeat(64);
     await rm(file);
+    await writeFile(retry, JSON.stringify({ attempts: 2, completed: true, nextAt: 0 }));
     await clean();
     await stat(retry);
+    await writeFile(retry, JSON.stringify({ attempts: 3, completed: true, nextAt: 0 }));
     await writeFile(file, JSON.stringify({ ...result, resultDigest: 'a'.repeat(64) }));
     await clean();
     await stat(retry);
