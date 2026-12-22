@@ -156,6 +156,19 @@ test('file blocker retains numerical coverage while unexplained degradation inva
     assert.ok(next.reasons.includes('coverage-degraded')); assert.equal(next.values.rss, null);
 });
 
+test('withheld file proof keeps the numbers of its agent and says nothing about another one', () => {
+    for (const [scope, marked] of [['repo/agent', true], ['repo/other', false]]) {
+        const f = fixture(); f.send({ t: 'hello', at: 0 }, true); f.snapshot(1000, [program(1)]);
+        for (const [i, at] of [360000, 370000, 380000, 390000, 405000, 415000].entries()) f.sample(at, [[1, 1, 1, i, 1048576]]);
+        f.send({ t: 'gap', at: 416000, from: 416000, to: 416000, reason: 'degraded', scope, detail: 'file proof withheld' });
+        f.sample(435000, [[1, 1, 1, 6, 1048576]]);
+        f.send({ t: 'other', at: 450000 });
+        const b = f.output.find((item) => item.at === 360000);
+        assert.equal(b.values.rss, 1, scope); assert.equal(b.reasons.includes('file-coverage-blocked'), marked, scope);
+        assert.equal(b.reasons.includes('coverage-degraded'), false, scope);
+    }
+});
+
 test('discard silently clears active and partial snapshot state', () => {
     const f = fixture(); f.send({ t: 'hello', at: 0 }, true); f.snapshot(1000, [program(1)]);
     f.send({ t: 'snapshot', at: 2000, asOf: 2, part: 1, parts: 2, scope: 'repo/agent', programs: [program(1)] });

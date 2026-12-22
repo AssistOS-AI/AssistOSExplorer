@@ -264,9 +264,11 @@ export function createFeatures({ config, onMinute, onReset, onIdentity, isKnown 
                 if (assembling && (scope === 'all' ? affected.length > 0 || !states.size && !ignoreLossFor.size : !ignoreLossFor.has(scope))) assembling = null;
             }
             else if (record.reason === 'degraded' && at > greeting && at <= now + 30_000 && at >= now - 30_000) {
-                const fileOnly = typeof record.detail === 'string' && record.detail.startsWith('file coverage blocked: ');
+                // A blocking peer costs every agent its file evidence, withheld proof only the agent it names. Neither touches the numbers.
+                const blocked = typeof record.detail === 'string' && record.detail.startsWith('file coverage blocked: ');
+                const fileOnly = blocked || record.detail === 'file proof withheld';
                 for (const original of states.values()) {
-                    if (!fileOnly && scope !== 'all' && scope !== original.agent) continue;
+                    if (!blocked && scope !== 'all' && scope !== original.agent) continue;
                     const b = bucket(touch(original.agent), at);
                     if (!fileOnly) b.invalid = true;
                     b.reasons.push(fileOnly ? 'file-coverage-blocked' : 'coverage-degraded');
