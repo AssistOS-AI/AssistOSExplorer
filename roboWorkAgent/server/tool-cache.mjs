@@ -40,7 +40,8 @@ const CODING_AGENT_PACKAGES = Object.freeze({
 });
 const AGY_MANIFEST_BASE_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests';
 // A virtual environment records absolute paths (its interpreter, script headers), so a uv generation is installed at
-// its final path under an exclusive lock instead of being renamed from staging. A lock older than this is abandoned.
+// its final path under an exclusive lock instead of being renamed from staging. A lock older than this, or older than
+// this process, is abandoned: the installation ends with the container of the service that started it.
 const IN_PLACE_LOCK_STALE_MS = 30 * 60 * 1000;
 // A standing reason for a live pass to wait is logged again this often; a change is logged at once. The lists are capped.
 const COLLECTION_REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -933,7 +934,8 @@ export class ToolCache {
         } catch (error) {
             if (error?.code !== 'EEXIST') throw error;
             const stat = await fs.stat(lock).catch(() => null);
-            if (stat && this.now() - stat.mtimeMs < IN_PLACE_LOCK_STALE_MS) throw new Error(`${name} preparation is already in progress`);
+            const abandoned = !stat || stat.mtimeMs < performance.timeOrigin || this.now() - stat.mtimeMs >= IN_PLACE_LOCK_STALE_MS;
+            if (!abandoned) throw new Error(`${name} preparation is already in progress`);
             await fs.rm(lock, { force: true });
             handle = await fs.open(lock, 'wx', 0o600);
         }

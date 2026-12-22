@@ -670,6 +670,32 @@ test('Mistral Vibe is installed by uv at its final generation path, under a lock
     assert.match(refused.message, /vibe preparation is already in progress/u);
 });
 
+test('an installation that a service restart interrupted starts again at once', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'roboteam-vibe-restart-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const installs = [];
+    const cache = new ToolCache({ root, arch: 'x64', log: () => {},
+        execFileImpl: async (command, args, options) => {
+            await fakeUvInstall(command, args, options, installs);
+            return { stdout: 'vibe 3.1.3', stderr: '' };
+        },
+        fetchImpl: async (url) => fakeUvFetch(url, '3.1.3') || { ok: false, status: 404 } });
+    const generation = toolCacheInternals.generationName({ package: 'mistral-vibe', version: '3.1.3', installer: 'uv', uv: '0.9.0', python: '3.12', arch: 'x64' });
+    const target = path.join(root, 'vibe', 'generations', generation);
+    // What a killed service leaves: a partial generation without a stamp, and its lock from before this process started.
+    await fs.mkdir(path.join(target, 'python'), { recursive: true });
+    await fs.writeFile(path.join(target, 'python', 'partial'), '');
+    await fs.writeFile(`${target}.lock`, '');
+    const before = new Date(performance.timeOrigin - 1000);
+    assert.ok(Date.now() - before.getTime() < toolCacheInternals.IN_PLACE_LOCK_STALE_MS, 'the lock is still fresh by age');
+    await fs.utimes(`${target}.lock`, before, before);
+    const vibe = await cache.prepareCodingAgent('vibe');
+    assert.equal(vibe.path, target);
+    assert.deepEqual(installs, ['mistral-vibe==3.1.3']);
+    assert.equal(await fs.stat(path.join(target, 'python', 'partial')).catch(() => null), null, 'the partial installation is replaced');
+    assert.equal(await fs.stat(`${target}.lock`).catch(() => null), null, 'the lock is released');
+});
+
 test('a uv release whose digest does not match is never unpacked', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'roboteam-uv-digest-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
