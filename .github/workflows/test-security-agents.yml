@@ -1,0 +1,136 @@
+name: Test the security agents on Linux
+
+on:
+  push:
+    paths:
+      - 'securityMonitorAgent/**'
+      - 'inputGuardAgent/**'
+      - 'roboTeamAgent/server/**'
+      - 'roboTeamAgent/tests/**'
+      - 'roboWorkAgent/server/**'
+      - 'roboWorkAgent/tests/**'
+      - 'tests/integration/scan-protocol.test.mjs'
+      - '.github/workflows/test-security-agents.yml'
+  pull_request:
+    paths:
+      - 'securityMonitorAgent/**'
+      - 'inputGuardAgent/**'
+      - 'roboTeamAgent/server/**'
+      - 'roboTeamAgent/tests/**'
+      - 'roboWorkAgent/server/**'
+      - 'roboWorkAgent/tests/**'
+      - 'tests/integration/scan-protocol.test.mjs'
+      - '.github/workflows/test-security-agents.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-security-agents-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AssistOSExplorer
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # A sibling branch of the same name wins, so changes that span both repositories are tested together.
+      - name: Choose the Ploinky branch
+        id: ploinky
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=""
+          if gh api "repos/AssistOS-AI/ploinky/branches/$BRANCH" --silent 2>/dev/null; then ref="$BRANCH"; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: AssistOS-AI/ploinky
+          ref: ${{ steps.ploinky.outputs.ref }}
+          path: ploinky
+          persist-credentials: false
+      - run: npm install --prefix ploinky --ignore-scripts --no-audit --no-fund
+      - name: Run the agent's tests
+        working-directory: AssistOSExplorer/securityMonitorAgent
+        env:
+          PLOINKY_ROOT: ${{ github.workspace }}/ploinky
+        run: node --test tests/*.test.mjs
+      - name: Run the YARA tests in the agent's own image
+        run: |
+          image="$(node -p "require('./AssistOSExplorer/securityMonitorAgent/manifest.json').container")"
+          docker run --rm --network none --user root --entrypoint node \
+            --mount "type=bind,src=$PWD,dst=/work" --workdir /work/AssistOSExplorer/securityMonitorAgent \
+            "$image" --test --test-reporter=tap tests/scannerRealYara.test.mjs | tee yara.txt
+          grep -qx '# fail 0' yara.txt && grep -qx '# skipped 0' yara.txt
+
+  input-guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Allow the sandbox's user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The image holds the scanners and dependencies. The checked-out inspector replaces the one built into it.
+      - name: Run the tests with the checked-out inspector
+        run: |
+          image="$(node -p "require('./inputGuardAgent/manifest.json').container")"
+          docker run --rm --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --entrypoint /bin/sh \
+            --mount "type=bind,src=$PWD,dst=/source,readonly" \
+            --mount "type=bind,src=$PWD/inputGuardAgent/lib,dst=/opt/input-guard/inspector,readonly" \
+            "$image" -ec '
+              mkdir /tmp/work && cp -R /source/inputGuardAgent /tmp/work/ && cd /tmp/work/inputGuardAgent
+              rm -rf node_modules && ln -s /opt/input-guard/node_modules node_modules
+              node --test --test-reporter=tap tests/*.test.mjs lib/*.test.mjs
+            ' | tee input-guard.txt
+          grep -qx '# fail 0' input-guard.txt && grep -qx '# skipped 0' input-guard.txt
+
+  roboteam:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AssistOSExplorer
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Choose the ScriptaHub branch
+        id: scriptahub
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=""
+          if gh api "repos/Axiologic/ScriptaHubAgent/branches/$BRANCH" --silent 2>/dev/null; then ref="$BRANCH"; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Axiologic/ScriptaHubAgent
+          ref: ${{ steps.scriptahub.outputs.ref }}
+          path: ScriptaHubAgent
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AssistOS-AI/AdvancedLanguageAgent
+          path: AdvancedLanguageAgent
+          persist-credentials: false
+      - name: Run the workflow, guard and schedule tests
+        working-directory: AssistOSExplorer/roboTeamAgent
+        env:
+          ACHILLES_ALA_COMMAND: ${{ github.workspace }}/AdvancedLanguageAgent/bin/ala.mjs
+        run: >-
+          node --test tests/roboflow-*.test.mjs tests/*schedule*.test.mjs tests/*guard*.test.mjs
+          ../roboWorkAgent/tests/security-opinion*.test.mjs ../tests/integration/scan-protocol.test.mjs
