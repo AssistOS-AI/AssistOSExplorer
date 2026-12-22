@@ -31,12 +31,27 @@ export function fixturePdf({ blank = false, closing = 'the closing remarks.' } =
         + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
+const mainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
+const relationshipBase = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+
+// Types maps a part name to its content type. Each relationship is [type, target, mode].
+export const contentTypes = (types = { '/word/document.xml': mainType }, defaults = '') =>
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + (defaults || '<Default Extension="xml" ContentType="application/xml"/>')
+    + Object.entries(types).map(([name, type]) => `<Override PartName="${name}" ContentType="${type}"/>`).join('') + '</Types>';
+export const relationships = (...items) => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + items.map(([type, target, mode], index) => `<Relationship Id="r${index}" Type="${type.includes(':') ? type : relationshipBase + type}" `
+        + `Target="${target}"${mode ? ` TargetMode="${mode}"` : ''}/>`).join('') + '</Relationships>';
+
 export async function officeFixture(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'input-guard-docx-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
     let counter = 0;
-    return async (members, { encrypted = false, document = xml('Bees &amp; flowers') } = {}) => {
-        const entries = [['[Content_Types].xml', '<Types/>'], ['word/document.xml', document], ...members];
+    return async (members, { encrypted = false, document = xml('Bees &amp; flowers'), types = contentTypes(),
+        rootRelationships = relationships(['officeDocument', 'word/document.xml']) } = {}) => {
+        const entries = [['[Content_Types].xml', types], ['_rels/.rels', rootRelationships], ['word/document.xml', document], ...members]
+            .filter(([, contents]) => contents !== null);
         const local = [];
         const central = [];
         let offset = 0;
