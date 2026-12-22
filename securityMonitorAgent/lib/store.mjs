@@ -275,6 +275,9 @@ function knownFrom(row) {
 
 // The fixed start of the detail of a Router gap that says files are not fingerprinted or scanned for a scope.
 export const FILE_COVERAGE_PREFIX = 'file coverage blocked: ';
+export const PROOF_WITHHELD = 'file proof withheld';
+// Two repeats may be missed before a note counts as a new episode.
+const PROOF_WITHHELD_REPEAT_MS = 90_000;
 export const FILE_COVERAGE_CLEARED_META = 'file_coverage_cleared_gap_id';
 
 export function findingFrom(row) {
@@ -591,7 +594,15 @@ export function openStore({
         listEvents: ({ agent, limit = 200 } = {}) => stmt('SELECT * FROM events WHERE (? IS NULL OR agent = ?) ORDER BY id DESC LIMIT ?').all(agent ?? null, agent ?? null, limit),
 
         // ----- gaps -----
+        // The Router says "file proof withheld" again every 30 seconds while it lasts. A repeat extends the entry of its agent, so
+        // that a long episode neither fills the table nor pushes other gaps off the status page.
         addGap(gap) {
+            if (gap.reason === 'degraded' && gap.detail === PROOF_WITHHELD && Number.isFinite(gap.from)) {
+                const extended = stmt(`UPDATE gaps SET to_at = MAX(to_at, ?), recorded_at = ? WHERE id = (SELECT id FROM gaps
+                    WHERE to_at >= ? AND from_at <= ? AND scope = ? AND reason = 'degraded' AND detail = ? ORDER BY id DESC LIMIT 1)`)
+                    .run(gap.to, gap.recordedAt, gap.from - PROOF_WITHHELD_REPEAT_MS, gap.to, gap.scope, PROOF_WITHHELD);
+                if (extended.changes) return;
+            }
             stmt('INSERT INTO gaps (epoch, seq, from_at, to_at, reason, scope, detail, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
                 .run(gap.epoch ?? null, gap.seq ?? null, gap.from ?? null, gap.to, gap.reason, gap.scope, gap.detail ?? null, gap.recordedAt);
         },
