@@ -9,7 +9,7 @@ const CONFIG_FIELDS = new Set(['codingAgent', 'models', 'efforts']);
 // Pinning it in ALA's config keeps headless runs on the same default
 // the terminal uses instead of OpenCode's internal priority, which can prefer
 // an unrelated provider model.
-export const DEFAULT_OPENCODE_MODEL = 'opencode/glm-5.3-flash-free';
+export const DEFAULT_OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free';
 
 function isRecord(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

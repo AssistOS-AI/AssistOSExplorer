@@ -70,7 +70,7 @@ test('missing actual event, wrong tab, fallback, wrong backend and rejected inpu
             } });
             fixture.state();
         }
-        if (scenario === 'fallback') fixture.state('opencode/glm-5.3-flash-free');
+        if (scenario === 'fallback') fixture.state('opencode/deepseek-v4.1-flash-free');
         if (scenario === 'backend') fixture.state(FREE_COPILOT_MODEL, 'codex');
         await assert.rejects(fixture.finish(), undefined, scenario);
         assert.equal(fixture.detached(), true);

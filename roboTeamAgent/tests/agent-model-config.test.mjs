@@ -20,7 +20,7 @@ const readConfig = (directory) => fs.readFile(configFile(directory), 'utf8').the
 test('a new OpenCode robot gets OpenCode as its agent and the default OpenCode model', async (t) => {
     const directory = await home(t);
     const created = await ensureAgentConfig(directory, { codingAgents: ['opencode'] });
-    assert.equal(created.models.opencode, 'opencode/glm-5.3-flash-free');
+    assert.equal(created.models.opencode, 'opencode/deepseek-v4.1-flash-free');
     assert.deepEqual(created, { codingAgent: 'opencode', models: { opencode: DEFAULT_OPENCODE_MODEL }, efforts: {} });
     assert.deepEqual(await readConfig(directory), created);
     // A second call is idempotent and does not rewrite the file.
@@ -38,6 +38,16 @@ test('saved models and efforts are kept; an explicit agent replaces the saved on
     assert.deepEqual(await readConfig(directory), {
         codingAgent: 'codex', models: { opencode: 'soul-gateway/chosen', codex: 'gpt-5.5' }, efforts: { codex: 'high' },
     });
+});
+
+test('a robot keeps an earlier default it has saved until Default model is chosen again', async (t) => {
+    const directory = await home(t), earlier = 'opencode/glm-5.3-flash-free';
+    await fs.mkdir(path.join(directory, '.ala'));
+    await fs.writeFile(configFile(directory), JSON.stringify({ codingAgent: 'opencode', models: { opencode: earlier }, efforts: {} }));
+    assert.equal(await ensureAgentConfig(directory, { codingAgents: ['opencode'] }), null);
+    assert.equal((await readConfig(directory)).models.opencode, earlier);
+    await ensureAgentConfig(directory, { codingAgents: ['opencode'], model: null });
+    assert.equal((await readConfig(directory)).models.opencode, DEFAULT_OPENCODE_MODEL);
 });
 
 test('a config ALA would reject is left untouched', async (t) => {

@@ -5,6 +5,7 @@ import { signIn } from '../lib/auth.mjs';
 import { smokeArtifactPath, smokeConfig } from '../lib/config.mjs';
 import { findSecretLeaks } from '../lib/security.mjs';
 import { NATIVE_FAILURE, classifySoulAttempt, createRobot, deleteRobot, hasTokenLine, openRobotShell } from '../lib/robot-terminal.mjs';
+import { DEFAULT_OPENCODE_MODEL } from '../../../roboWorkAgent/server/agent-model-config.mjs';
 
 // Proves that each coding agent a RoboTeam robot can use (Codex, OpenCode, Pi, Claude Code) starts and answers inside the
 // robot's Bubblewrap terminal sandbox, using the runtime image's own /usr. It drives the same routes as the RoboTeam "Open
@@ -21,7 +22,8 @@ const ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.SMOKE_ROBOT_CODING_
 const AGENTS = ['codex', 'opencode', 'pi', 'claude'];
 const FREE_SOUL_MODEL = 'soul-gateway/openrouter-free/nvidia/nemotron-3-ultra-550b-a55b:free';
 // OpenCode's own hosted free model needs no credential and is not local inference.
-const OPENCODE_FREE_MODEL = 'opencode/glm-5.3-flash-free';
+// The product's own default, so a default that OpenCode no longer offers fails here.
+const OPENCODE_FREE_MODEL = DEFAULT_OPENCODE_MODEL;
 const SYNTHETIC_CODEX_KEY = 'sk-e2e-synthetic-not-a-real-key-0000';
 
 // `ps` was observed failing a coding agent; the other required entries are baseline tools every robot needs. A missing
