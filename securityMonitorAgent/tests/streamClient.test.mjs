@@ -157,11 +157,10 @@ test('a 429 on the stream waits for the Router\'s own drain time before asking a
     const router = await startFakeRouter(t, { maxStreams: 0 });
     const h = harness(t, router);
     h.client.start();
-    await until(() => router.requests.filter((request) => request.method === 'GET').length >= 1);
-    assert.equal(h.client.status().state, 'throttled');
-    const first = Date.now();
-    await until(() => router.requests.filter((request) => request.method === 'GET').length >= 2);
-    assert.ok(Date.now() - first >= FAST.throttledMs - 15, `retried after ${Date.now() - first} ms`);
+    const asked = () => router.requests.filter((request) => request.method === 'GET');
+    await until(() => asked().length >= 2 && h.client.status().state === 'throttled', { label: 'a second throttled request' });
+    const waited = asked()[1].at - asked()[0].at;
+    assert.ok(waited >= FAST.throttledMs - 5, `asked again after ${waited} ms`);
     assert.equal(h.client.status().lastError.code, 'too_many_streams');
     assert.ok(h.client.status().throttledUntil !== null);
 });

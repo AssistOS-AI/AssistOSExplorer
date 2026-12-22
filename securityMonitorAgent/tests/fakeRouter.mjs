@@ -53,6 +53,7 @@ export async function startFakeRouter(t, { maxStreams = 4, onStream = null, onPo
             const url = new URL(req.url, 'http://x');
             const query = url.search;
             const entry = { method: req.method, path: url.pathname, query, body: body.toString('utf8'), assertion: req.headers['ploinky-agent-assertion'] };
+            entry.at = performance.now();
             requests.push(entry);
             let claims = null;
             try { claims = JSON.parse(Buffer.from(String(entry.assertion || ''), 'base64url').toString('utf8')); } catch { claims = null; }
