@@ -111,6 +111,10 @@ The image build needs access to Debian packages, npm, the pinned model files, an
 
 The [Dockerfile](Dockerfile) defines the OS packages and the signature stage. The [npm manifest](package.json) and [lockfile](package-lock.json) pin the JavaScript dependencies. The [model manifest](lib/classifier-models.json) pins the model revisions and files. Rebuild the signature stage and redeploy the image to refresh the antivirus definitions. Model and dependency updates are applied through an updated image.
 
+The tools in `tools/` run from the checkout, but the scanner in `lib/`, its npm packages and its models run from the image. A change to `lib/`, `package.json`, `package-lock.json` or `scripts/install-models.mjs` therefore takes effect only with a new image. The QA deployments refuse an image that was built from other versions of these files; see [Deploy Explorer QA](../docs/deploy-explorer-qa.md).
+
+Everywhere else the worker compares `lib/` and the two package files with the copies in `/opt/input-guard` when it starts. If they differ, the agent log has one line that says the image is older or newer than its source and names up to ten files. Scanning continues with the scanner in the image. Publish or pull a matching image, or update the checkout, and restart the agent. `ploinky restart` alone does not fetch a newer `runtime` image, because Ploinky pulls an image only when its tag is missing locally. The check does not cover `scripts/install-models.mjs`, which the image does not keep. [Comparison](tools/image-source.mjs)
+
 ### Why DOCX uses two libraries
 
 A DOCX file is a ZIP archive containing XML and assets. The two libraries handle different layers of that format.
@@ -119,6 +123,8 @@ A DOCX file is a ZIP archive containing XML and assets. The two libraries handle
 - **`saxes` reads the XML layer.** Input Guard uses its namespace-aware parser to extract text from the document, headers, footers, and notes for MiniLM. The parser reports malformed XML, and Input Guard rejects document type declarations during extraction.
 
 A DOCX renderer or converter would still need ZIP and XML parsing. Input Guard keeps these two focused dependencies so it can inspect the archive and extract the text without bringing a document renderer into the scan path. [DOCX inspector](lib/office-document.mjs)
+
+A DOCX is accepted only when its relationships and content types name `word/document.xml` as the single main part. Input Guard reads the text of every XML part, including properties, custom XML, field instructions, deleted text and list labels, and classifies images wherever they are stored. Imported or external content, nesting beyond 256 levels and more than 64 MiB of decompressed XML go to review. Text drawn by a font with altered glyphs is not detected.
 
 ## Upgrading an existing workspace
 
