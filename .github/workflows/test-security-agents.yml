@@ -67,7 +67,7 @@ jobs:
       - name: Run the YARA tests in the agent's own image
         run: |
           image="$(node -p "require('./AssistOSExplorer/securityMonitorAgent/manifest.json').container")"
-          docker run --rm --network none --user root --entrypoint node \
+          docker run --rm --network none --entrypoint node \
             --mount "type=bind,src=$PWD,dst=/work" --workdir /work/AssistOSExplorer/securityMonitorAgent \
             "$image" --test --test-reporter=tap tests/scannerRealYara.test.mjs | tee yara.txt
           grep -qx '# fail 0' yara.txt && grep -qx '# skipped 0' yara.txt
@@ -107,19 +107,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Choose the ScriptaHub branch
-        id: scriptahub
+      - name: Choose the sibling branches
+        id: siblings
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          ref=""
-          if gh api "repos/Axiologic/ScriptaHubAgent/branches/$BRANCH" --silent 2>/dev/null; then ref="$BRANCH"; fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          for repository in Axiologic/ScriptaHubAgent AssistOS-AI/ploinky; do
+            ref=""
+            if gh api "repos/$repository/branches/$BRANCH" --silent 2>/dev/null; then ref="$BRANCH"; fi
+            echo "${repository#*/}=$ref" >> "$GITHUB_OUTPUT"
+          done
       - uses: actions/checkout@v4
         with:
           repository: Axiologic/ScriptaHubAgent
-          ref: ${{ steps.scriptahub.outputs.ref }}
+          ref: ${{ steps.siblings.outputs.ScriptaHubAgent }}
           path: ScriptaHubAgent
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -127,10 +129,23 @@ jobs:
           repository: AssistOS-AI/AdvancedLanguageAgent
           path: AdvancedLanguageAgent
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AssistOS-AI/ploinky
+          ref: ${{ steps.siblings.outputs.ploinky }}
+          path: ploinky
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AssistOS-AI/AchillesAgentLib
+          path: AchillesAgentLib
+          persist-credentials: false
+      - run: npm install --prefix ploinky --ignore-scripts --no-audit --no-fund
       - name: Run the workflow, guard and schedule tests
         working-directory: AssistOSExplorer/roboTeamAgent
         env:
           ACHILLES_ALA_COMMAND: ${{ github.workspace }}/AdvancedLanguageAgent/bin/ala.mjs
+          PLOINKY_AGENTLIB_DIR: ${{ github.workspace }}/AchillesAgentLib
         run: >-
           node --test tests/roboflow-*.test.mjs tests/*schedule*.test.mjs tests/*guard*.test.mjs
           ../roboWorkAgent/tests/security-opinion*.test.mjs ../tests/integration/scan-protocol.test.mjs
