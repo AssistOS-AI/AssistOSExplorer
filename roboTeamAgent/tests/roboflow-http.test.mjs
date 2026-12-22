@@ -235,6 +235,8 @@ test('workflow SSE authenticates, scopes logs, sends post-commit updates and cle
     assert.equal((await fetch(f.base + route)).status, 401);
     assert.equal((await f.request('/api/roboflow/flows/flow_000000000000000000000000/events', 'user')).status, 404);
     assert.equal((await f.request(route + `?instanceId=${other.instances[0].id}`, 'user')).status, 404);
+    // The service itself keeps a listener on the store.
+    const internal = f.roboflow.store.subscribers.size;
     const controller = new AbortController();
     let reader;
     try {
@@ -257,7 +259,7 @@ test('workflow SSE authenticates, scopes logs, sends post-commit updates and cle
             } finally { clearTimeout(timeout); }
         }
         const snapshot = await next('snapshot'); assert.equal(snapshot.flow.id, flow.id);
-        assert.equal(f.roboflow.store.subscribers.size, 1);
+        assert.equal(f.roboflow.store.subscribers.size, internal + 1);
         await f.roboflow.store.update(flow.id, record => { record.instances[0].state = 'running'; });
         const changed = await next('flow'); assert.equal(changed.flow.instances[0].state, 'running');
         assert.ok(changed.flow.revision > snapshot.flow.revision);
@@ -269,8 +271,8 @@ test('workflow SSE authenticates, scopes logs, sends post-commit updates and cle
         assert.equal(await f.roboflow.getInvocationLog(flow.id, instance.id), log.chunk);
     } finally {
         controller.abort(); await reader?.cancel().catch(() => {});
-        for (let i = 0; i < 20 && f.roboflow.store.subscribers.size; i++) await new Promise(resolve => setTimeout(resolve, 10));
-        assert.equal(f.roboflow.store.subscribers.size, 0);
+        for (let i = 0; i < 20 && f.roboflow.store.subscribers.size > internal; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(f.roboflow.store.subscribers.size, internal);
     }
 });
 
