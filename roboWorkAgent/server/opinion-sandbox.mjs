@@ -3,8 +3,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { verifyClaudeLogin } from './claude-opinion-login.mjs';
 import { readPiLogin } from './pi-opinion-login.mjs';
 import { openDirectory } from './robot-paths.mjs';
+
+// Tells the resident service that the robot needs a new login. The code carries no detail about it.
+export const LOGIN_EXIT_CODE = 77;
+const loginUnusable = () => Object.assign(new Error('Unusable login'), { loginUnusable: true });
 
 const piRestrictions = ['--no-tools', '--no-mcp', '--no-extensions', '--no-skills', '--no-prompt-templates',
     '--no-context-files', '--no-session', '--offline'];
@@ -68,6 +73,15 @@ function sandbox(generation, home) {
     return args;
 }
 
+// Claude Code gets the original read-only file, Pi a projection of the selected provider.
+export async function selectLogin(agent, handle, model, destination, { now = Date.now(), descriptors } = {}) {
+    try {
+        if (agent === 'pi') return { handle, destination, data: await readPiLogin(handle, model.split('/')[0], now, descriptors) };
+        await verifyClaudeLogin(handle, now, descriptors);
+        return { handle, destination };
+    } catch { throw loginUnusable(); }
+}
+
 async function run({ agent, model, deadline, generation, binary, home, visibleHome }) {
     const base = sandbox(generation, visibleHome);
     function execute(args, login, input = false) {
@@ -105,17 +119,17 @@ async function run({ agent, model, deadline, generation, binary, home, visibleHo
     }
     checkCli(agent, await execute(['--version']), await execute(['--help']));
     const relative = agent === 'claude' ? '.claude/.credentials.json' : '.pi/agent/auth.json';
-    const directory = await openDirectory(path.join(home, path.dirname(relative)));
+    const directory = await openDirectory(path.join(home, path.dirname(relative))).catch(() => { throw loginUnusable(); });
     try {
         // O_PATH avoids opening a device or waiting on a FIFO. Never follow a final login symlink.
-        const handle = await fs.promises.open(`/proc/self/fd/${directory.fd}/${path.basename(relative)}`, 0o10000000 | fs.constants.O_NOFOLLOW);
+        const handle = await fs.promises.open(`/proc/self/fd/${directory.fd}/${path.basename(relative)}`, 0o10000000 | fs.constants.O_NOFOLLOW)
+            .catch(() => { throw loginUnusable(); });
         try {
             const stat = await handle.stat();
-            if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 1024 * 1024) throw new Error('Invalid login');
-            const login = { handle, destination: path.join(visibleHome, relative) };
+            if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 1024 * 1024) throw loginUnusable();
+            const login = await selectLogin(agent, handle, model, path.join(visibleHome, relative));
             // Pi supports fuzzy matches. Confirm the full id in the clean sandbox, without any custom provider config.
             if (agent === 'pi') {
-                login.data = await readPiLogin(handle, model.split('/')[0]);
                 const catalog = await execute(['--list-models', ...piRestrictions], login);
                 if (!catalog.split('\n').some(line => line.trim().split(/\s+/u).slice(0, 2).join('/') === model)) throw new Error('Missing model');
             }
@@ -127,5 +141,5 @@ async function run({ agent, model, deadline, generation, binary, home, visibleHo
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     try { await run(JSON.parse(process.argv[2])); }
-    catch { process.exitCode = 1; }
+    catch (error) { process.exitCode = error?.loginUnusable ? LOGIN_EXIT_CODE : 1; }
 }

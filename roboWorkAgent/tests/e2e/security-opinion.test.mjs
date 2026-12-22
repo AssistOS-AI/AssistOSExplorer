@@ -42,7 +42,8 @@ test('private native CLI sees only its selected read-only login and never the wo
         const auth = path.join(paths.home(robotId), login);
         await fs.mkdir(path.dirname(auth), { recursive: true });
         const selected = { provider: { type: 'api_key', key: 'selected-pi' } };
-        const source = agent === 'pi' ? JSON.stringify({ ...selected, hidden: { type: 'api_key', key: '!unused' } }) : 'selected-claude';
+        const source = agent === 'pi' ? JSON.stringify({ ...selected, hidden: { type: 'api_key', key: '!unused' } })
+            : JSON.stringify({ claudeAiOauth: { accessToken: 'selected-claude', refreshToken: 'synthetic', expiresAt: Date.now() + 60 * 60 * 1000 } });
         await fs.writeFile(auth, source);
         const { binPath } = await toolCache.prepareCodingAgent(agent);
         await fs.mkdir(binPath, { recursive: true });
@@ -84,10 +85,14 @@ process.stdin.on('data', chunk => data += chunk).on('end', () => {
         assert.equal(await fs.readFile(auth, 'utf8'), source);
         if (agent === 'pi') {
             await fs.writeFile(auth, JSON.stringify({ provider: { type: 'api_key', key: '!invalid' } }));
-            await assert.rejects(request(), { code: 'OPINION_UNAVAILABLE' });
+            await assert.rejects(request(), { code: 'CODING_AGENT_NOT_LOGGED_IN' });
+        }
+        if (agent === 'claude') {
+            await fs.writeFile(auth, JSON.stringify({ claudeAiOauth: { accessToken: 'selected-claude', refreshToken: 'synthetic', expiresAt: Date.now() + 60 * 1000 } }));
+            await assert.rejects(request(), { code: 'CODING_AGENT_NOT_LOGGED_IN' });
         }
         await fs.unlink(auth);
         await fs.symlink(path.join(paths.home('bob-456'), 'marker'), auth);
-        await assert.rejects(request(), { code: 'OPINION_UNAVAILABLE' });
+        await assert.rejects(request(), { code: 'CODING_AGENT_NOT_LOGGED_IN' });
     }
 });

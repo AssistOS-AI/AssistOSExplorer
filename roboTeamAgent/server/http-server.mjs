@@ -748,7 +748,10 @@ export function createRoboTeamServer(options) {
                         { timeoutMs: remaining(), noRetry: true, deadline });
                     if (remaining() <= 0 || typeof answer?.outputText !== 'string' || answer.outputText.length > 4000) throw new Error();
                     return sendJson(res, 200, { outputText: answer.outputText });
-                } catch {
+                } catch (error) {
+                    if (error.code === 'CODING_AGENT_NOT_LOGGED_IN') {
+                        return sendJson(res, 409, { error: 'The robot needs a new login', code: error.code });
+                    }
                     return sendJson(res, 400, { error: 'Security opinion unavailable' });
                 }
             }

@@ -297,6 +297,10 @@ async function main() {
 
 main().catch((error) => {
     if (operation === 'security-opinion') {
+        if (error.code === 'CODING_AGENT_NOT_LOGGED_IN') {
+            process.stdout.write(`${JSON.stringify({ error: { code: error.code, message: 'The robot needs a new login' } })}\n`);
+            return;
+        }
         process.stderr.write('Security opinion unavailable\n');
         process.exitCode = 1;
         return;

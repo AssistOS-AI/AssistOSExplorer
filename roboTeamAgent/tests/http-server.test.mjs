@@ -446,4 +446,17 @@ test('security opinion requires internal marker, a current catalog model and a l
     assert.deepEqual(calls.at(-1).input, input);
     assert.equal(calls.at(-1).tool, 'robot_security_opinion');
     assert.equal(calls.at(-1).options.noRetry, true);
+    // Only the login code is passed on, with fixed text.
+    fixture.runtimeManager.roboWork.call = async tool => {
+        if (tool === 'robot_models') return { agent: 'claude', models: [{ id: 'claude-test' }] };
+        throw Object.assign(new Error('native detail'), { code: failure });
+    };
+    let failure = 'CODING_AGENT_NOT_LOGGED_IN';
+    const login = await send(input);
+    assert.equal(login.status, 409);
+    assert.deepEqual(await login.json(), { error: 'The robot needs a new login', code: failure });
+    failure = 'OPINION_UNAVAILABLE';
+    const other = await send(input);
+    assert.equal(other.status, 400);
+    assert.deepEqual(await other.json(), { error: 'Security opinion unavailable' });
 });

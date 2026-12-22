@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LOGIN_EXIT_CODE } from './opinion-sandbox.mjs';
 import { fail, homeTarget } from './robot-paths.mjs';
 import { validateSecurityOpinion } from './security-opinion-input.mjs';
 
 const helper = fileURLToPath(new URL('./opinion-sandbox.mjs', import.meta.url));
 const unavailable = () => fail('OPINION_UNAVAILABLE', 'Security opinion unavailable', 503);
+const notLoggedIn = () => fail('CODING_AGENT_NOT_LOGGED_IN', 'The robot needs a new login', 409);
 
 // Cache preparation is shared with ordinary runs. Release this caller without cancelling their download.
 async function prepare(toolCache, agent, signal) {
@@ -66,7 +68,8 @@ export function captureOpinion(command, args, prompt, signal) {
             clearTimeout(force);
             signal.removeEventListener('abort', stop);
             const outputText = Buffer.concat(chunks).toString('utf8');
-            if (stopped || code !== 0 || !outputText || outputText.length > 4000) reject(unavailable());
+            if (!stopped && code === LOGIN_EXIT_CODE) reject(notLoggedIn());
+            else if (stopped || code !== 0 || !outputText || outputText.length > 4000) reject(unavailable());
             else resolve({ outputText });
         });
         child.stdin.end(prompt);
@@ -101,7 +104,7 @@ export class SecurityOpinions {
         });
         this.active.add(pending);
         try { return await pending; }
-        catch { throw unavailable(); }
+        catch (error) { throw error?.code === 'CODING_AGENT_NOT_LOGGED_IN' ? notLoggedIn() : unavailable(); }
         finally {
             response.off('close', abort);
             this.active.delete(pending);

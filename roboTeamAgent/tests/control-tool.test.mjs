@@ -324,6 +324,30 @@ test('robot model discovery carries its own agent grant and preserves native log
 });
 
 
+test('security opinion reports only a login failure by its code', async t => {
+    let answer;
+    const server = http.createServer((request, response) => {
+        response.writeHead(409, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(answer));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const input = { robotId: 'research-robot', agent: 'claude', model: 'claude-test', prompt: 'inspect', deadline: Date.now() + 10000 };
+    const options = { operation: 'security-opinion', tool: 'robot_security_opinion', input };
+    const caller = 'agent:AchillesIDE/securityMonitorAgent';
+    const invocation = await verifiedRobotListGrant({ sub: caller, actor: { kind: 'agent', id: caller, roles: [] } }, options.tool, input);
+    answer = { error: 'native detail', code: 'CODING_AGENT_NOT_LOGGED_IN' };
+    const login = await runRobotList(server.address().port, { invocation }, options);
+    assert.equal(login.code, 0, login.stderr);
+    assert.deepEqual(JSON.parse(login.stdout), { error: { code: 'CODING_AGENT_NOT_LOGGED_IN', message: 'The robot needs a new login' } });
+    answer = { error: 'native detail', code: 'OTHER' };
+    const other = await runRobotList(server.address().port, { invocation }, options);
+    assert.notEqual(other.code, 0);
+    assert.equal(other.stdout, '');
+    assert.doesNotMatch(other.stderr, /native detail|OTHER/);
+});
+
+
 test('security opinion only accepts the same-repository monitor acting for itself', async t => {
     let requests = 0;
     const server = http.createServer((request, response) => {
