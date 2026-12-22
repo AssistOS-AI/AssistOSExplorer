@@ -47,7 +47,7 @@ jobs:
           node-version: '24'
 
       - name: Test these workflows
-        run: node --test tests/smoke/lib/deploy-qa-product-workflows.test.mjs
+        run: node --test tests/smoke/lib/deploy-qa-product-workflows.test.mjs tests/smoke/lib/qa-input-guard-image.test.mjs
 
       - name: Validate GitHub configuration
         env:
@@ -260,6 +260,18 @@ jobs:
             printf 'SCRIPTA_DEPENDENCY_FINGERPRINT=%s\n' "$HEAD_FINGERPRINT"
           } >> "$GITHUB_ENV"
           echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Input Guard $INPUT_GUARD_REPO@$INPUT_GUARD_INDEX"
+
+      - name: Check the Input Guard image against its Explorer source
+        # The scanner runs from the image and not from the checkout, so an image built before a scanner change would keep the
+        # old one. This compares the image revision with the Explorer checkout on QA, which this workflow does not move, read-only.
+        run: |
+          set -euo pipefail
+          IMAGE="docker.io/assistos/input-guard-agent@$QA_INPUT_GUARD_INDEX"
+          if ! docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' > "$RUNNER_TEMP/qa-input-guard-image.json"; then
+            echo "::error::The Input Guard image configuration could not be read. Nothing on the QA host was changed."
+            exit 1
+          fi
+          node .github/scripts/qaInputGuardImage.mjs scriptahub "$RUNNER_TEMP/qa-input-guard-image.json"
 
       - name: Test the unpublished-source check
         run: node --test tests/smoke/lib/qa-unpublished-acceptance.test.mjs tests/smoke/lib/qa-predeploy.test.mjs tests/smoke/lib/qa-copy-manifest.test.mjs tests/smoke/lib/qa-source-inventory.test.mjs tests/smoke/lib/qa-publication.test.mjs

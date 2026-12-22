@@ -73,7 +73,7 @@ jobs:
           node-version: '24'
 
       - name: Test these workflows
-        run: node --test tests/smoke/lib/deploy-qa-ploinky-workflows.test.mjs tests/smoke/lib/deploy-qa-cache-rules.test.mjs tests/smoke/lib/deploy-qa-cache-origin.test.mjs tests/smoke/lib/deploy-qa-cache-workflows.test.mjs
+        run: node --test tests/smoke/lib/deploy-qa-ploinky-workflows.test.mjs tests/smoke/lib/deploy-qa-cache-rules.test.mjs tests/smoke/lib/deploy-qa-cache-origin.test.mjs tests/smoke/lib/deploy-qa-cache-workflows.test.mjs tests/smoke/lib/qa-input-guard-image.test.mjs
 
       - name: Validate GitHub configuration
         env:
@@ -554,6 +554,20 @@ jobs:
             printf 'SCRIPTA_DEPENDENCY_FINGERPRINT=%s\n' "$HEAD_FINGERPRINT"
           } >> "$GITHUB_ENV"
           echo "[deploy-qa-scriptahub] Resolved $BRANCH@$HEAD_COMMIT; agent image $AGENT_REPO@$AGENT_INDEX revision $AGENT_REVISION; RoboTeam $ROBOTEAM_REPO@$ROBOTEAM_INDEX; Input Guard $INPUT_GUARD_REPO@$INPUT_GUARD_INDEX"
+
+      - name: Check the Input Guard image against its Explorer source
+        # The scanner runs from the image and not from the checkout, so an image built before a scanner change would keep the
+        # old one. This compares the image revision with the published Explorer commit this run moves QA to, read-only.
+        env:
+          RESET_EXPLORER_CHECKOUT: ${{ inputs.maintenance == 'reset' }}
+        run: |
+          set -euo pipefail
+          IMAGE="docker.io/assistos/input-guard-agent@$QA_INPUT_GUARD_INDEX"
+          if ! docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' > "$RUNNER_TEMP/qa-input-guard-image.json"; then
+            echo "::error::The Input Guard image configuration could not be read. Nothing on the QA host was changed, but page caching was switched off and stays off until a deployment succeeds."
+            exit 1
+          fi
+          node .github/scripts/qaInputGuardImage.mjs full "$RUNNER_TEMP/qa-input-guard-image.json"
 
       - name: Check out Bizanso
         uses: actions/checkout@v4
@@ -1547,6 +1561,7 @@ jobs:
             # An older running Explorer can lack the manifest entry that enables the monitor.
             # Start keeps existing checkouts, so refresh that manifest before waiting for the new agent.
             if [ "$BOX_STATE" = present ] && grep -qx 'explorer running' <<< "$STATUS_STATES" && ! grep -q '^securityMonitorAgent ' <<< "$STATUS_STATES"; then
+              node .github/scripts/qaInputGuardImage.mjs update "$RUNNER_TEMP/qa-input-guard-image.json"
               ploinky_locked update repo AchillesIDE
             fi
             # `ploinky var` needs a Box, and only `start` accepts the port; a Box created by `var` would take
@@ -1889,6 +1904,8 @@ jobs:
 
           # Kept sources move forward here. The restart activates them and registers the MCP tools of newly
           # enabled agents with the Router.
+          # A running guard sees a moved checkout at once, so the branch is compared with the image again before the move.
+          node .github/scripts/qaInputGuardImage.mjs update "$RUNNER_TEMP/qa-input-guard-image.json"
           update_kept_repos
           # Check the populated registry only after all retained and copied sources have been refreshed.
           ploinky_locked profile check
@@ -1977,6 +1994,8 @@ jobs:
             echo "::error::ScriptaHub checkout did not match the selected source or its dependency fingerprint; repositories and image tags may have changed, no restart has occurred."
             exit 1
           fi
+          # The branch can still move between that comparison and the update, so the updated checkout is compared too.
+          node .github/scripts/qaInputGuardImage.mjs installed "$RUNNER_TEMP/qa-input-guard-image.json"
           qa_publication_locked restart
           wait_ready
           # Verify actual running image IDs, rather than relying on mutable local tags.

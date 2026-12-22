@@ -302,6 +302,23 @@ Unless the scope is `none`, the runner streams `git archive` into the Box with t
 
 **Input Guard.** RoboTeam declares `AchillesIDE/inputGuardAgent` as a required isolated dependency. The full QA deploy and the ScriptaHub deploy resolve the Input Guard image alongside the RoboTeam image, pull `docker.io/assistos/input-guard-agent` by digest inside the QA Box, and check the running container image after a restart. The dedicated ScriptaHub workflow requires a running Input Guard container, so use the full deploy for the first rollout. The [image publisher](https://github.com/AssistOS-AI/container-image-builds/blob/main/.github/workflows/publish-input-guard-agent-image.yml) takes the exact AssistOSExplorer source commit as input.
 
+The guard's `tools/` run from the Explorer checkout, but the scanner runs from the image. Right after resolving the image index, both deployments therefore compare the two and, when they differ, stop before anything on the QA host changes. `.github/scripts/qaInputGuardImage.mjs` reads the label `org.opencontainers.image.revision`, which must be the same 40-hex commit on `linux/amd64` and `linux/arm64` and part of the published Explorer history. It then compares the Git object ids of what the image build copies: `inputGuardAgent/lib/`, `package.json`, `package-lock.json` and `scripts/install-models.mjs`. A change to the README, `tools/` or tests needs no image.
+
+| Deployment | Explorer commit that is compared |
+| --- | --- |
+| `deploy-explorer-qa-ploinky.yml` | The published head of the branch that the Explorer checkout on QA follows, because the deploy fast-forwards the checkout to it. A reset uses `main`, and a fresh workspace the default branch. The commit of the workflow run does not matter. The branch can move during the run, so it is compared again right before the checkout moves, and the updated checkout once more before the restart. The checkout is mounted into the running guard, so after a refusal at that last point its new tools may already run with the old scanner. Do not restart QA or run the Bizanso or Ploinky update workflow until a full deployment with a matching image succeeds |
+| `deploy-explorer-qa-scriptahub.yml` | The commit of the Explorer checkout on QA, which this workflow does not move. An uncommitted edit of a scanner file also stops it. After a scanner change, run the full deploy first |
+
+The refusal names the image revision, the Explorer commit and the differing files. In the full deploy the page-cache rule is already off at that point and stays off until a deployment succeeds. The state of QA comes from the offline reader described under "Unpublished work on QA". `deploy-explorer-qa-bizanso.yml` and `update-explorer-qa-ploinky.yml` change neither the guard's source nor its image.
+
+To deploy a scanner change:
+
+1. Merge the source into the Explorer branch that QA follows.
+2. Dispatch the image publisher from the `main` branch of container-image-builds with that merged commit as `source_commit` and `promote_runtime` off. It builds a candidate and proves it natively on both platforms. Promotion rejects a candidate built from another branch.
+3. Commit the evidence of that run as `.github/qa-input-guard.json`. `inputGuardAgent/` must not change between the source commit and this one.
+4. Dispatch the publisher from `main` again with `promote_runtime` on and the commit of step 3 as `source_commit`. This moves `runtime` to the proven image.
+5. Dispatch the full deploy.
+
 **Restart policy and recovery.** After a targeted Bizanso restart the run requires the product `running`, a ready graph, the three public paths alive, the container on the pulled image and started no earlier than the copy, and then keeps polling the three paths every 15 s for 6 minutes (longer than the 5-minute Box monitor and snapshot intervals); one miss counts as lost. After any whole restart the same checks and the same 6-minute dwell run, and a miss there fails the run.
 
 | Situation | What the run does |

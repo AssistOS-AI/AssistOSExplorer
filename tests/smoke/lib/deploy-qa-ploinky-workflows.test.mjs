@@ -1371,9 +1371,10 @@ function runSlice(t, { from, to, env }) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const log = path.join(dir, 'calls');
     const script = `set -euo pipefail
-LOG='${log}'; ROUTER_PORT=8097
+LOG='${log}'; ROUTER_PORT=8097; RUNNER_TEMP='${dir}'
 qa_publication_locked() { ploinky_locked "$@"; }
 ploinky_locked() { echo "locked $*" >> "$LOG"; if [ "$*" = "update repo AchillesIDE" ]; then return "$UPDATE_STATUS"; fi; }
+node() { echo "node $1 $2" >> "$LOG"; return "\${GATE_STATUS:-0}"; }
 ploinky_read() { echo "read $*" >> "$LOG"; }
 prune_images() { echo "prune $*" >> "$LOG"; }
 require_free_disk() { echo 'disk' >> "$LOG"; }
@@ -1443,19 +1444,22 @@ const FIRST_START = { from: '          if [ "$GRAPH_UP" = false ]; then\n', to: 
 test('deploy: refresh a running Explorer without the monitor before the first start waits for it', (t) => {
     const start = ['locked --port 8097 start explorer --profile qa', 'wait_ready', 'done'];
     const update = 'locked update repo AchillesIDE';
-    for (const [box, states, updateStatus, expected] of [
-        ['present', 'explorer running', 0, [update, ...start]],
-        ['present', 'explorer running', 1, [update]],
+    // The checkout moves only after the Input Guard image has been compared with its branch.
+    const gate = 'node .github/scripts/qaInputGuardImage.mjs update';
+    for (const [box, states, updateStatus, expected, gateStatus = 0] of [
+        ['present', 'explorer running', 0, [gate, update, ...start]],
+        ['present', 'explorer running', 1, [gate, update]],
+        ['present', 'explorer running', 0, [gate], 1],
         ['present', 'explorer running\nsecurityMonitorAgent stopped', 0, start],
         ['present', '', 0, start],
         ['absent', 'explorer running', 0, start],
     ]) {
         const env = {
             BOX_STATE: box, GRAPH_UP: 'false', RESET_EXPLORER_CHECKOUT: 'false',
-            STATUS_STATES: states, UPDATE_STATUS: String(updateStatus),
+            STATUS_STATES: states, UPDATE_STATUS: String(updateStatus), GATE_STATUS: String(gateStatus),
         };
         const run = runSlice(t, { ...FIRST_START, env });
-        assert.equal(run.status, updateStatus, run.stderr);
+        assert.equal(run.status, updateStatus || gateStatus, run.stderr);
         assert.deepEqual(run.calls, expected);
     }
 });
