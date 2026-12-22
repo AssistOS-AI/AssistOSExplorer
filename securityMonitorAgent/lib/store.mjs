@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { fail } from './errors.mjs';
+import { COMMAND_RULES } from './rules.mjs';
 import { DEFAULT_SETTINGS, LIMITS, MS_DAY, MS_HOUR, POLICY_FLOOR_MAX, agentDefaults, normalizeSettings } from './settings.mjs';
 
 export const CORE_MIGRATIONS = Object.freeze([
@@ -167,13 +168,34 @@ ALTER TABLE findings ADD COLUMN context TEXT;`,
         name: 'core-008-disk-metrics-policy',
         sql: "ALTER TABLE policy_sent ADD COLUMN disk_metrics TEXT NOT NULL DEFAULT '[]';",
     }),
+    // For the rules about commands (R3, R4, R10): the identities of the commands an administrator has closed the finding with,
+    // oldest first (null for a row of an earlier version: its command is then read from its program), and the other commands
+    // seen since. `closed_at` is the time of the last closing. `resource_processes` holds every process a resource alert has
+    // counted, as long as it runs; `boot` is null when the samples carry no boot id.
+    Object.freeze({
+        name: 'core-009-finding-identities',
+        sql: `
+ALTER TABLE findings ADD COLUMN identities TEXT;
+ALTER TABLE findings ADD COLUMN commands TEXT;
+ALTER TABLE findings ADD COLUMN closed_at INTEGER;
+CREATE TABLE resource_processes (
+    pid INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    finding_id INTEGER NOT NULL,
+    boot TEXT,
+    PRIMARY KEY (pid, start, finding_id)
+) WITHOUT ROWID;`,
+    }),
 ]);
 
 const SEVERITY_RANK = `CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`;
-const EXCLUDED_RANK = `CASE excluded.severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`;
 const rankOf = (severity) => (severity === 'high' ? 3 : severity === 'medium' ? 2 : 1);
 const AI_BUDGET_DAYS = 7;
 const MAX_NOTES = 50;
+export const MAX_IDENTITIES = 32;
+// The other commands listed on a finding. The second limit keeps a full page of findings inside one answer of the socket.
+export const MAX_COMMANDS = 10;
+const MAX_COMMANDS_LENGTH = 8192;
 const MAX_NOTE_LENGTH = 2000;
 const POLICY_HISTORY = 256;
 
@@ -190,6 +212,27 @@ function parse(text, fallback = null) {
 
 function json(value) {
     return value === undefined || value === null ? null : JSON.stringify(value);
+}
+
+// The identity of a published command line, or null when it cannot be compared with another one: none was published, or Ploinky
+// cut it, and the part that differs (the digest of inline code) may be in what was cut. What Ploinky withholds is not part of
+// it, and inline code stands there as a digest whose key is new in every Router process.
+export function commandIdentity(program) {
+    const text = program?.cmd?.text;
+    if (typeof text !== 'string' || text === '' || program.cmd.truncated === true || program.signals?.overLimit === true) return null;
+    return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+const commandText = (program) => (typeof program?.cmd?.text === 'string' ? program.cmd.text : '');
+
+// Adds a command that runs beside the one an open finding shows. One that finds no room is only noted (`more`).
+function listCommand(commands, program, id, at) {
+    const text = commandText(program);
+    const known = commands.list.find((entry) => (id === null ? entry.id === null && entry.text === text : entry.id === id));
+    if (known) { known.lastAt = Math.max(known.lastAt, at); return; }
+    const length = commands.list.reduce((sum, entry) => sum + entry.text.length, 0);
+    if (commands.list.length >= MAX_COMMANDS || length + text.length > MAX_COMMANDS_LENGTH) { commands.more = true; return; }
+    commands.list.push({ id, text, firstAt: at, lastAt: at });
 }
 
 function agentFrom(row) {
@@ -255,6 +298,9 @@ export function findingFrom(row) {
         notes: parse(row.notes, []),
         stop: parse(row.stop),
         context: parse(row.context),
+        // The other commands seen since the finding was last closed; `partial` when Ploinky did not publish all of one.
+        commands: (parse(row.commands)?.list ?? []).map(({ id, text, firstAt, lastAt }) => ({ text, partial: id === null, firstAt, lastAt })),
+        moreCommands: parse(row.commands)?.more === true,
         // The occurrence a recurring finding stands for, and when it last became news (reopened or raised).
         event: row.event ?? null,
         notifyAt: row.notify_at ?? null,
@@ -421,6 +467,22 @@ export function openStore({
         return { ...usage, state: storage.state, transition };
     }
 
+    // Remembers a process of a resource alert. False when the finding has counted it: the boot id decides only when both are known.
+    function countProcess(findingId, { pid, start, boot }) {
+        const row = stmt('SELECT boot FROM resource_processes WHERE pid = ? AND start = ? AND finding_id = ?').get(pid, start, findingId);
+        if (row && (row.boot === null || boot === null || row.boot === boot)) return false;
+        stmt('INSERT OR REPLACE INTO resource_processes (pid, start, finding_id, boot) VALUES (?, ?, ?, ?)').run(pid, start, findingId, boot);
+        return true;
+    }
+
+    // Every finding the monitor opens again by itself leaves an audit row with the status it had.
+    function auditReopen(before, reason, severity, at) {
+        store.addAudit({
+            at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.auto_reopen', subject: String(before.id),
+            detail: { agent: before.agent, rule: before.rule, reason, from: before.status, previousSeverity: before.severity, severity },
+        });
+    }
+
     const store = {
         path: databaseFile,
         db,
@@ -557,36 +619,82 @@ export function openStore({
 
         // ----- findings -----
         // A repeat of the same rule for the same subject updates the count and the last time (and raises, never lowers, the
-        // severity). With `reopen` and an `event`, an event that differs from the stored one is a new occurrence: the
-        // finding is open again and shows the new facts. The same event again changes nothing but the count.
-        // With `once`, a repeat of the same event does not count either: one count per distinct event (a foreign switch list
-        // is said again by every reconnection's hello).
-        upsertFinding({ agent, rule, key, severity, title, program = null, owner = null, facts = null, context = null, event = null, reopen = false, once = false, at }) {
-            const before = stmt('SELECT severity, status FROM findings WHERE agent = ? AND rule = ? AND dedupe_key = ?').get(agent, rule, key);
-            const reopening = reopen === true && event !== null && event !== undefined;
-            // `context` may be a function: it is called only for a finding that is new, since a repeat keeps the first one.
-            const contextValue = before ? null : (typeof context === 'function' ? context() : context);
-            const raisedSql = `${EXCLUDED_RANK} > ${SEVERITY_RANK}`;
-            const extra = reopening
-                ? `, status = CASE WHEN event IS NOT excluded.event THEN 'open' ELSE status END,
-                    facts = CASE WHEN event IS NOT excluded.event THEN excluded.facts ELSE facts END,
-                    notify_at = CASE WHEN event IS NOT excluded.event OR ${raisedSql} THEN excluded.last_at ELSE notify_at END,
-                    event = excluded.event`
-                : `, notify_at = CASE WHEN ${raisedSql} THEN excluded.last_at ELSE notify_at END`;
-            const row = stmt(`INSERT INTO findings (agent, rule, dedupe_key, severity, status, title, count, first_at, last_at, program, owner, facts, context, event, notes)
-                VALUES (?, ?, ?, ?, 'open', ?, 1, ?, ?, ?, ?, ?, ?, ?, '[]')
-                ON CONFLICT(agent, rule, dedupe_key) DO UPDATE SET
-                    count = ${reopening && once ? 'CASE WHEN event IS NOT excluded.event THEN count + 1 ELSE count END' : 'count + 1'},
-                    last_at = MAX(last_at, excluded.last_at),
-                    context = COALESCE(context, excluded.context),
-                    severity = CASE WHEN ${EXCLUDED_RANK} > ${SEVERITY_RANK} THEN excluded.severity ELSE severity END${extra}
-                RETURNING id, count, severity, status`)
-                .get(agent, rule, key, severity, title, at, at, json(program), json(owner), json(facts), json(contextValue), event ?? null);
-            return {
-                id: String(row.id), created: !before, severity: row.severity, status: row.status, count: row.count,
-                raised: Boolean(before) && rankOf(row.severity) > rankOf(before.severity),
-                reopened: Boolean(before) && before.status !== 'open' && row.status === 'open',
-            };
+        // severity). A finding that an administrator closed or acknowledged is open again, audited, when
+        //   - its severity rises;
+        //   - `byCommand` is set (R3, R4, R10) and the command is not one the finding was closed with, or cannot be compared;
+        //   - `process` is set (resource alerts), it started after the closing, and the finding is not a false positive;
+        //   - `reopen` is set and `event` differs from the stored one: a new occurrence, whose facts are shown.
+        // It then shows the program that opened it. An open finding keeps the one it shows and lists the other commands beside it.
+        // With `once`, a repeat of the same event does not count (a foreign switch list is said again by every reconnection's
+        // hello). A `process` ({ pid, start, boot, startedAt }) counts once as long as it runs, and the newest is shown.
+        upsertFinding({ agent, rule, key, severity, title, program = null, owner = null, facts = null, context = null, event = null, reopen = false, once = false, byCommand = false, process = null, at }) {
+            // `context` may be a function: it is called only for a finding that is new or shows another command.
+            const contextOf = () => json(typeof context === 'function' ? context() : context);
+            return transaction(() => {
+                const before = stmt('SELECT * FROM findings WHERE agent = ? AND rule = ? AND dedupe_key = ?').get(agent, rule, key);
+                if (!before) {
+                    const row = stmt(`INSERT INTO findings (agent, rule, dedupe_key, severity, status, title, count, first_at, last_at, program, owner, facts, context, event, notes)
+                        VALUES (?, ?, ?, ?, 'open', ?, 1, ?, ?, ?, ?, ?, ?, ?, '[]') RETURNING id`)
+                        .get(agent, rule, key, severity, title, at, at, json(program), json(owner), json(facts), contextOf(), event ?? null);
+                    if (process) countProcess(row.id, process);
+                    return { id: String(row.id), created: true, severity, status: 'open', count: 1, raised: false, reopened: false };
+                }
+                const closed = before.status !== 'open';
+                const reopening = reopen === true && event !== null && event !== undefined;
+                const newEvent = reopening && before.event !== event;
+                const raised = rankOf(severity) > rankOf(before.severity);
+                const shown = byCommand ? parse(before.program) : null;
+                const command = byCommand ? commandIdentity(program) : null;
+                const newCommand = byCommand && closed && (command === null || !(parse(before.identities) ?? [commandIdentity(shown)]).includes(command));
+                const newProcess = process !== null && countProcess(before.id, process);
+                const laterProcess = newProcess && before.status !== 'false_positive' && process.startedAt > (before.closed_at ?? before.last_at);
+                const reopened = closed && (raised || newCommand || laterProcess || newEvent);
+                const showsProgram = program !== null && (newProcess || (reopened && !newEvent));
+                const otherCommand = byCommand && (command === null ? commandText(program) !== commandText(shown) : command !== commandIdentity(shown));
+                const replacesCommand = showsProgram && otherCommand;
+                let commands = before.commands;
+                if (byCommand && reopened) commands = null;
+                else if (otherCommand && !closed) {
+                    const listed = parse(before.commands) ?? { list: [], more: false };
+                    listCommand(listed, program, command, at);
+                    commands = json(listed);
+                }
+                const counts = process !== null ? newProcess : !(once && reopening && !newEvent);
+                const after = {
+                    severity: raised ? severity : before.severity, status: reopened ? 'open' : before.status, count: before.count + (counts ? 1 : 0),
+                };
+                stmt(`UPDATE findings SET severity = ?, status = ?, count = ?, last_at = MAX(last_at, ?), event = ?, notify_at = ?,
+                    program = ?, owner = ?, facts = ?, context = ?, ai = ?, commands = ? WHERE id = ?`)
+                    .run(after.severity, after.status, after.count, at, newEvent ? event : before.event,
+                        newEvent || raised || reopened ? at : before.notify_at,
+                        showsProgram ? json(program) : before.program, showsProgram ? json(owner) : before.owner,
+                        showsProgram || newEvent ? json(facts) : before.facts,
+                        // The opinion was about the command that is no longer shown.
+                        replacesCommand ? contextOf() : before.context, replacesCommand ? null : before.ai, commands, before.id);
+                if (reopened) {
+                    auditReopen(before, raised ? 'severity-raised' : newCommand ? (command === null ? 'command-not-comparable' : 'new-command')
+                        : laterProcess ? 'new-process' : 'new-event', after.severity, at);
+                }
+                return { id: String(before.id), created: false, ...after, raised, reopened };
+            });
+        },
+        // A process that has exited will not be seen over a limit again.
+        forgetProcess(pid, start) {
+            stmt('DELETE FROM resource_processes WHERE pid = ? AND start = ?').run(pid, start);
+        },
+        // After a complete snapshot: the counted processes for which `gone(agent, pid, start)` answers true.
+        forgetProcesses(gone) {
+            for (const row of stmt('SELECT p.pid, p.start, f.agent FROM resource_processes p JOIN findings f ON f.id = p.finding_id').all()) {
+                if (gone(row.agent, row.pid, row.start)) store.forgetProcess(row.pid, row.start);
+            }
+        },
+        // Whether an earlier version stored a finding for this one process (`process:<boot or epoch>:<pid>:<start>`). An epoch,
+        // which stood in for a missing boot id, is shorter than one and names nothing after a Router restart.
+        hasProcessFinding(agent, rule, { pid, start, boot }) {
+            return stmt("SELECT dedupe_key FROM findings WHERE agent = ? AND rule = ? AND dedupe_key LIKE 'process:%'").all(agent, rule).some((row) => {
+                const [, stored, ...id] = row.dedupe_key.split(':');
+                return id.join(':') === `${pid}:${start}` && (boot === null || stored === boot || stored.length < 64);
+            });
         },
         // A recurring finding whose subject is no longer present (a foreign holder missing from a hello): its event becomes
         // `absent:<at>`, so that the subject's return is a new event and reopens it. Neither the count nor the times move.
@@ -621,8 +729,21 @@ export function openStore({
             return counts;
         },
         countFindings: (status) => Number(stmt('SELECT COUNT(*) AS n FROM findings WHERE (? IS NULL OR status = ?)').get(status ?? null, status ?? null).n),
-        setFindingStatus(id, status) {
-            stmt('UPDATE findings SET status = ? WHERE id = ?').run(status, parseFindingId(id));
+        // Closing a finding of a command rule covers the command it shows and the ones it lists, and no other: the list says when
+        // there were more.
+        setFindingStatus(id, status, at = now()) {
+            transaction(() => {
+                const row = stmt('SELECT * FROM findings WHERE id = ?').get(parseFindingId(id));
+                if (!row) return;
+                stmt('UPDATE findings SET status = ? WHERE id = ?').run(status, row.id);
+                if (status === 'open') return;
+                let identities = parse(row.identities);
+                if (COMMAND_RULES.includes(row.rule)) {
+                    const seen = [commandIdentity(parse(row.program)), ...(parse(row.commands)?.list ?? []).map((entry) => entry.id)].filter(Boolean);
+                    identities = [...(identities ?? []).filter((entry) => !seen.includes(entry)), ...seen].slice(-MAX_IDENTITIES);
+                }
+                stmt('UPDATE findings SET identities = ?, closed_at = ? WHERE id = ?').run(json(identities), at, row.id);
+            });
         },
         addFindingNote(id, note) {
             const row = stmt('SELECT notes FROM findings WHERE id = ?').get(parseFindingId(id));
@@ -642,14 +763,17 @@ export function openStore({
             stmt('UPDATE findings SET severity = ? WHERE id = ?').run(severity, parseFindingId(id));
         },
         // Raise only: what a slow writer (the AI opinion) read earlier never lowers what a rule raised in between. A
-        // finding that no longer exists changes nothing. A raise makes the finding news again (`notify_at`), as a raise by a
-        // rule does, so a held finding that the AI raises to High is in the next summary. Returns whether the row exists.
+        // finding that no longer exists changes nothing. A raise makes the finding news again (`notify_at`) and opens a closed
+        // one, as a raise by a rule does. Returns whether the row exists.
         raiseFindingSeverity(id, severity, at = now()) {
-            const raises = `CASE ? WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END > ${SEVERITY_RANK}`;
-            const result = stmt(`UPDATE findings SET notify_at = CASE WHEN ${raises} THEN ? ELSE notify_at END,
-                severity = CASE WHEN ${raises} THEN ? ELSE severity END WHERE id = ?`)
-                .run(severity, at, severity, severity, parseFindingId(id));
-            return Number(result.changes) === 1;
+            return transaction(() => {
+                const before = stmt('SELECT * FROM findings WHERE id = ?').get(parseFindingId(id));
+                if (!before) return false;
+                if (rankOf(severity) <= rankOf(before.severity)) return true;
+                stmt("UPDATE findings SET severity = ?, status = 'open', notify_at = ? WHERE id = ?").run(severity, at, before.id);
+                if (before.status !== 'open') auditReopen(before, 'severity-raised', severity, at);
+                return true;
+            });
         },
         // What the notifier reads: findings by their first sighting (oldest first, so a cursor can follow), open High
         // findings of any age, the intervals without coverage, the agents that are switched off.
@@ -658,10 +782,10 @@ export function openStore({
         openHighFindings: (limit = 2000) => stmt(`SELECT * FROM findings WHERE status = 'open' AND severity = 'high' ORDER BY id LIMIT ?`).all(limit).map(findingFrom),
         activeHighFindings(agent = null) {
             const sql = agent === null
-                ? "SELECT agent, dedupe_key, program, owner FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high'"
-                : "SELECT agent, dedupe_key, program, owner FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high' AND agent = ?";
+                ? "SELECT agent, dedupe_key, program FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high'"
+                : "SELECT agent, dedupe_key, program FROM findings WHERE status IN ('open', 'acknowledged', 'dismissed') AND severity = 'high' AND agent = ?";
             const rows = agent === null ? stmt(sql).all() : stmt(sql).all(agent);
-            return rows.map((row) => ({ agent: row.agent, dedupeKey: row.dedupe_key, program: parse(row.program), owner: parse(row.owner) }));
+            return rows.map((row) => ({ agent: row.agent, dedupeKey: row.dedupe_key, program: parse(row.program) }));
         },
         reopenFalsePositiveFindings(agent, key, rules, at = now()) {
             if (!Array.isArray(rules) || !rules.length) return [];
@@ -685,17 +809,22 @@ export function openStore({
             const result = stmt('INSERT INTO ai_budget (day, calls) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET calls = calls + 1 WHERE calls < ?').run(day, limit);
             return Number(result.changes) === 1;
         },
+        // The call was refused before it reached a model.
+        releaseAiCall(day) {
+            stmt('UPDATE ai_budget SET calls = calls - 1 WHERE day = ? AND calls > 0').run(day);
+        },
         aiCallsOn: (day) => Number(stmt('SELECT COALESCE(SUM(calls), 0) AS n FROM ai_budget WHERE day = ?').get(day).n),
         // Findings whose stop request ended in "disabled" (an answer, or observed) and that were not seen running again yet.
         disabledStops() {
             return stmt(`SELECT * FROM findings WHERE stop IS NOT NULL`).all().map(findingFrom)
                 .filter((finding) => finding.stop?.outcome === 'disabled' && !finding.stop.resumedAt);
         },
-        // Stop requests whose outcome is not known (no outcome recorded, or no answer from Ploinky): the stream can settle them.
+        // Stop requests whose outcome is not known (no outcome recorded, or no answer from Ploinky): the stream can settle them,
+        // until they expire.
         unsettledStops() {
             return stmt(`SELECT * FROM findings WHERE stop IS NOT NULL`).all().map(findingFrom)
                 .filter((finding) => (finding.stop?.outcome === null || finding.stop?.outcome === undefined || finding.stop?.outcome === 'no_answer')
-                    && !finding.stop.resumedAt && Number.isFinite(Number(finding.stop.requestedAt)));
+                    && !finding.stop.resumedAt && !finding.stop.expiredAt && Number.isFinite(Number(finding.stop.requestedAt)));
         },
 
         // ----- audit -----
@@ -761,6 +890,7 @@ export function openStore({
                 // An open finding stays until somebody looks at it, whatever its age.
                 removed.findings = Number(stmt(`DELETE FROM findings WHERE status != 'open' AND last_at < ?`).run(at - retention.findingsDays * MS_DAY).changes);
                 removed.audit = Number(stmt('DELETE FROM audit WHERE at < ?').run(at - retention.auditDays * MS_DAY).changes);
+                stmt('DELETE FROM resource_processes WHERE finding_id NOT IN (SELECT id FROM findings)').run();
                 // Only the last few days of the model budget matter; the count is not part of the report.
                 stmt('DELETE FROM ai_budget WHERE day < ?').run(new Date(at - AI_BUDGET_DAYS * MS_DAY).toISOString().slice(0, 10));
             });

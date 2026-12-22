@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { normalizeFinding } from '../IDE-plugins/security-monitor/components/security-monitor-page/security-monitor-contract.js';
 import { actorForIpc } from '../lib/admin.mjs';
 import * as baseline from '../lib/baseline.mjs';
-import { LEARNABLE_RULES, LEARN_REASONS, SUGGESTABLE_RULES, aiLikelyBenign, highProgramKeys, isAiSuggested, learnPlan } from '../lib/learn.mjs';
+import { LEARNABLE_RULES, LEARN_REASONS, SUGGESTABLE_RULES, aiLikelyBenign, createHighIndex, isAiSuggested, learnPlan } from '../lib/learn.mjs';
 import { findingUpdate, publishedFinding } from '../lib/ops/findings.mjs';
 import * as rules from '../lib/rules.mjs';
 import { LIMITS } from '../lib/settings.mjs';
@@ -162,7 +162,7 @@ test('the tools answer `learn` with suggestable, scanClean and relatedHigh, and 
     const got = (await call('security_monitor_finding_get', { id: finding.id })).finding;
     assert.deepEqual([got.learn, got.dedupeKey], [{ eligible: true, suggestable: true, scanClean: false, relatedHigh: false }, finding.dedupeKey]);
     assert.deepEqual(normalizeFinding(got).learn, { eligible: true, reason: '', suggestable: true, scanClean: false, relatedHigh: false }, 'the page reads the real answer');
-    assert.deepEqual(publishedFinding({ ...finding, rule: 'R3' }).learn, { eligible: false, reason: LEARN_REASONS.RULE });
+    assert.deepEqual(publishedFinding({ ...finding, rule: 'R3' }).learn, { eligible: false, reason: LEARN_REASONS.RULE, relatedHigh: false });
     await scanClean(core);
     const afterScan = (await call('security_monitor_finding_get', { id: finding.id })).finding;
     assert.equal(afterScan.learn.scanClean, true);
@@ -332,7 +332,7 @@ test('a High resource alert on a process resolves to its program key and guards 
     const [newFinding] = core.store.listFindings({ rule: 'new-program' });
     assert.ok(memFinding && newFinding);
     assert.equal(memFinding.severity, 'high');
-    assert.ok(memFinding.dedupeKey.startsWith('process:'));
+    assert.equal(memFinding.dedupeKey, `${AGENT}|exe=path:/usr/bin/heavy|script=none`, 'one finding per program, by its paths');
     core.store.setFindingField(newFinding.id, 'ai', { status: 'ok', risk: 'low', explanation: 'Memory worker.', raised: false, previousSeverity: null, at: 1 });
     await scanClean(core);
 
@@ -387,15 +387,14 @@ test('Ploinky\'s own new program can be learned under its own key', async (t) =>
     assert.ok(core.store.getKnown('ploinky', `ploinky|exe=sha256:${SHA('b')}|script=none`));
 });
 
-test('highProgramKeys resolves process-keyed resource alerts from stored programs and live keys', () => {
+test('the High index resolves process-keyed alerts of the earlier version from stored programs and live keys', () => {
     const prog = program(9, { agent: AGENT, name: 'worker', exe: '/usr/bin/worker', fingerprint: SHA('9') });
-    const expectedKey = baseline.programKey(prog);
     const { owner, ...storedProg } = prog;
-    const keys = highProgramKeys(
+    const index = createHighIndex(
         [{ agent: AGENT, dedupeKey: 'process:boot:9:90', program: storedProg, owner }],
         baseline.programKey,
         () => [`${AGENT}|exe=sha256:${SHA('8')}|script=none`],
     );
-    assert.equal(keys.has(`${AGENT}\u0000${expectedKey}`), true);
-    assert.equal(keys.has(`${AGENT}\u0000${AGENT}|exe=sha256:${SHA('8')}|script=none`), true);
+    const has = (letter) => index.has({ agent: AGENT, dedupeKey: `${AGENT}|exe=sha256:${SHA(letter)}|script=none`, owner, program: { ...storedProg, pid: 1, exe: { path: '/usr/bin/x', fingerprint: { sha256: SHA(letter) } } } });
+    assert.deepEqual([has('9'), has('8'), has('7')], [true, true, false]);
 });

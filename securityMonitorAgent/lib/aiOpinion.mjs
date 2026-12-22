@@ -1,11 +1,13 @@
 import { aiTarget } from './aiTarget.mjs';
+import { COMMAND_RULES } from './rules.mjs';
 
 // AI second opinion (plan 4.3, D8, D9). Off until an admin selects a model. The model may raise a finding's severity and
 // attach a short explanation; it can never lower a severity or close a finding. Request-time LLM access goes through
-// achillesAgentLib only (see robotOpinion.mjs); everything else here is pure and takes its collaborators by injection.
+// achillesAgentLib only (see robotOpinion.mjs); everything else here takes its collaborators, the store included, by injection.
 
 export const AI_RISKS = Object.freeze(['low', 'medium', 'high']);
 export const AI_UNAVAILABLE_TEXT = 'AI opinion unavailable';
+export const AI_LOGIN_TEXT = `${AI_UNAVAILABLE_TEXT}: the login of the robot must be renewed. Open the robot once or sign in to its coding agent again.`;
 export const AI_UNAVAILABLE_REASONS = Object.freeze({
     NO_MODEL: 'no-model',
     INVALID_MODEL: 'invalid-model',
@@ -14,6 +16,7 @@ export const AI_UNAVAILABLE_REASONS = Object.freeze({
     ERROR: 'error',
     INVALID_ANSWER: 'invalid-answer',
     INVALID_FINDING: 'invalid-finding',
+    LOGIN: 'login-required',
 });
 
 export const DEFAULT_DAILY_BUDGET = 200;
@@ -141,7 +144,7 @@ export function applyOpinion(finding, opinion, { at = null } = {}) {
     if (!isPlain(finding)) return finding;
     const unavailable = () => ({
         ...finding,
-        ai: { status: 'unavailable', message: AI_UNAVAILABLE_TEXT, reason: Object.values(AI_UNAVAILABLE_REASONS).includes(opinion?.unavailable) ? opinion.unavailable : AI_UNAVAILABLE_REASONS.ERROR, at },
+        ai: { status: 'unavailable', message: opinion?.unavailable === AI_UNAVAILABLE_REASONS.LOGIN ? AI_LOGIN_TEXT : AI_UNAVAILABLE_TEXT, reason: Object.values(AI_UNAVAILABLE_REASONS).includes(opinion?.unavailable) ? opinion.unavailable : AI_UNAVAILABLE_REASONS.ERROR, at },
     });
     if (isPlain(opinion) && 'unavailable' in opinion) return unavailable();
     const valid = validateOpinion(opinion);
@@ -162,6 +165,24 @@ export function applyOpinion(finding, opinion, { at = null } = {}) {
     };
 }
 
+// Stores the outcome of an opinion, for the automatic, the manual and the behavior path: the raise, its audit row and the answer
+// in one transaction. The row is audited only if this save is what raised the severity (a rule may have raised it to the same
+// level while the model was thinking). Answers the stored finding, or null when the row is gone or shows another command by
+// now than the one the opinion is about.
+export function saveOpinion(store, finding, at) {
+    return store.transaction(() => {
+        const before = store.getFinding(finding.id);
+        if (!before || (COMMAND_RULES.includes(before.rule) && before.program?.cmd?.text !== finding.program?.cmd?.text)) return null;
+        store.raiseFindingSeverity(finding.id, finding.severity, at);
+        store.setFindingField(finding.id, 'ai', finding.ai ?? null);
+        const after = store.getFinding(finding.id);
+        if (after.severity !== before.severity) {
+            store.addAudit({ at, actorId: 'internal:ai', actorName: 'ai', action: 'finding.ai_raise', subject: String(finding.id), detail: { agent: before.agent, rule: before.rule, from: before.severity, to: after.severity } });
+        }
+        return after;
+    });
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Budget: the caller supplies persistence. tryReserve(day, limit) must be atomic and return true when a call may be made
 // (and counts it). The default is in memory and resets at restart.
@@ -177,6 +198,7 @@ export function createMemoryBudgetStore() {
             days.set(day, used + 1);
             return true;
         },
+        release(day) { if (days.get(day) > 0) days.set(day, days.get(day) - 1); },
         used: (day) => days.get(day) || 0,
     };
 }
@@ -202,7 +224,8 @@ export function createAiOpinion({
         if (!target) return fail(AI_UNAVAILABLE_REASONS.INVALID_MODEL);
         if (!isPlain(finding)) return fail(AI_UNAVAILABLE_REASONS.INVALID_FINDING);
 
-        try { if (!reserved) reserved = await budgetStore.tryReserve(dayKey(now()), dailyBudget); } catch { return fail(AI_UNAVAILABLE_REASONS.ERROR); }
+        const day = dayKey(now());
+        try { if (!reserved) reserved = await budgetStore.tryReserve(day, dailyBudget); } catch { return fail(AI_UNAVAILABLE_REASONS.ERROR); }
         if (!reserved) return fail(AI_UNAVAILABLE_REASONS.BUDGET);
 
         const deadline = Date.now() + timeoutMs;
@@ -218,8 +241,12 @@ export function createAiOpinion({
             if (controller.signal.aborted) return fail(AI_UNAVAILABLE_REASONS.TIMEOUT);
             const opinion = parseAnswer(answer);
             return opinion || fail(AI_UNAVAILABLE_REASONS.INVALID_ANSWER);
-        } catch {
-            return fail(controller.signal.aborted ? AI_UNAVAILABLE_REASONS.TIMEOUT : AI_UNAVAILABLE_REASONS.ERROR);
+        } catch (error) {
+            if (controller.signal.aborted) return fail(AI_UNAVAILABLE_REASONS.TIMEOUT);
+            if (error?.code !== AI_UNAVAILABLE_REASONS.LOGIN) return fail(AI_UNAVAILABLE_REASONS.ERROR);
+            // The robot refused before any model was asked, so the call is given back. A failed return only leaves it counted.
+            try { await budgetStore.release?.(day); } catch { /* stays counted */ }
+            return fail(AI_UNAVAILABLE_REASONS.LOGIN);
         } finally {
             clearTimeout(timer);
             signal?.removeEventListener('abort', abort);

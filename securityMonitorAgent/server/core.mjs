@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { assertAdministrator, identityOf } from '../lib/admin.mjs';
 import { createAchillesAdapters } from '../lib/robotOpinion.mjs';
 import { aiTarget } from '../lib/aiTarget.mjs';
-import { createAiOpinion } from '../lib/aiOpinion.mjs';
+import { createAiOpinion, saveOpinion } from '../lib/aiOpinion.mjs';
 import { fail } from '../lib/errors.mjs';
 import { IPC_ADMIN_SECRET_ENV, IPC_INTERNAL_SECRET_ENV, IPC_SOCKET_ENV, startIpcServer } from '../lib/ipc.mjs';
 import { PHASE_MIGRATIONS } from '../lib/migrations.mjs';
@@ -27,7 +27,6 @@ const log = (message) => console.error(`[security-monitor] ${message}`);
 const AI_QUEUE_LIMIT = 100;
 const automaticOpinionEligible = (finding) => finding && finding.rule !== 'behavior-anomaly' && !SCAN_ENTRY_KINDS.includes(finding.rule)
     && !(finding.rule === 'program-unverifiable' && finding.facts?.reason === 'known-path-fingerprint-unavailable');
-const AI_ACTOR = Object.freeze({ kind: 'internal', name: 'ai' });
 // Operations that never touch what the processor keeps in memory: a failure in them does not call for a rebuild of it.
 const leavesProcessorAlone = (op) => ['security_monitor_ai_models_list', 'security_monitor_ai_opinion_request'].includes(op);
 
@@ -83,7 +82,7 @@ export async function startCore({
         aiAbort = new AbortController();
     }
     const adapters = aiAdapters || createAchillesAdapters({ env });
-    const budgetStore = { tryReserve: (day, limit) => store.tryReserveAiCall(day, limit) };
+    const budgetStore = { tryReserve: (day, limit) => store.tryReserveAiCall(day, limit), release: (day) => store.releaseAiCall(day) };
     // Each request keeps the cancellation signal and budget of its own selection.
     const makeAi = (signal) => createAiOpinion({
         ...adapters, signal: signal ? AbortSignal.any([aiAbort.signal, signal]) : aiAbort.signal,
@@ -154,10 +153,7 @@ export async function startCore({
         return finding ? aiInput(finding) : null;
     };
     // Raise only, and never on a row that is gone: the opinion was asked for a while ago.
-    const saveFinding = (finding) => store.transaction(() => {
-        store.raiseFindingSeverity(finding.id, finding.severity);
-        store.setFindingField(finding.id, 'ai', finding.ai ?? null);
-    });
+    const saveFinding = (finding) => saveOpinion(store, finding, now());
 
     behaviorOpinion = createBehaviorOpinion({
         store, processor, now, getTarget: () => aiTarget(processor.settings.ai), makeAi,
@@ -180,17 +176,7 @@ export async function startCore({
         const ai = makeAi();
         const opinion = await ai.opine(finding, target);
         if (stopping || ai.signal.aborted) return;
-        const updated = ai.applyOpinion(finding, opinion, { at: now() });
-        // The save and its audit row are one transaction; the row is audited only if this save is what raised the severity (a
-        // rule may have raised it to the same level while the model was thinking).
-        store.transaction(() => {
-            const before = store.getFinding(id)?.severity;
-            saveFinding(updated);
-            const after = store.getFinding(id)?.severity;
-            if (before && after && before !== after) {
-                store.addAudit({ at: now(), actorId: `internal:${AI_ACTOR.name}`, actorName: AI_ACTOR.name, action: 'finding.ai_raise', subject: String(id), detail: { agent: finding.agent, rule: finding.rule, from: before, to: after } });
-            }
-        });
+        saveFinding(ai.applyOpinion(finding, opinion, { at: now() }));
     }
 
     function pump() {
@@ -208,8 +194,8 @@ export async function startCore({
         });
     }
 
-    // A finding that is new or whose severity went up and is still below High (plan 4.3: only unclear findings), and only
-    // when a model is selected. A repeat that changes nothing never gets here, and a High finding never costs a call.
+    // A finding that is new, was opened again or whose severity went up, and is still below High (plan 4.3: only unclear
+    // findings), and only when a model is selected. A repeat that changes nothing never gets here, and a High finding never costs a call.
     // Findings are queued once each, and the queue is bounded; what does not fit is counted.
     function scheduleOpinions(events) {
         if (stopping || !processor.settings.ai.model) return;
@@ -221,7 +207,7 @@ export async function startCore({
                 aiPending.set(event.id, event);
                 continue;
             }
-            if (!(event.created || event.raised) || aiPending.has(event.id)) continue;
+            if (!(event.created || event.raised || event.reopened) || aiPending.has(event.id)) continue;
             const finding = store.getFinding(event.id);
             if (!automaticOpinionEligible(finding) || (finding.severity !== 'medium' && finding.severity !== 'low')) continue;
             if (aiPending.size >= AI_QUEUE_LIMIT) {

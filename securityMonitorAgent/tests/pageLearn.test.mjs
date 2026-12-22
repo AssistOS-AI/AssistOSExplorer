@@ -269,6 +269,28 @@ test('relatedHigh clears benign label/suggestion and requires explicit confirmat
     assert.deepEqual(learnCalls(env), [{ id: 'f-1', action: 'learn', allowHigh: true }]);
 });
 
+test('the High finding clears while the confirmation is open: the learn button works again, and a new High asks again', async (t) => {
+    const env = setup(t, [learnable('f-1', { learn: { eligible: true, suggestable: true, scanClean: true, relatedHigh: true } })]);
+    const relatedHigh = async (value) => {
+        env.state.findings = [learnable('f-1', { learn: { eligible: true, suggestable: true, scanClean: true, relatedHigh: value } })];
+        await env.view.load({ quiet: true });
+    };
+    await env.view.load();
+    env.view.open('f-1');
+    await env.detail.byRole('learn').click();
+    assert.equal(env.detail.byRole('learn').disabled, true);
+    await relatedHigh(false);
+    assert.equal(env.detail.byRole('learn-high-warning'), null);
+    assert.equal(env.detail.byRole('learn').disabled, false);
+    await relatedHigh(true);
+    assert.equal(env.detail.byRole('learn-high-warning'), null, 'the old press does not open the new confirmation');
+    assert.equal(env.detail.byRole('learn').disabled, false);
+    await relatedHigh(false);
+    await env.detail.byRole('learn').click();
+    await flush();
+    assert.deepEqual(learnCalls(env), [{ id: 'f-1', action: 'learn' }]);
+});
+
 test('batch approval and detail learn buttons share busy guards so the same finding is not learned twice', async (t) => {
     let gate = deferred();
     const handler = async (name, args, state) => {

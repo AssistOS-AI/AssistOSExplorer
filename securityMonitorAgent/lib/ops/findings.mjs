@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { programKey } from '../baseline.mjs';
 import { fail } from '../errors.mjs';
-import { LEARN_REASONS, SUGGESTABLE_RULES, highProgramKeys, isAiSuggested, learnPlan } from '../learn.mjs';
+import { LEARN_REASONS, SUGGESTABLE_RULES, createHighIndex, isAiSuggested, learnPlan } from '../learn.mjs';
 import { SELF_AGENT } from '../settings.mjs';
 import { parseFindingId } from '../store.mjs';
 
@@ -19,7 +19,8 @@ const MAX_LIMIT = 500;
 // later re-enable of the e-mail alerts reads them), but e-mail alerts are deferred (owner decision 2026-12-11): no tool shows an
 // e-mail delivery state or the notifier's own `notifyAt`. `learn` says whether the `learn` action would accept the finding,
 // by the same check (lib/learn.mjs), whether the rule qualifies for AI suggestions, whether every fingerprinted file has a
-// clean scan under the scanner's current rules, and whether a High finding (not a false positive) exists for the program.
+// clean scan under the scanner's current rules. `relatedHigh`, whether a High finding (not a false positive) exists for the
+// program, is said of every finding: the page labels nothing as benign beside one, also where `learn` would be refused.
 export function publishedFinding(finding, { hasHigh = false, scanClean = false } = {}) {
     if (!finding || typeof finding !== 'object') return finding;
     const { email, notifyAt, ...rest } = finding;
@@ -33,19 +34,18 @@ export function publishedFinding(finding, { hasHigh = false, scanClean = false }
                 scanClean: scanClean === true,
                 relatedHigh: hasHigh === true,
             }
-            : { eligible: false, reason: plan.reason },
+            : { eligible: false, reason: plan.reason, relatedHigh: hasHigh === true },
     };
 }
 
-export function publishFindingFor(finding, ctx = {}, highKeys = null) {
+const highIndexOf = (ctx, agent = null) => createHighIndex(ctx.store.activeHighFindings(agent), programKey, ctx.processor?.liveKeyLookup?.());
+
+export function publishFindingFor(finding, ctx = {}, highs = null) {
     if (!finding || typeof finding !== 'object') return finding;
     const plan = learnPlan(finding, programKey);
-    if (!plan.eligible) return publishedFinding(finding);
-    const keys = highKeys || (ctx?.store?.activeHighFindings
-        ? highProgramKeys(ctx.store.activeHighFindings(plan.agent), programKey, ctx.processor?.liveKeysForProcess)
-        : null);
-    const hasHigh = Boolean(keys?.has(`${plan.agent}\u0000${plan.key}`));
-    const scanClean = Boolean(ctx?.scans?.isClean?.(plan.exeSha256) && (!plan.scriptSha256 || ctx.scans.isClean(plan.scriptSha256)));
+    const index = highs || (ctx?.store?.activeHighFindings ? highIndexOf(ctx, finding.agent) : null);
+    const hasHigh = Boolean(index?.has(finding));
+    const scanClean = plan.eligible && Boolean(ctx?.scans?.isClean?.(plan.exeSha256) && (!plan.scriptSha256 || ctx.scans.isClean(plan.scriptSha256)));
     return publishedFinding(finding, { hasHigh, scanClean });
 }
 
@@ -78,8 +78,8 @@ export function findingsList(args, ctx) {
     if (typeof args.agent === 'string') filter.agent = args.agent;
     if (typeof args.rule === 'string') filter.rule = args.rule.slice(0, 64);
     if (args.before !== undefined) filter.before = args.before;
-    const highKeys = highProgramKeys(ctx.store.activeHighFindings(), programKey, ctx.processor?.liveKeysForProcess);
-    const findings = ctx.store.listFindings(filter).map((item) => publishFindingFor(item, ctx, highKeys));
+    const highs = highIndexOf(ctx);
+    const findings = ctx.store.listFindings(filter).map((item) => publishFindingFor(item, ctx, highs));
     return { findings, count: findings.length };
 }
 
@@ -105,13 +105,13 @@ export function findingUpdate(args, ctx) {
     store.transaction(() => {
         switch (action) {
             case 'acknowledge':
-                store.setFindingStatus(id, 'acknowledged');
+                store.setFindingStatus(id, 'acknowledged', at);
                 break;
             case 'dismiss':
-                store.setFindingStatus(id, 'dismissed');
+                store.setFindingStatus(id, 'dismissed', at);
                 break;
             case 'false_positive':
-                store.setFindingStatus(id, 'false_positive');
+                store.setFindingStatus(id, 'false_positive', at);
                 break;
             case 'learn': {
                 // DS004 "Learning from a finding": the stored program, bound to its fingerprints, becomes a normal-list entry
@@ -121,14 +121,13 @@ export function findingUpdate(args, ctx) {
                 }
                 const plan = learnPlan(finding, programKey);
                 if (!plan.eligible) throw fail('not_learnable', LEARN_MESSAGES[plan.reason]);
-                const highKeys = highProgramKeys(store.activeHighFindings(plan.agent), programKey, ctx.processor?.liveKeysForProcess);
-                const hasHigh = highKeys.has(`${plan.agent}\u0000${plan.key}`);
+                const hasHigh = highIndexOf(ctx, plan.agent).has(finding);
                 if (hasHigh && args.allowHigh !== true) {
                     throw fail('high_finding_present', 'A High finding exists for this program. Review it first or confirm explicitly to add the program to the normal list.');
                 }
                 const scanClean = Boolean(ctx.scans?.isClean?.(plan.exeSha256) && (!plan.scriptSha256 || ctx.scans.isClean(plan.scriptSha256)));
                 const learned = ctx.processor.known.store(plan.agent, plan.key, plan.program, at);
-                store.setFindingStatus(id, 'false_positive');
+                store.setFindingStatus(id, 'false_positive', at);
                 learnedEntry = { agent: plan.agent, key: plan.key };
                 auditDetail = {
                     key: plan.key, exeSha256: plan.exeSha256, scriptSha256: plan.scriptSha256,
@@ -137,7 +136,7 @@ export function findingUpdate(args, ctx) {
                 break;
             }
             case 'reopen':
-                store.setFindingStatus(id, 'open');
+                store.setFindingStatus(id, 'open', at);
                 break;
             case 'note': {
                 const note = typeof args.note === 'string' ? args.note.trim() : '';

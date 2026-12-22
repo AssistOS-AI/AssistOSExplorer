@@ -55,28 +55,54 @@ export function isAiSuggested(finding, { hasHigh = false, scanClean = false } = 
     return finding?.status === 'open' && aiLikelyBenign(finding) && scanClean === true && hasHigh !== true;
 }
 
-// Keys of every program that has a High finding not marked as a false positive (open, acknowledged, or dismissed).
-// Per-process resource alerts (`process:...`) are resolved to program keys from their stored program and any live state.
-export function highProgramKeys(highFindings, programKey, liveKeysForProcess = null) {
-    const keys = new Set();
+// The key of a program by its paths alone, whatever its fingerprints: the subject of a resource alert, and the key a finding
+// has when it was stored before the fingerprints came.
+export function pathKey(program, programKey) {
+    const { fingerprint: _exe, ...exe } = program.exe || {};
+    const { fingerprint: _script, ...script } = program.script || {};
+    return programKey({ ...program, exe, script });
+}
+
+// Two files are the same when both fingerprints are known and equal, or when one is missing and the published paths are equal (a
+// path that is withheld in both cannot tell them apart). As names in an index: two files are the same when `highNames` of one and
+// `askNames` of the other share a name, so that no High finding has to be compared one by one.
+const pathName = (file) => `${file?.pathWithheld === true ? 'withheld' : 'path'}:${file?.path ?? ''}`;
+const highNames = (file) => (shaOf(file) ? [`sha:${shaOf(file)}`, `any:${pathName(file)}`] : [`any:${pathName(file)}`, `bare:${pathName(file)}`]);
+const askNames = (file) => (shaOf(file) ? [`sha:${shaOf(file)}`, `bare:${pathName(file)}`] : [`any:${pathName(file)}`]);
+const programNames = (program, names) => names(program.exe).flatMap((exe) => names(program.script).map((script) => `${exe}\u0000${script}`));
+
+const processOf = (program) => (Number.isSafeInteger(program?.pid) && Number.isSafeInteger(program?.start) ? `${program.pid}:${program.start}` : null);
+
+// The High findings not marked as a false positive (open, acknowledged or dismissed), to ask whether one of them is about the
+// program of a finding. A fingerprint can arrive after a finding was stored, so its key alone is not enough: a High finding of
+// the same agent is related when its key is the program's (with or without fingerprints), when its stored program has the same
+// executable and script and no known fingerprint says otherwise, when it is about the same process, or when its process, still
+// running, is now judged under the program's key. This may warn too often and must not miss one.
+export function createHighIndex(highFindings, programKey, liveKeys = null) {
+    const agents = new Map();
     for (const item of Array.isArray(highFindings) ? highFindings : []) {
         if (!isPlain(item) || typeof item.agent !== 'string' || !item.agent) continue;
-        if (typeof item.dedupeKey === 'string' && item.dedupeKey && !item.dedupeKey.startsWith('process:')) {
-            keys.add(`${item.agent}\u0000${item.dedupeKey}`);
-            continue;
-        }
-        if (typeof item.dedupeKey === 'string' && item.dedupeKey.startsWith('process:') && isPlain(item.program)) {
-            const owner = isPlain(item.owner)
-                ? item.owner
-                : { kind: item.agent === 'ploinky' ? 'ploinky' : 'agent', agent: item.agent };
-            const computed = programKey({ ...item.program, owner });
-            if (typeof computed === 'string' && computed) keys.add(`${item.agent}\u0000${computed}`);
-            if (typeof liveKeysForProcess === 'function' && Number.isSafeInteger(item.program.pid) && Number.isSafeInteger(item.program.start)) {
-                for (const liveKey of liveKeysForProcess(item.agent, item.program.pid, item.program.start) || []) {
-                    if (typeof liveKey === 'string' && liveKey) keys.add(`${item.agent}\u0000${liveKey}`);
-                }
-            }
-        }
+        let known = agents.get(item.agent);
+        if (!known) agents.set(item.agent, known = { keys: new Set(), programs: new Set(), processes: new Set() });
+        // The key of a scan finding ends with the file it is about.
+        if (typeof item.dedupeKey === 'string') known.keys.add(item.dedupeKey.replace(/\|(?:exe|script)$/, ''));
+        if (!isPlain(item.program)) continue;
+        for (const name of programNames(item.program, highNames)) known.programs.add(name);
+        const id = processOf(item.program);
+        if (!id || known.processes.has(id)) continue;
+        known.processes.add(id);
+        for (const key of liveKeys?.(item.agent, item.program.pid, item.program.start) || []) known.keys.add(key);
     }
-    return keys;
+    return {
+        has(finding) {
+            const known = agents.get(finding?.agent);
+            if (!known) return false;
+            if (typeof finding.dedupeKey === 'string' && known.keys.has(finding.dedupeKey.replace(/\|(?:exe|script)$/, ''))) return true;
+            if (!isPlain(finding.program)) return false;
+            const owner = isPlain(finding.owner) ? finding.owner : { kind: finding.agent === 'ploinky' ? 'ploinky' : 'agent', agent: finding.agent };
+            const program = { ...finding.program, owner };
+            return known.keys.has(programKey(program)) || known.keys.has(pathKey(program, programKey)) || known.processes.has(processOf(program))
+                || programNames(program, askNames).some((name) => known.programs.has(name));
+        },
+    };
 }

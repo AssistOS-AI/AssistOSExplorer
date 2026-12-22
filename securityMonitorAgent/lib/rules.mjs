@@ -33,6 +33,10 @@ const MINER_PREFIXES = Object.freeze(['xmrig', 'cpuminer']);
 // R3 schemes: the subset of the stream's fixed scheme list (commandLine.mjs KNOWN_URI_SCHEMES) that is used for mining pools.
 export const MINING_SCHEMES = Object.freeze(['stratum', 'stratum+tcp', 'stratum+ssl', 'stratum+tls', 'stratum1+tcp', 'stratum2+tcp', 'daemon+tcp']);
 
+// The rules that judge the command a program was given and not its files: the same program can run a harmless command and a
+// harmful one, so their findings follow the command (lib/store.mjs upsertFinding `byCommand`).
+export const COMMAND_RULES = Object.freeze(['R3', 'R4', 'R10']);
+
 const R6_WINDOW_MS = 300000;
 const R6_THRESHOLD_SECONDS = 240;
 const ARGUMENT_REWRITE_LIMIT = 10;

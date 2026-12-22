@@ -168,7 +168,7 @@ test('storage: a new crossing reopens the finding, a restart that finds the stor
     assert.deepEqual([again.getFinding(finding.id).status, again.getFinding(finding.id).count], ['open', 2]);
 });
 
-test('a program rule that repeats stays dismissed and only counts; reopening needs an event, which a rule finding never has', async (t) => {
+test('a program rule that repeats with the same command and severity stays dismissed and only counts; `reopen` needs an event', async (t) => {
     const { store, processor, fakes, stream } = await setup(t);
     fakes.hitsFor.set('bad', [{ rule: 'R3', severity: 'high', title: 'name', facts: {} }]);
     feed(processor, [stream.started(program(10, { name: 'bad', fingerprint: 'a'.repeat(64) }))]);

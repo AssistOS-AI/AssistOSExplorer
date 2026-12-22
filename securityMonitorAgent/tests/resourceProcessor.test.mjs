@@ -70,7 +70,7 @@ test('memory requires consecutive high observations from the first high sample',
     assert.equal(findings[0].facts.sustainSeconds, 2);
 });
 
-test('instant alerts deduplicate replay and survive restart and generation changes, but distinguish PIDs', async (t) => {
+test('instant alerts deduplicate replay and survive restart and generation changes, and count each PID', async (t) => {
     const { store, processor, make, stream } = await setup(t, { runtime: { enabled: true, threshold: 1 } });
     const first = program(30, { fingerprint: 'c'.repeat(64) });
     feed(processor, stream.snapshot([first]));
@@ -88,7 +88,8 @@ test('instant alerts deduplicate replay and survive restart and generation chang
     const other = program(31, { fingerprint: 'c'.repeat(64) });
     feed(next, stream.snapshot([changed, other]), stream.usage([sample(other, 3000, { age: 60 })]));
     findings = store.listFindings({ rule: METRICS.runtime.rule });
-    assert.equal(findings.length, 2);
+    // One finding per program since the alerts are grouped: the other process raises its count and is the one shown.
+    assert.deepEqual(findings.map((finding) => [finding.count, finding.program.pid]), [[2, 31]]);
 });
 
 test('unknown usage values do not produce alerts and partial open-file measurements are marked', async (t) => {

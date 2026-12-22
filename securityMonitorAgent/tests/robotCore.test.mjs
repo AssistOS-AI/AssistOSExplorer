@@ -99,3 +99,19 @@ test('concurrent manual and automatic opinions share the daily budget', async t 
     await core.aiIdle();
     assert.equal(calls, 1);
 });
+
+test('opinions refused for a login spend nothing of the daily budget', async t => {
+    let loggedIn = false;
+    const { core, call } = await setup(t, { ...catalog, callModel: async () => {
+        if (!loggedIn) throw Object.assign(new Error('RoboTeam request failed.'), { code: 'login-required' });
+        return JSON.stringify({ risk: 'low', explanation: 'fine' });
+    } });
+    t.after(() => core.stop());
+    await call('security_monitor_settings_update', { ai: { ...target, dailyBudget: 1 } });
+    const findings = feed(core, 3);
+    await core.aiIdle();
+    assert.deepEqual(findings.map(finding => core.store.getFinding(finding.id).ai.reason), ['login-required', 'login-required', 'login-required']);
+    loggedIn = true;
+    assert.equal((await call('security_monitor_ai_opinion_request', { id: findings[0].id })).finding.ai.risk, 'low');
+    assert.equal((await call('security_monitor_ai_opinion_request', { id: findings[1].id })).finding.ai.reason, 'budget-exhausted');
+});

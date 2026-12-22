@@ -91,9 +91,10 @@ function advance(point, before, limit) {
 export function evaluateResources({ sample, sampledAt, epoch, alerts, excluded, previous }) {
     const meta = sample[5]?.v === 1 && valid(sample[5].sampledBootMs) ? sample[5] : null;
     const time = meta?.sampledBootMs ?? sampledAt;
-    const boot = typeof meta?.bootId === 'string' && /^[a-f0-9]{16,64}$/i.test(meta.bootId) ? meta.bootId : epoch;
+    const bootId = typeof meta?.bootId === 'string' && /^[a-f0-9]{16,64}$/i.test(meta.bootId) ? meta.bootId : null;
+    const boot = bootId ?? epoch;
     const prior = previous?.boot === boot && previous?.epoch === epoch ? previous : null;
-    const state = { boot, epoch, sampledAt, metrics: {}, raised: prior?.raised || new Set() };
+    const state = { boot, bootId, ageSeconds: valid(meta?.ageSeconds) ? meta.ageSeconds : null, epoch, sampledAt, metrics: {}, raised: prior?.raised || new Set() };
     const hits = [];
     for (const key of METRIC_KEYS) {
         const limit = alerts[key];

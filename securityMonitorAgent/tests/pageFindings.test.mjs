@@ -234,10 +234,45 @@ test('no button for Explorer, UserPersisto, the monitor, Ploinky, unknown owners
     }
 });
 
+test('the other commands of a finding are shown as text, with their times and a note when some are missing', async (t) => {
+    const hostile = 'bash -c <img src=x onerror=alert(1)>';
+    const commands = [{ text: hostile, partial: false, firstAt: 1_765_449_000_000, lastAt: 1_765_449_060_000 }, { text: '', partial: true, firstAt: 1_765_449_000_000, lastAt: 1_765_449_000_000 }];
+    const env = await detailFor(t, { rule: 'R10', commands, moreCommands: true });
+    const section = env.detail.byRole('other-commands');
+    assert.match(section.textContent, /Other commands since this finding was last closed/);
+    assert.ok(section.textContent.includes(hostile));
+    assert.match(section.textContent, /2025-12-11 10:30:00 UTC/);
+    assert.match(section.textContent, /\(not published\)/);
+    assert.match(section.textContent, /incomplete/);
+    assert.match(section.textContent, /More commands ran than are listed/);
+    for (const element of env.created) for (const [, value] of element.attributes) assert.ok(!String(value).includes('onerror'));
+    assert.equal((await detailFor(t, {})).detail.byRole('other-commands'), null);
+});
+
+test('a resource alert says how to silence a program for good', async (t) => {
+    const env = await detailFor(t, { rule: 'resource-memory', facts: { metric: 'memory', value: 500, threshold: 100, unit: 'MiB' } });
+    assert.match(env.detail.textContent, /opens again when a process that started later/);
+    assert.match(env.detail.textContent, /mark it as a false positive or add an exception for this rule/);
+});
+
 test('a finding that records "outcome unknown" shows it after a reload, and offers the button again', async (t) => {
     const env = await detailFor(t, { stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: '', outcomeAt: null } });
     assert.match(env.detail.byRole('stop-state').textContent, /Stop requested 2026-12-11 10:30:00 UTC by alice; outcome unknown/);
     assert.ok(env.detail.byRole('stop-button'));
+    const expired = await detailFor(t, { stop: { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome: null, outcomeAt: null, expiredAt: 1 } });
+    assert.match(expired.detail.byRole('stop-state').textContent, /outcome unknown\. The monitor stopped waiting for it/);
+    assert.ok(expired.detail.byRole('stop-button'));
+});
+
+test('a stop of an earlier instance does not take the button from a finding that opened again for another one', async (t) => {
+    for (const outcome of ['disabled', 'stale_target', 'instance_not_found']) {
+        const stop = { requestedAt: '2026-12-11T10:30:00Z', requestedBy: 'alice', outcome, outcomeAt: '2026-12-11T10:30:02Z', target: finding().owner };
+        const same = await detailFor(t, { stop });
+        assert.equal(same.detail.byRole('stop-button'), null, outcome);
+        const other = await detailFor(t, { stop, owner: { ...finding().owner, instance: 'inst-2' } });
+        assert.ok(other.detail.byRole('stop-button'), outcome);
+        assert.ok(other.detail.byRole('stop-state'), 'the earlier stop stays readable');
+    }
 });
 
 test('a finding already disabled, or recorded as about an earlier instance, offers no second press', async (t) => {

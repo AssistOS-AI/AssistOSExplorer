@@ -43,7 +43,8 @@ function resourceMeasurement({ facts, program }) {
     }
     if (facts.partial) details.push('Only part of the measurement was available.');
     return el('section', { className: 'sm-rule-reason' },
-        el('h3', { text: 'Resource measurement' }), el('p', { text: details.join(' ') }));
+        el('h3', { text: 'Resource measurement' }), el('p', { text: details.join(' ') }),
+        el('p', { className: 'sm-hint', text: 'This finding covers every process of the program. After you acknowledge or dismiss it, it opens again when a process that started later goes over the limit. To silence a program that keeps restarting, mark it as a false positive or add an exception for this rule on the Agents tab.' }));
 }
 
 function role(root, name) {
@@ -385,6 +386,8 @@ export class SecurityMonitorFindings {
             clear(this.detail);
             return;
         }
+        // The High finding is gone: the confirmation it asked for goes with it.
+        if (this.learnConfirmId === finding.id && !(finding.learn.eligible && finding.learn.relatedHigh)) this.learnConfirmId = null;
         const flow = this.flows.get(finding.id);
         const signature = JSON.stringify([finding, flow?.state, flow?.message, this.busy.has(finding.id), this.approving, this.learnConfirmId === finding.id]);
         // A refresh that changed nothing leaves the detail, and a note being typed, alone.
@@ -397,6 +400,7 @@ export class SecurityMonitorFindings {
             this.overview(finding),
             this.behaviorSection(finding),
             this.commandSection(finding.program.cmd),
+            this.otherCommandsSection(finding),
             this.programSection(finding),
             this.runtimeSection(finding),
             this.resultSection('Scan results', 'scan', finding.scan, 'No scan result for this finding.', scanIdFacts),
@@ -520,6 +524,19 @@ export class SecurityMonitorFindings {
                 ? el('p', { className: 'sm-hint', text: `${cmd.truncated ? 'Shortened by Ploinky. ' : ''}${cmd.rawLength !== null ? `Original length ${cmd.rawLength} characters.` : ''}${cmd.args !== null ? ` ${cmd.args} words.` : ''}` })
                 : null,
             el('pre', { className: 'sm-code', text: cmd.text || '(not available)', data: { role: 'command-line' } }));
+    }
+
+    // What else ran under this finding: closing it covers these commands too, so they are shown whole.
+    otherCommandsSection(finding) {
+        if (!finding.commands.length && !finding.moreCommands) return null;
+        return el('section', { className: 'sm-section sm-command', data: { section: 'commands', role: 'other-commands' } },
+            el('h3', { text: 'Other commands since this finding was last closed' }),
+            el('p', { className: 'sm-hint', text: 'Closing or acknowledging this finding covers the command above and the complete ones listed here.' }),
+            finding.commands.map((entry) => [
+                el('p', { className: 'sm-sub', text: `First seen ${formatTime(entry.firstAt)}, last seen ${formatTime(entry.lastAt)}.${entry.partial ? ' Ploinky published it incomplete, so it opens this finding again each time it runs.' : ''}` }),
+                el('pre', { className: 'sm-code', text: entry.text || '(not published)' }),
+            ]).flat(),
+            finding.moreCommands ? el('p', { className: 'sm-warn', text: 'More commands ran than are listed. One that is not listed opens this finding again when it runs after you close it.' }) : null);
     }
 
     resultSection(title, key, value, emptyText, describe = describeFacts) {
@@ -763,7 +780,10 @@ export class SecurityMonitorFindings {
         const state = stopState(finding);
         const flow = this.flows.get(finding.id);
         if (state.state === 'unknown') {
-            section.append(el('p', { className: 'sm-warn', data: { role: 'stop-state' }, text: `Stop requested ${formatTime(finding.stop.requestedAt)}${finding.stop.requestedBy ? ` by ${finding.stop.requestedBy}` : ''}; outcome unknown. The monitor settles it from what it observes, and Ploinky's lifecycle log is the authoritative record.` }));
+            const next = finding.stop.expiredAt
+                ? 'The monitor stopped waiting for it. Check the agent in the Marketplace before pressing again; Ploinky\'s lifecycle log is the authoritative record.'
+                : 'The monitor settles it from what it observes, and Ploinky\'s lifecycle log is the authoritative record.';
+            section.append(el('p', { className: 'sm-warn', data: { role: 'stop-state' }, text: `Stop requested ${formatTime(finding.stop.requestedAt)}${finding.stop.requestedBy ? ` by ${finding.stop.requestedBy}` : ''}; outcome unknown. ${next}` }));
         } else if (state.state === 'disabled' && finding.stop.observed) {
             // The outcome was not known; the monitor saw the instance named in the request gone.
             section.append(el('p', { className: 'sm-ok', data: { role: 'stop-state' }, text: `Disabled (observed) ${formatTime(finding.stop.outcomeAt)}: the monitor saw the agent instance named in the stop request gone${finding.stop.requestedBy ? `; stop requested by ${finding.stop.requestedBy}` : ''}.` }));
@@ -779,7 +799,9 @@ export class SecurityMonitorFindings {
             section.append(el('p', { className: 'sm-hint', data: { role: 'stop-reason' }, text: eligibility.reason }));
             return section;
         }
-        if (state.state === 'disabled' || (state.state === 'recorded' && [STOP_OUTCOMES.staleTarget, STOP_OUTCOMES.instanceGone].includes(state.outcome))) return section;
+        // A finding that opened again can be about a newer instance than the one that was stopped: that one can be stopped too.
+        const settled = !finding.stop?.instance || finding.stop.instance === finding.owner.instance;
+        if (settled && (state.state === 'disabled' || (state.state === 'recorded' && [STOP_OUTCOMES.staleTarget, STOP_OUTCOMES.instanceGone].includes(state.outcome)))) return section;
         // Only a section that still offers the button, its confirmation or its progress is drawn as a danger area.
         section.className = 'sm-section sm-stop sm-stop-available';
         if (flow?.state === 'confirm') {

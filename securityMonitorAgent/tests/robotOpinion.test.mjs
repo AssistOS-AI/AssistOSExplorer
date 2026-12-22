@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createAiOpinion } from '../lib/aiOpinion.mjs';
 import { createAchillesAdapters } from '../lib/robotOpinion.mjs';
 
 function harness(responses) {
@@ -63,6 +64,24 @@ test('opinion custom invoker forwards only selected target and prompt', async ()
     assert.equal(h.calls[0].tool, 'robot_security_opinion');
     assert.ok(h.calls[0].options.timeoutMs > 0);
     assert.equal(h.closed(), 1);
+});
+
+test('a robot whose login must be renewed answers with its own reason, through the opinion call', async () => {
+    const h = harness({ robot_security_opinion: { isError: true, error: { code: 'CODING_AGENT_NOT_LOGGED_IN' } } });
+    const used = [];
+    const ai = createAiOpinion({ ...h.adapters, budgetStore: { tryReserve: (day) => { used.push(['reserve', day]); return true; }, release: (day) => { used.push(['release', day]); } }, now: () => Date.parse('2026-12-22T10:00:00Z') });
+    const finding = { id: '1', rule: 'R4', severity: 'medium', status: 'open', program: {} };
+    const opinion = await ai.opine(finding, { robotId: 'robot-123', codingAgent: 'claude', model: 'sonnet' });
+    assert.deepEqual(opinion, { unavailable: 'login-required' });
+    assert.deepEqual(used, [['reserve', '2026-12-22'], ['release', '2026-12-22']]);
+    const stored = ai.applyOpinion(finding, opinion, { at: 5 });
+    assert.deepEqual([stored.severity, stored.ai.status, stored.ai.reason], ['medium', 'unavailable', 'login-required']);
+    assert.match(stored.ai.message, /login of the robot must be renewed\. Open the robot once or sign in/);
+    // Any other failure keeps its call counted: the model may have been asked.
+    used.length = 0;
+    const broken = createAiOpinion({ ...harness({ robot_security_opinion: { isError: true } }).adapters, budgetStore: { tryReserve: () => true, release: () => used.push('release') } });
+    assert.deepEqual(await broken.opine(finding, { robotId: 'robot-123', codingAgent: 'claude', model: 'sonnet' }), { unavailable: 'error' });
+    assert.deepEqual(used, []);
 });
 
 test('adapter closes client on errors and refuses expired requests after import', async () => {

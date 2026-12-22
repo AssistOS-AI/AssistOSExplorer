@@ -106,11 +106,15 @@ function normalizeStop(raw) {
     return {
         requestedAt: raw.requestedAt ?? null,
         requestedBy: text(raw.requestedBy),
+        // The instance the request named; empty for a request of an earlier version.
+        instance: text(object(raw.target).instance),
         outcome: text(raw.outcome),
         outcomeAt: raw.outcomeAt ?? null,
         // Set when the monitor settled an unknown outcome from what the stream showed (`new-instance`, `no-programs`,
         // `same-instance`); empty for an outcome the page recorded from Ploinky's answer.
         observed: text(raw.observed),
+        // When the monitor stopped waiting for an outcome that never came.
+        expiredAt: raw.expiredAt ?? null,
     };
 }
 
@@ -171,6 +175,9 @@ export function normalizeFinding(raw) {
             imageRef: text(owner.imageRef),
             canary: owner.canary === true,
         },
+        // The other commands seen since the finding was last closed (R3, R4, R10).
+        commands: list(finding.commands).slice(0, 10).map((entry) => ({ text: text(entry?.text), partial: entry?.partial === true, firstAt: entry?.firstAt ?? null, lastAt: entry?.lastAt ?? null })),
+        moreCommands: finding.moreCommands === true,
         // Shown generically (see describeFacts in the model): the tools decide their shape.
         scan: finding.scan ?? null,
         ai: finding.ai ?? null,

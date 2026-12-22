@@ -1,5 +1,5 @@
 import { publishedFinding } from '../ops/findings.mjs';
-import { AI_UNAVAILABLE_REASONS } from '../aiOpinion.mjs';
+import { AI_UNAVAILABLE_REASONS, saveOpinion } from '../aiOpinion.mjs';
 
 // Claims and the shared budget are reserved together, before the adapter can send anything.
 export function createBehaviorOpinion({ store, processor, now, getTarget, makeAi, pending = () => false, audit = () => {} }) {
@@ -54,13 +54,7 @@ export function createBehaviorOpinion({ store, processor, now, getTarget, makeAi
                 || current.episode.revision !== admitted.episode.revision || current.episode.state !== admitted.episode.state
                 || current.episode.reviewRequired !== admitted.episode.reviewRequired || current.finding.status !== admitted.finding.status
                 || JSON.stringify(getTarget()) !== JSON.stringify(target)) return;
-            const updated = ai.applyOpinion(current.finding, opinion, { at: now() });
-            store.raiseFindingSeverity(id, updated.severity);
-            store.setFindingField(id, 'ai', updated.ai ?? null);
-            if (current.finding.severity !== updated.severity) {
-                store.addAudit({ at: now(), actorId: 'internal:ai', actorName: 'ai', action: 'finding.ai_raise', subject: String(id), detail: { agent: current.finding.agent, rule: current.finding.rule, from: current.finding.severity, to: updated.severity } });
-            }
-            saved = store.getFinding(id);
+            saved = saveOpinion(store, ai.applyOpinion(current.finding, opinion, { at: now() }), now());
         });
         return saved ? { ok: !('unavailable' in opinion), finding: publishedFinding(saved) } : { ok: false, unavailable: AI_UNAVAILABLE_REASONS.ERROR };
     }

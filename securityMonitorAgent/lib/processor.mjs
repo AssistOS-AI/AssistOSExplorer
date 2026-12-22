@@ -10,14 +10,21 @@
 // counters and the stored times use one time base, so a replay or a recorded day behaves as the live stream would.
 import { MS_HOUR, MS_MINUTE, LIMITS, QUALIFIED_AGENT, SELF_AGENT } from './settings.mjs';
 import { fail } from './errors.mjs';
+import { pathKey } from './learn.mjs';
 import { METRICS, METRIC_KEYS, evaluateResources, summarizeCoverage } from './resourceAlerts.mjs';
-import { FILE_COVERAGE_CLEARED_META } from './store.mjs';
+import { COMMAND_RULES } from './rules.mjs';
+import { FILE_COVERAGE_CLEARED_META, commandIdentity } from './store.mjs';
 import { createBehavior } from './behavior/coordinator.mjs';
 import { samePolicyLists } from './streamClient.mjs';
 
 export const SETTLE_MS = 5000;
 // An agent stopped through the stop button may still show programs while its container goes down.
 export const STOP_GRACE_MS = 60_000;
+// A stop request whose outcome never came is settled from what the stream shows for this long. Ploinky's disable waits up to
+// 10 minutes for a busy workspace and one more for the network lock before it removes the container; what happens to the agent
+// after that is no evidence that the request was ever sent. A disable that has to queue again can take longer: its outcome then
+// stays unknown here unless Ploinky's answer arrives.
+export const STOP_PENDING_MS = 15 * MS_MINUTE;
 const MAX_LIVE_PROGRAMS = 50_000;
 // Programs judged known by path that are gone (exited or retired) while the answer for their executable is still to come.
 export const MAX_PROVISIONAL = 10_000;
@@ -106,8 +113,8 @@ export function createProcessor({
     onPolicyEcho = () => {},
     behaviorRelease = {},
     onBehaviorInvalidated = () => {},
-    // Called after a batch (or a settle pass) has been committed, with the program findings that are new or whose severity
-    // was raised: `[{ id, agent, rule, created, raised }]`. Nothing here may block or fail the record path.
+    // Called after a batch (or a settle pass) has been committed, with the program findings that are new, were raised or were
+    // opened again: `[{ id, agent, rule, created, raised, reopened }]`. Nothing here may block or fail the record path.
     onFindings = () => {},
     // The scanner's coordinator (lib/scanner/coordinator.mjs, `scansFor`). `scans.request(...)` is synchronous and does no I/O.
     scans = null,
@@ -324,7 +331,8 @@ export function createProcessor({
 
     // A stop without a known outcome becomes "disabled (observed)" when the stream shows that the instance it named is gone
     // (a new instance of the agent, or no program of it left), and "not disabled (observed)" when the first complete snapshot
-    // after a gap still lists that instance past the grace time. Audited like the AI's raise.
+    // after a gap still lists that instance past the grace time. Audited like the AI's raise. Past STOP_PENDING_MS nothing is
+    // concluded any more (expireStops).
     //
     // A stop whose target the monitor already saw gone when the request was recorded (item.absentAtRequest) proves nothing
     // by that absence: Ploinky refuses such a request as stale, so the observation settles it as stale_target. It is not
@@ -355,6 +363,23 @@ export function createProcessor({
             if (at >= item.requestedAt && test(item)) { settleStop(agent, item, observed, at, outcome); settled += 1; }
         }
         return settled;
+    }
+
+    // On the time of the records, like every other decision: a request whose wait is over keeps its unknown outcome. Ploinky's own
+    // late answer to it, which the page records, still counts.
+    function expireStops(at) {
+        for (const [agent, items] of [...unsettled]) {
+            const due = items.filter((item) => at - item.requestedAt > STOP_PENDING_MS);
+            if (!due.length) continue;
+            const rest = items.filter((item) => !due.includes(item));
+            if (rest.length) unsettled.set(agent, rest); else unsettled.delete(agent);
+            for (const item of due) {
+                const stop = store.getFinding(item.id)?.stop;
+                if (!stop || stop.requestId !== item.requestId) continue;
+                store.setFindingStop(item.id, { ...stop, expiredAt: at });
+                store.addAudit({ at, actorId: 'internal:monitor', actorName: 'monitor', action: 'finding.stop_expired', subject: String(item.id), detail: { agent, requestId: item.requestId ?? null, outcome: stop.outcome ?? null } });
+            }
+        }
     }
 
     function instanceLive(agent, instance) {
@@ -517,21 +542,23 @@ export function createProcessor({
         };
     }
 
-    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }], occurrence = null) {
+    function raise(entry, rule, severity, title, facts, at, key = entry.key, matched = [{ rule, severity, title }], process = null) {
         const result = store.upsertFinding({
-            agent: entry.agent, rule, key, severity, title,
-            ...(occurrence ? { event: occurrence, once: true, reopen: true } : {}),
+            agent: entry.agent, rule, key, severity, title, process, byCommand: COMMAND_RULES.includes(rule),
             program: findingProgram(entry.program), owner: findingOwner(entry.program.owner), facts,
-            // Worked out only for a finding that is new: a repeat keeps the first one.
+            // Worked out only for a finding that is new or shows another command: a repeat keeps the first one.
             context: () => contextFor(entry, matched, facts), at,
         });
         if (entry.findingIds) entry.findingIds.add(Number(result.id));
         // A finding raised after the program was judged and its file scanned (deleted while it ran, sustained CPU, rewritten
         // arguments) still needs its copy of the file: the scanner fetches it again if it has none.
         if (entry.scansRequested && !entry.deferScans) requestScans(entry, at);
-        if (result.created || result.raised) {
+        if (result.created || result.raised || result.reopened) {
             const known = emitted.get(result.id);
-            emitted.set(result.id, { id: result.id, agent: entry.agent, rule, created: result.created || known?.created === true, raised: result.raised || known?.raised === true });
+            emitted.set(result.id, {
+                id: result.id, agent: entry.agent, rule, created: result.created || known?.created === true, raised: result.raised || known?.raised === true,
+                ...(result.reopened || known?.reopened ? { reopened: true } : {}),
+            });
         }
         return result;
     }
@@ -663,7 +690,8 @@ export function createProcessor({
         }
     }
 
-    function seen(program, via, record, at) {
+    // `processStart` is when the process was seen to start, or null when it was found running.
+    function seen(program, via, record, at, processStart = via === 'started' ? at : null) {
         if (!program || typeof program !== 'object' || !Number.isSafeInteger(program.pid) || !Number.isSafeInteger(program.start)) return null;
         const ref = agentOf(program.owner);
         if (!isMonitored(ref)) { stats.droppedOff += 1; return null; }
@@ -683,7 +711,7 @@ export function createProcessor({
         if (program.owner?.canary !== true) checkRunningAgain(ref, at);
         const entry = {
             id: { pid: program.pid, start: program.start, gen: program.gen ?? 1 }, idKey, program: structuredClone(program), agent: ref, epoch: record.e, seq: record.s,
-            seenAt: at, startedAt: at, exitAt: null, finalized: false, key: null, counterKey: null, fp: expected(program),
+            seenAt: at, startedAt: at, processStart, exitAt: null, finalized: false, key: null, counterKey: null, fp: expected(program),
             recordEvents: false, outsideNormal: false, argRewrites: 0, r6Raised: false, cpuSeconds: null, resources: null, findingIds: new Set(), scansRequested: false, provisional: false,
         };
         live.set(idKey, entry);
@@ -704,9 +732,10 @@ export function createProcessor({
 
     function reconcileSnapshot(entry, program, at) {
         const row = agentRow(entry.agent, at);
-        const beforeHits = entry.finalized ? rules.evaluateRecordRules(entry.program, ctxFor(entry.agent, entry.program, row)) : [];
+        const before = entry.program;
+        const beforeHits = entry.finalized ? rules.evaluateRecordRules(before, ctxFor(entry.agent, before, row)) : [];
         adoptPublished(entry, program, at);
-        if (entry.finalized) raiseNewRecordHits(entry, row, beforeHits, at);
+        if (entry.finalized) raiseNewRecordHits(entry, row, beforeHits, at, commandChanged(before, entry.program));
         for (const which of ['exe', 'script']) {
             const fingerprint = program[which]?.fingerprint;
             if (fingerprint && JSON.stringify(fingerprint) !== JSON.stringify(entry.program[which]?.fingerprint)) {
@@ -856,11 +885,20 @@ export function createProcessor({
         }
     }
 
-    function raiseNewRecordHits(entry, row, beforeHits, at) {
+    // Whether a process runs another command than before. One that cannot be compared has changed when its published part did, or
+    // when Ploinky says that the process rewrote it (`rewritten`).
+    function commandChanged(before, after, rewritten = false) {
+        const identity = commandIdentity(after);
+        if (identity !== null) return identity !== commandIdentity(before);
+        return rewritten || before.cmd?.text !== after.cmd?.text;
+    }
+
+    // A rule that matched before is not raised again, unless it judges the command and the command is another one.
+    function raiseNewRecordHits(entry, row, beforeHits, at, otherCommand) {
         const previous = new Map(beforeHits.map((hit) => [hit.rule, hit.severity]));
         const rank = { low: 0, medium: 1, high: 2 };
         for (const hit of rules.evaluateRecordRules(entry.program, ctxFor(entry.agent, entry.program, row))) {
-            if (!previous.has(hit.rule) || rank[hit.severity] > rank[previous.get(hit.rule)]) raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
+            if (!previous.has(hit.rule) || rank[hit.severity] > rank[previous.get(hit.rule)] || (otherCommand && COMMAND_RULES.includes(hit.rule))) raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
         }
     }
 
@@ -1040,6 +1078,9 @@ export function createProcessor({
                 // A full snapshot clears every file-coverage blocker recorded before it; the Router repeats a blocker that lasts.
                 store.setMeta(FILE_COVERAGE_CLEARED_META, store.maxGapId());
             }
+            // An agent that is switched off is not listed, and its processes may still run.
+            const running = new Set([...live.values()].map((entry) => `${entry.id.pid}:${entry.id.start}`));
+            store.forgetProcesses((agent, pid, start) => isMonitored(agent) && (!collecting.scope || collecting.scope === agent) && !running.has(`${pid}:${start}`));
             // A pending stop (P2): the instance it named is absent and no program of the agent is listed, so the agent is
             // disabled. After a gap, the first complete snapshot that still lists the same instance past the grace time
             // says it was not disabled. (A new instance was settled as such when its program was seen.)
@@ -1069,6 +1110,7 @@ export function createProcessor({
         if (entry.finalized) completeExit(entry);
         live.delete(entry.idKey);
         cpu.forget({ pid: id.pid, start: id.start });
+        store.forgetProcess(entry.id.pid, entry.id.start);
         park(entry);
         checkInstanceGone(entry.agent, at);
         // A program that is still waiting for its fingerprints stays in `pending` until it settles, then is counted.
@@ -1080,9 +1122,11 @@ export function createProcessor({
         if (!program || !id || !Number.isSafeInteger(id.pid)) return;
         if (record.what === 'executable') {
             // The same process runs another program now: the old generation ends, the new one is judged afresh.
+            let processStart = null;
             for (const older of [...live.values(), ...pending.values()]) {
                 if (older.id.pid === id.pid && older.id.start === id.start && older.id.gen !== id.gen) {
                     touchEntry(older);
+                    processStart ??= older.processStart;
                     older.exitAt = at;
                     if (older.finalized) completeExit(older);
                     live.delete(older.idKey);
@@ -1095,12 +1139,13 @@ export function createProcessor({
             if (same && isMonitored(same.agent)) {
                 touchEntry(same);
                 const row = agentRow(same.agent, at);
-                const beforeHits = same.finalized ? rules.evaluateRecordRules(same.program, ctxFor(same.agent, same.program, row)) : [];
+                const before = same.program;
+                const beforeHits = same.finalized ? rules.evaluateRecordRules(before, ctxFor(same.agent, before, row)) : [];
                 adoptPublished(same, program, at);
-                if (same.finalized) raiseNewRecordHits(same, row, beforeHits, at);
+                if (same.finalized) raiseNewRecordHits(same, row, beforeHits, at, commandChanged(before, same.program));
                 return;
             }
-            seen(program, 'changed', record, at);
+            seen(program, 'changed', record, at, processStart);
             return;
         }
         let entry = lookup(id);
@@ -1108,12 +1153,13 @@ export function createProcessor({
         if (!entry) return;
         touchEntry(entry);
         const row = agentRow(entry.agent, at);
-        const beforeHits = entry.finalized ? rules.evaluateRecordRules(entry.program, ctxFor(entry.agent, entry.program, row)) : [];
+        const before = entry.program;
+        const beforeHits = entry.finalized ? rules.evaluateRecordRules(before, ctxFor(entry.agent, before, row)) : [];
         adoptPublished(entry, program, at);
         entry.argRewrites += Number.isFinite(record.count) ? record.count : 1;
         if (!entry.finalized) return;
         const ctx = ctxFor(entry.agent, entry.program, row);
-        raiseNewRecordHits(entry, row, beforeHits, at);
+        raiseNewRecordHits(entry, row, beforeHits, at, commandChanged(before, entry.program, record.what === 'arguments'));
         const hits = [];
         if (typeof rules.evaluateChangedRules === 'function') hits.push(...rules.evaluateChangedRules({ ...record, count: entry.argRewrites }, ctx));
         for (const hit of hits) raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at);
@@ -1162,7 +1208,10 @@ export function createProcessor({
         requestScans(entry, at);
     }
 
-    // Each process gets its own finding. Gen guards the live lookup but is assigned anew on a Router restart.
+    // One finding per agent, program and metric (each metric is a rule); each process counts once, so a program that crashes and
+    // starts again leaves one finding. The program is taken by its paths alone: a sample can come before the fingerprint. Gen
+    // guards the live lookup but is assigned anew on a Router restart, as is the epoch that stands in for a missing boot id:
+    // neither names a process. Without an age in the sample, only a process seen to start can have started after a closing.
     function observeResources(entry, sample, record, at) {
         const row = agentRow(entry.agent, at);
         const { state, hits } = evaluateResources({
@@ -1171,8 +1220,11 @@ export function createProcessor({
         });
         entry.resources = state;
         for (const hit of hits) {
-            const key = `process:${state.boot}:${entry.id.pid}:${entry.id.start}`;
-            raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at, key, undefined, key);
+            const startedAt = state.ageSeconds === null ? entry.processStart : state.sampledAt - state.ageSeconds * 1000;
+            const process = { pid: entry.id.pid, start: entry.id.start, boot: state.bootId, startedAt: startedAt ?? -Infinity };
+            // An earlier version stored a finding per process: that process has been reported.
+            if (store.hasProcessFinding(entry.agent, hit.rule, process)) continue;
+            raise(entry, hit.rule, hit.severity, hit.title, hit.facts, at, pathKey(entry.program, baseline.programKey), undefined, process);
         }
     }
 
@@ -1212,6 +1264,7 @@ export function createProcessor({
         if (!meta?.unnumbered && numbered && cursor && cursor.epoch === record.e && record.s <= cursor.seq) { stats.duplicates += 1; return; }
         stats.records += 1;
         lastRecordAt = Math.max(lastRecordAt, at);
+        if (unsettled.size) expireStops(at);
         try {
             switch (record.t) {
                 case 'hello': onHello(record, at); break;
@@ -1392,14 +1445,17 @@ export function createProcessor({
                 if (entry && !indexOf(agent).byKey.has(key)) indexKnown(entry);
             },
         },
-        liveKeysForProcess(agent, pid, start) {
-            const keys = new Set();
+        // The keys the running processes are judged under, as a lookup `(agent, pid, start) => [key]` over one pass of the table.
+        liveKeyLookup() {
+            const keys = new Map();
             for (const group of [live, provisional]) {
                 for (const entry of group.values()) {
-                    if (entry.agent === agent && entry.id.pid === pid && entry.id.start === start && entry.key) keys.add(entry.key);
+                    if (!entry.key) continue;
+                    const id = `${entry.agent}\u0000${entry.id.pid}:${entry.id.start}`;
+                    if (keys.has(id)) keys.get(id).push(entry.key); else keys.set(id, [entry.key]);
                 }
             }
-            return [...keys];
+            return (agent, pid, start) => keys.get(`${agent}\u0000${pid}:${start}`) || [];
         },
         status: () => ({ ...stats, live: live.size, pending: pending.size, knownTotal: [...known.values()].reduce((sum, index) => sum + index.byKey.size, 0) }),
     };
