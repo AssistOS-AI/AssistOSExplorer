@@ -356,7 +356,7 @@ export class RoboFlowService {
             flow.instances.push(instance); flow.currentInstanceId = instance.id;
         });
     }
-    async _dispatch(id, instanceId = null, continuationPrompt = '') {
+    async _dispatch(id, instanceId = null, continuationPrompt = '', { retryScan = false } = {}) {
         let flow = await this.store.get(id);
         if (!flow || terminal(flow.status)) return;
         const instance = flow.instances.find(item => item.id === (instanceId || flow.currentInstanceId));
@@ -364,7 +364,7 @@ export class RoboFlowService {
         const node = flow.graph.tasks.find(task => task.id === instance.taskId);
         try {
             if (flow.instances.length > this.maxVisits) throw new Error('maximum task visits reached');
-            if (node?.kind === 'inputGuard') return await this._inspectInput(flow, instance);
+            if (node?.kind === 'inputGuard') return await this._inspectInput(flow, instance, { retryScan });
             if ((flow.quarantine || flow.graph.inputGuardInput || flow.inputGuardInput)
                 && !flow.instances.some(phase => phase.taskId === inputGuardNodeId && phase.state === 'completed')) {
                 throw Error('Input Guard verification is required before starting the robot.');
@@ -425,7 +425,7 @@ export class RoboFlowService {
             return { ...started, robotId: robot.id, robotName: robot.name };
         } catch (error) { await this._fail(id, error.message); }
     }
-    async _inspectInput(flow, instance) {
+    async _inspectInput(flow, instance, { retryScan = false } = {}) {
         if (instance.state === 'queued') await this.store.update(flow.id, current => {
             const visit = current.instances.find(item => item.id === instance.id);
             visit.startedAt ||= new Date().toISOString();
@@ -452,6 +452,7 @@ export class RoboFlowService {
             }
             result = await this.inputGuard.inspect(flow, {
                 objectiveApproved: flow.inputGuardReview?.status === 'approved' && flow.inputGuardReview.instanceId === instance.id,
+                retryScan,
                 rememberScan: async reference => {
                     const refs = flow.quarantine.scanReferences || [];
                     for (const old of refs) {
@@ -702,7 +703,7 @@ export class RoboFlowService {
             try { await this.subflows.resumeChildren(flow); } catch (error) { errors.push(error.message); }
             const results = await Promise.allSettled(flow.instances.filter(item => item.state === 'paused'
                 && !isCoordinator(flow.graph.tasks.find(task => task.id === item.taskId)))
-                .map(item => this._resumeInstance(id, item.id, CONTINUE_PROMPT)));
+                .map(item => this._resumeInstance(id, item.id, CONTINUE_PROMPT, { retryScan: true })));
             errors.push(...results.filter(item => item.status === 'rejected').map(item => item.reason.message));
             await this.subflows.reconcile(id);
             if (errors.length) throw new Error(errors.join('; '));
@@ -728,9 +729,10 @@ export class RoboFlowService {
         const flow = await this.store.get(id);
         const instance = flow?.instances.find(item => item.id === instanceId);
         if (instance && isCoordinator(flow.graph.tasks.find(task => task.id === instance.taskId))) return this.resumeFlow(id);
-        return this._serialize(id, () => this._resumeInstance(id, instanceId, prompt));
+        return this._serialize(id, () => this._resumeInstance(id, instanceId, prompt, { retryScan: true }));
     }
-    async _resumeInstance(id, instanceId, prompt, humanInputId = null, answeredBy = '') {
+    // Only a person or a Cron job sets retryScan. Restart recovery continues the saved scan.
+    async _resumeInstance(id, instanceId, prompt, { humanInputId = null, answeredBy = '', retryScan = false } = {}) {
         const flow = await this.store.get(id);
         if (!flow) throw missing();
         if (flow.humanInput?.status === 'pending' && flow.humanInput.id !== humanInputId) throw invalid('Answer the pending human-input question before continuing');
@@ -758,7 +760,7 @@ export class RoboFlowService {
                 delete phase.systemRecovery;
                 current.currentInstanceId = instanceId; current.pauseRequested = false; this._derive(current);
             });
-            await this._dispatch(id, instanceId, message);
+            await this._dispatch(id, instanceId, message, { retryScan });
             return this.getFlow(id);
         }
         const robot = await this.robotStore.get(instance.robotId);
@@ -956,7 +958,7 @@ export class RoboFlowService {
             const choice = input.option;
             if (!Number.isInteger(choice) || choice < 0 || choice > 3) throw invalid('Choose one of the four answer options');
             const answer = choice === 3 ? textField(input.text, 'answer', 32000, true) : request.options[choice];
-            return this._resumeInstance(id, request.instanceId, `My answer to your question is: ${answer}`, request.id, actorId);
+            return this._resumeInstance(id, request.instanceId, `My answer to your question is: ${answer}`, { humanInputId: request.id, answeredBy: actorId });
         });
     }
     async getFlow(id, { logMode = 'none', includeInputGuardContext = false } = {}) {

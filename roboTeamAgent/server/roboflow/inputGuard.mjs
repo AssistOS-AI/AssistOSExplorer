@@ -104,9 +104,9 @@ export class WorkflowInputGuard {
         if (quarantineId.test(reference?.id || '')) await fs.rm(path.join(this.folder, reference.id), { force: true });
     }
 
-    async inspect(flow, { objectiveApproved = false, rememberScan, forgetScan } = {}) {
+    async inspect(flow, { objectiveApproved = false, retryScan = false, rememberScan, forgetScan } = {}) {
         if (flow.quarantine && flow.inputGuardEnabled && !objectiveApproved) {
-            const result = await this.inspectObjective(flow.quarantine, { rememberScan, forgetScan });
+            const result = await this.inspectObjective(flow.quarantine, { retryScan, rememberScan, forgetScan });
             if (result.state !== 'passed') return result;
         }
         let deferred = 0;
@@ -170,24 +170,34 @@ export class WorkflowInputGuard {
         return review.version === 2 && ['contextDigest', 'policyId', 'analysisId'].every(key => review[key] === identity[key]);
     }
 
-    async inspectObjective(quarantine, { rememberScan, forgetScan } = {}) {
+    async inspectObjective(quarantine, { retryScan = false, rememberScan, forgetScan } = {}) {
         const { fields, context, identity } = await this.objectiveIdentity(quarantine);
         const files = [];
         const binding = identity ? { contractVersion: 2, identity } : {};
         const reference = { id: quarantine.id, ...binding };
         if (rememberScan) await rememberScan(reference);
-        const prepared = await this.call('inputGuardAgent', 'inputGuard_inspect_input',
-            { action: 'prepare', id: quarantine.id, fields, files, ...binding, ...(identity ? { context } : {}) });
-        if (prepared.id !== quarantine.id) return { state: 'unavailable' };
-        const result = prepared.state ? prepared : await this.call('inputGuardAgent', 'inputGuard_inspect_input',
-            { action: 'inspect', id: quarantine.id, ...binding });
-        let core = result;
-        if (identity) {
-            try { core = verifyScanResult(identity, result); } catch { return { state: 'unavailable' }; }
+        const readScan = async () => {
+            const prepared = await this.call('inputGuardAgent', 'inputGuard_inspect_input',
+                { action: 'prepare', id: quarantine.id, fields, files, ...binding, ...(identity ? { context } : {}) });
+            if (prepared.id !== quarantine.id) return null;
+            const result = prepared.state ? prepared : await this.call('inputGuardAgent', 'inputGuard_inspect_input',
+                { action: 'inspect', id: quarantine.id, ...binding });
+            if (!identity) return { result, core: result };
+            try { return { result, core: verifyScanResult(identity, result) }; } catch { return null; }
+        };
+        const inputDigest = digest(JSON.stringify({ fields, files }));
+        let scan = await readScan();
+        // The scanner keeps an exhausted scan. Replace it once, and only on its own answer for this input.
+        // The saved reference still names the scan if the discard fails.
+        if (retryScan && scan?.core.state === 'unavailable' && scan.core.digest === inputDigest) {
+            if (!await this.discardObjectiveScan(quarantine.id, identity)) return { state: 'unavailable' };
+            scan = await readScan();
         }
-        const validated = objectiveResult(core, quarantine.id, digest(JSON.stringify({ fields, files })), fields.objective.length);
+        if (!scan) return { state: 'unavailable' };
+        const { result, core } = scan;
+        const validated = objectiveResult(core, quarantine.id, inputDigest, fields.objective.length);
         if (['passed', 'review', 'rejected'].includes(validated.state)) {
-            if (await this.discardObjectiveScan(prepared.id, identity)) await forgetScan?.(reference);
+            if (await this.discardObjectiveScan(quarantine.id, identity)) await forgetScan?.(reference);
         }
         if (identity && validated.state === 'review') Object.assign(validated, { version: 2,
             contextDigest: identity.contextDigest, policyId: identity.policyId, analysisId: identity.analysisId, resultDigest: result.resultDigest });

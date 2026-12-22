@@ -1800,6 +1800,155 @@ test('termination discards a legacy objective by id without an active poll', asy
     assert.equal((await f.service.store.get(flow.id)).quarantine, undefined);
 });
 
+// Keeps one verdict per scan until it is discarded, as the real scanner does.
+async function scanner(t, { version = 1 } = {}) {
+    const { createHash } = await import('node:crypto');
+    const { describeScanPolicy, sealScanResult } = await import('../server/roboflow/scan-contract.mjs');
+    const pin = process.env.INPUT_GUARD_ANALYSIS_ID;
+    t.after(() => pin === undefined ? delete process.env.INPUT_GUARD_ANALYSIS_ID : process.env.INPUT_GUARD_ANALYSIS_ID = pin);
+    const analysisId = 'd'.repeat(64);
+    if (version === 2) process.env.INPUT_GUARD_ANALYSIS_ID = analysisId;
+    else delete process.env.INPUT_GUARD_ANALYSIS_ID;
+    const guard = { state: 'unavailable', created: 0, polls: 0, discards: [], jobs: new Map(), busy: false, offline: false, reply: null };
+    guard.call = async (_agent, _tool, input) => {
+        if (guard.offline) throw Error('Scanner offline');
+        if (input.action === 'describe') return describeScanPolicy({ revision: 'technical-editorial-v1', analysisId });
+        if (input.action === 'discard') {
+            guard.discards.push(input);
+            if (!guard.busy) guard.jobs.delete(input.id);
+            return { ok: !guard.busy };
+        }
+        assert.equal(input.action, 'prepare');
+        guard.polls++;
+        if (guard.reply) return guard.reply(input);
+        if (!guard.jobs.has(input.id)) { guard.jobs.set(input.id, guard.state); guard.created++; }
+        const state = guard.jobs.get(input.id);
+        if (version === 2) return sealScanResult(input.identity, { state, findings: [], pendingChecks: [] });
+        const digest = createHash('sha256').update(JSON.stringify({ fields: input.fields, files: input.files })).digest('hex');
+        return { id: input.id, digest, state, ...(state === 'passed' && { findings: [] }) };
+    };
+    return guard;
+}
+const settle = async service => { while (service.chains.size) await Promise.allSettled(service.chains.values()); };
+
+for (const version of [1, 2]) test(`version ${version}: resuming a run replaces its exhausted Input Guard scan`, async t => {
+    const guard = await scanner(t, { version });
+    const f = await fixture(t, { inputGuardCall: guard.call });
+    await f.service.createWorkflow(graph());
+    for (const resume of [flow => f.service.resumeFlow(flow.id), flow => f.service.resumeInstance(flow.id, flow.instances[0].id)]) {
+        Object.assign(guard, { state: 'unavailable', created: 0, discards: [] });
+        const launched = f.started.length;
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Describe the garden', untrustedObjective: true });
+        await settle(f.service);
+        const paused = await f.service.store.get(flow.id);
+        assert.equal(paused.status, 'paused');
+        assert.deepEqual([guard.created, guard.discards.length], [1, 0], 'The first inspection keeps the exhausted scan');
+        guard.state = 'passed';
+        await resume(paused);
+        await settle(f.service);
+        assert.equal(guard.created, 2);
+        assert.equal(f.started.length, launched + 1);
+        assert.equal(JSON.parse(f.started.at(-1).request.task).objective, 'Describe the garden');
+        const [reference] = paused.quarantine.scanReferences;
+        assert.deepEqual(guard.discards[0], { action: 'discard', ...reference });
+        assert.deepEqual((await f.service.store.get(flow.id)).quarantine.scanReferences, []);
+    }
+});
+
+test('a scanner that keeps failing gets one new set of attempts for each resume', async t => {
+    const guard = await scanner(t);
+    const f = await fixture(t, { inputGuardCall: guard.call });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Describe the garden', untrustedObjective: true });
+    await settle(f.service);
+    for (const resumes of [1, 2, 3]) {
+        await f.service.resumeFlow(flow.id);
+        await settle(f.service);
+        assert.deepEqual([guard.created, guard.discards.length], [resumes + 1, resumes]);
+        const current = await f.service.store.get(flow.id);
+        assert.equal(current.status, 'paused');
+        assert.match(current.error, /unavailable. Resume to retry/);
+        assert.equal(current.quarantine.scanReferences.length, 1);
+    }
+    assert.equal(f.started.length, 0);
+});
+
+test('polling and restart recovery never replace an exhausted scan', async t => {
+    const guard = await scanner(t);
+    guard.state = 'pending';
+    const f = await fixture(t, { inputGuardPollMs: 5, inputGuardCall: guard.call });
+    await f.service.createWorkflow(graph());
+    const start = async () => {
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Describe the garden', untrustedObjective: true });
+        await settle(f.service);
+        return { flow, id: (await f.service.store.get(flow.id)).quarantine.id };
+    };
+    const status = async flow => (await f.service.store.get(flow.id)).status;
+    const polled = await start();
+    // A resumed run that is still pending must also be left to the poll.
+    await f.service.pauseFlow(polled.flow.id);
+    await f.service.resumeFlow(polled.flow.id);
+    assert.equal(await status(polled.flow), 'running');
+    guard.jobs.set(polled.id, 'unavailable');
+    for (let i = 0; i < 200 && await status(polled.flow) === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(await status(polled.flow), 'paused');
+    const recovered = await start();
+    await f.service.close();
+    guard.jobs.set(recovered.id, 'unavailable');
+    await f.service.initialize();
+    assert.equal((await f.service.store.get(recovered.flow.id)).instances[0].systemRecovery, true);
+    await f.service.recoverInterruptedFlows();
+    await settle(f.service);
+    assert.equal(await status(recovered.flow), 'paused');
+    assert.deepEqual([guard.created, guard.discards], [2, []]);
+});
+
+test('a failed discard on resume keeps the scan reference and the private objective', async t => {
+    const guard = await scanner(t, { version: 2 });
+    const f = await fixture(t, { inputGuardCall: guard.call });
+    await f.service.createWorkflow(graph());
+    const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Describe the garden', untrustedObjective: true });
+    await settle(f.service);
+    const { quarantine } = await f.service.store.get(flow.id);
+    const objective = () => fs.readFile(path.join(f.root, 'quarantine', quarantine.id), 'utf8');
+    Object.assign(guard, { state: 'passed', busy: true });
+    await f.service.resumeFlow(flow.id);
+    const held = await f.service.store.get(flow.id);
+    assert.equal(held.status, 'paused');
+    assert.deepEqual(held.quarantine, quarantine);
+    assert.equal(await objective(), 'Describe the garden');
+    assert.deepEqual([guard.created, guard.discards.length, f.started.length], [1, 1, 0]);
+    guard.busy = false;
+    await f.service.resumeFlow(flow.id);
+    await settle(f.service);
+    assert.equal(guard.created, 2);
+    assert.equal(f.started.length, 1);
+});
+
+test('resume keeps the scan when the scanner cannot be reached or its answer is not proven', async t => {
+    for (const version of [1, 2]) {
+        const guard = await scanner(t, { version });
+        const f = await fixture(t, { inputGuardCall: guard.call });
+        await f.service.createWorkflow(graph());
+        const flow = await f.service.startFlow({ workflowTypeId: 'example', folder: f.root, objective: 'Describe the garden', untrustedObjective: true });
+        await settle(f.service);
+        const { quarantine } = await f.service.store.get(flow.id);
+        for (const change of [
+            { offline: true },
+            { reply: () => ({ state: 'unavailable', findings: [] }) },
+            { reply: input => ({ id: input.id, state: 'unavailable', digest: 'f'.repeat(64) }) },
+            { reply: input => ({ ...input.identity, id: input.id, state: 'unavailable', findings: [], pendingChecks: [], resultDigest: 'f'.repeat(64) }) },
+        ]) {
+            Object.assign(guard, { offline: false, reply: null }, change);
+            await f.service.resumeFlow(flow.id);
+            const current = await f.service.store.get(flow.id);
+            assert.equal(current.status, 'paused');
+            assert.deepEqual(current.quarantine, quarantine);
+        }
+        assert.deepEqual([guard.created, guard.discards, f.started], [1, [], []]);
+    }
+});
+
 test('Input Guard inspects the exact quarantined objective before any robot receives it', async t => {
     const { createHash } = await import('node:crypto');
     const objective = 'Private submitted workflow text';
