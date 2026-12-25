@@ -13,13 +13,15 @@ async function readManifest() {
 test('Explorer manifest has no agent-owned edge publication hooks', async () => {
     const manifest = await readManifest();
     const profiles = manifest.profiles || {};
-    const profile = profiles.default;
 
-    assert.deepEqual(Object.keys(profiles), ['default']);
-    assert.ok(profile, 'default profile should exist');
-
-    assert.equal(Object.hasOwn(profile, 'enable'), false);
-    assert.equal(Object.hasOwn(profile, 'configProviders'), false);
+    // Data Sharing and the local model agent are the only profile-level edges. QA runs without the local model agent, production without both.
+    const local = ['data-sharing-agent/dataSharingAgent', 'local-llms/local-llm no-wait'];
+    const expected = { default: local, dev: local, qa: ['data-sharing-agent/dataSharingAgent'], prod: undefined };
+    assert.deepEqual(Object.keys(profiles), Object.keys(expected));
+    for (const [name, profile] of Object.entries(profiles)) {
+        assert.deepEqual(profile.enable, expected[name], name);
+        assert.equal(Object.hasOwn(profile, 'configProviders'), false, name);
+    }
 });
 
 test('Explorer manifest contains no removed publication contract', async () => {

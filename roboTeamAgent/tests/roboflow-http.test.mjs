@@ -101,8 +101,14 @@ test('Cron job HTTP CRUD requires administrators and uses optimistic revisions',
     const response = await f.request('/api/roboflow/schedules', 'admin', input); assert.equal(response.status, 201);
     const { schedule } = await response.json(); assert.equal(schedule.createdBy, 'actor'); assert.equal(schedule.nextRunAt, null); assert.equal(schedule.pendingLaunch, undefined);
     assert.equal((await f.request(`/api/roboflow/schedules/${schedule.id}`, 'user', { revision: 1, enabled: true }, 'PUT')).status, 403);
-    const updated = await f.request(`/api/roboflow/schedules/${schedule.id}`, 'admin', { revision: 1, enabled: true }, 'PUT'); assert.equal(updated.status, 200);
-    assert.equal((await updated.json()).schedule.revision, 2);
+    assert.equal(schedule.title, schedule.workflowName);
+    const updated = await f.request(`/api/roboflow/schedules/${schedule.id}`, 'admin', { revision: 1, enabled: true, title: 'Reports' }, 'PUT');
+    assert.equal(updated.status, 200);
+    const result = await updated.json();
+    assert.equal(result.schedule.revision, 2);
+    assert.equal(result.schedule.title, 'Reports');
+    const listing = await (await f.request('/api/roboflow/schedules', 'user')).json();
+    assert.equal(listing.schedules[0].title, 'Reports');
     assert.equal((await f.request(`/api/roboflow/schedules/${schedule.id}`, 'admin', { revision: 1, enabled: false }, 'PUT')).status, 409);
     assert.equal((await f.request('/api/roboflow/schedules', 'user')).status, 200);
     assert.equal((await f.request(`/api/roboflow/schedules/${schedule.id}`, 'user', undefined, 'DELETE')).status, 403);
@@ -149,6 +155,7 @@ test('scheduled HTTP runs use ordinary RoboFlow launch, history and actor identi
     const { schedules } = await (await f.request('/api/roboflow/schedules', 'user')).json();
     assert.equal(schedules[0].lastOutcome, 'started'); assert.equal(f.started.length, 1);
     const { flow } = await (await f.request(`/api/roboflow/flows/${schedules[0].lastFlowId}?logs=none`, 'user')).json();
+    assert.equal(schedules[0].lastRunAt, flow.createdAt);
     assert.equal(flow.scheduleId, schedule.id); assert.equal(flow.createdBy, 'actor');
     const stored = await f.roboflow.store.get(flow.id);
     assert.equal(stored.instances[0].taskId, '_roboflow-input-guard');

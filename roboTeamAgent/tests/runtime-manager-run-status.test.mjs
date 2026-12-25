@@ -314,3 +314,98 @@ test('stopping a task that already ended by its id leaves it as it ended and sto
     assert.deepEqual(f.calls.filter(call => call.tool === 'run_stop'), [], 'no run_stop for an ended run');
     assert.deepEqual(f.wrappers.map(wrapper => wrapper.stops), [0, 0]);
 });
+
+async function startWorkstation(f, type, workflow = true) {
+    const robot = { id: 'demo-a1b2c3', name: 'Demo' };
+    const { taskId } = f.manager.startTask(robot, type, { cwd: f.workspace, task: 'Look',
+        ...(workflow ? { workflowRunId: 'flow', workflowInstanceId: 'phase' } : {}) });
+    const status = () => f.manager.taskStatus(robot.id, taskId);
+    await until(() => status().runId || status().state === 'failed');
+    assert.ok(status().runId, status().error);
+    return { robot, taskId, status, stops: () => f.calls.filter(call => call.tool === 'gui_stop').map(call => call.input) };
+}
+
+test('a workflow releases its browser once after the phase and resident run both finish', async t => {
+    const f = await fixture(t);
+    const { robot, taskId, status, stops } = await startWorkstation(f, 'browser');
+    f.wrappers[0].finish();
+    await until(() => !status().runActive);
+    assert.deepEqual(stops(), []);
+    f.manager.releaseWorkflowSession(taskId);
+    f.manager.releaseWorkflowSession(taskId);
+    await until(() => f.manager.status(robot.id).state === 'stopped');
+    assert.deepEqual(stops(), [{ robotId: robot.id, mode: 'browser' }]);
+    assert.equal(status().state, 'completed');
+});
+
+test('termination waits for the desktop run to exit even if its wrapper closes first', async t => {
+    const f = await fixture(t, { stopMs: 400, closeWrapperOnStop: 'at-once' });
+    const { robot, taskId, stops } = await startWorkstation(f, 'desktop');
+    f.manager.releaseWorkflowSession(taskId);
+    f.manager.stopTask(robot, 'desktop', taskId);
+    await until(() => f.wrappers[0].closed);
+    assert.deepEqual(stops(), []);
+    await until(() => stops().length);
+    assert.ok(f.wrappers[0].exitedAt);
+    assert.deepEqual(stops(), [{ robotId: robot.id, mode: 'desktop' }]);
+});
+
+test('a late workflow release cannot close a browser reopened by a person', async t => {
+    const f = await fixture(t);
+    const { robot, taskId, status, stops } = await startWorkstation(f, 'browser');
+    f.wrappers[0].finish();
+    await until(() => !status().runActive);
+    const opened = f.manager.start(robot, 'browser');
+    f.manager.releaseWorkflowSession(taskId);
+    await opened;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(stops(), []);
+    assert.equal(f.manager.status(robot.id).state, 'running');
+});
+
+test('standalone desktop tasks retain the visible session', async t => {
+    const f = await fixture(t);
+    const { robot, taskId, status, stops } = await startWorkstation(f, 'desktop', false);
+    f.wrappers[0].finish();
+    await until(() => !status().runActive);
+    f.manager.releaseWorkflowSession(taskId);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(stops(), []);
+    assert.equal(f.manager.status(robot.id).state, 'running');
+});
+
+test('a busy robot defers workflow cleanup without stopping another run', async t => {
+    const f = await fixture(t);
+    const { robot, taskId, status, stops } = await startWorkstation(f, 'desktop');
+    f.wrappers[0].finish();
+    await until(() => !status().runActive);
+    const call = f.roboWork.call;
+    f.runs.set('other', { robotId: robot.id, runId: 'other', state: 'running' });
+    f.roboWork.call = async (tool, input) => {
+        const result = await call(tool, input);
+        if (tool === 'gui_stop' && f.runs.has('other')) throw new Error('stop the robot run before its container');
+        return result;
+    };
+    f.manager.releaseWorkflowSession(taskId);
+    await until(() => stops().length > 0);
+    assert.equal(f.manager.status(robot.id).state, 'running');
+    f.runs.delete('other');
+    await until(() => f.manager.status(robot.id).state === 'stopped');
+    assert.equal(f.calls.some(call => call.tool === 'run_stop'), false);
+    assert.equal(status().state, 'completed');
+});
+
+test('queued graphical work can claim the same browser before the old run exits', async t => {
+    const f = await fixture(t);
+    const { robot, taskId, status, stops } = await startWorkstation(f, 'browser');
+    const next = f.manager.startTask(robot, 'browser', { cwd: f.workspace, task: 'Next' });
+    f.manager.releaseWorkflowSession(taskId);
+    f.wrappers[0].child.emit('close', 0, null);
+    await until(() => f.manager.taskStatus(robot.id, next.taskId).runId);
+    f.runs.delete(f.wrappers[0].runId);
+    await until(() => !status().runActive);
+    assert.deepEqual(stops(), []);
+    assert.equal(f.manager.status(robot.id).state, 'running');
+    f.wrappers[1].finish();
+    await until(() => !f.manager.taskStatus(robot.id, next.taskId).runActive);
+});

@@ -18,12 +18,10 @@
             "profile": "explorer"
         },
         "dpuAgent global",
-        "data-sharing-agent/dataSharingAgent",
         "roboTeamAgent global no-wait",
         "soul-gateway no-wait",
         "workspaceMonitorAgent no-wait",
-        "securityMonitorAgent no-wait",
-        "local-llms/local-llm no-wait"
+        "securityMonitorAgent no-wait"
     ],
     "repos": {
         "webmeet": "https://github.com/AssistOS-AI/webmeet.git",
@@ -69,10 +67,23 @@
                     "value": "0"
                 }
             ],
-            "preinstall": "scripts/hooks/preinstall.sh"
+            "preinstall": "scripts/hooks/preinstall.sh",
+            "enable": [
+                "data-sharing-agent/dataSharingAgent",
+                "local-llms/local-llm no-wait"
+            ]
         },
-        "dev": {},
-        "qa": {},
+        "dev": {
+            "enable": [
+                "data-sharing-agent/dataSharingAgent",
+                "local-llms/local-llm no-wait"
+            ]
+        },
+        "qa": {
+            "enable": [
+                "data-sharing-agent/dataSharingAgent"
+            ]
+        },
         "prod": {}
     },
     "runtime": {

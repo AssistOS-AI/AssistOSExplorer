@@ -188,6 +188,8 @@ export class ToolCache {
         // What the last live pass reported, to log a change once and a standing problem daily; see _reportCollection.
         this.collectionReport = { signature: '', loggedAt: null };
         this.lastRemovalAt = null;
+        // Why a view could not move, by view, to log a reason once; see _refreshShellViews.
+        this.viewProblems = new Map();
     }
 
     prepareCodex() {
@@ -201,6 +203,7 @@ export class ToolCache {
     // pass nor the cleanup ever rejects.
     async collectGarbage({ terminalStateDir = null, legacyNpmCache = null, keepBundles = [] } = {}) {
         try {
+            await this._refreshShellViews();
             return await collectToolCache({ root: this.root, bundles: COLLECTED_BUNDLES, retiredBundles: RETIRED_BUNDLES, keepBundles,
                 cacheSchema: CACHE_SCHEMA, terminalStateDir, legacyNpmCache, now: this.now(), leftoverMs: IN_PLACE_LOCK_STALE_MS, log: this.log });
         } catch (error) {
@@ -214,8 +217,8 @@ export class ToolCache {
     // tool-cache-holds.mjs). `busy` returns a reason to wait, or nothing. Never rejects; resolves after the trash is deleted.
     async collectSuperseded({ terminalStateDir = null, keepBundles = [], busy = () => null } = {}) {
         const blocked = () => (this.preparations ? 'a preparation is running' : this.reading ? READING_REASON : busy() || null);
-        // Use the same timestamp for the entire pass, including the grace check and the wait report.
-        const uptime = this.uptimeMs();
+        // One timestamp serves the grace check and the wait report of a pass; it is read again only after the views moved.
+        let uptime = this.uptimeMs();
         if (this.collecting) { this._reportCollection({ skipped: STILL_RUNNING_REASON, held: [], uptime }); return; }
         let cleanup, skipped = blocked(), skippedPid, held = [];
         if (!skipped) {
@@ -223,6 +226,9 @@ export class ToolCache {
             // Set before the pass takes its first step, so every preparation that begins from here on waits for it. The marks are
             // assigned inside the promise, so a preparation that resumes after it never has its clear overwritten.
             this.collecting = Promise.resolve().then(async () => {
+                await this._refreshShellViews();
+                // A process may have started through a view just before it moved, so what the move superseded is marked from here on.
+                uptime = this.uptimeMs();
                 const result = await collectToolCache({ root: this.root, bundles: COLLECTED_BUNDLES, retiredBundles: RETIRED_BUNDLES,
                     keepBundles, cacheSchema: CACHE_SCHEMA, terminalStateDir, now, leftoverMs: IN_PLACE_LOCK_STALE_MS, log: this.log,
                     live: { readHolds: () => this._readHoldsWithin(), marks: this.collectionMarks, graceMs: this.collectionGraceMs,
@@ -337,9 +343,13 @@ export class ToolCache {
         });
     }
 
+    // The shell generation that links exactly these agents, which are listed by name in sorted order.
+    _shellGeneration(agents) {
+        return path.join(this.root, 'shell-generations', generationName(Object.fromEntries(Object.entries(agents).map(([name, value]) => [name, value.path]))));
+    }
+
     async _linkShellView(shellName, agents) {
-        const generation = generationName(Object.fromEntries(Object.entries(agents).map(([name, value]) => [name, value.path])));
-        const directory = path.join(this.root, 'shell-generations', generation);
+        const directory = this._shellGeneration(agents);
         await fs.mkdir(path.dirname(directory), { recursive: true, mode: 0o700 });
         const staging = await fs.mkdtemp(path.join(this.root, 'shell-generations', '.staging-'));
         try {
@@ -384,6 +394,75 @@ export class ToolCache {
         } finally { await fs.rm(staging, { recursive: true, force: true }); }
     }
 
+    // Points every shell view at the current versions of the agents it links. Runs and robot settings advance `current.json` without
+    // moving a view, and collection keeps whatever a view reaches, so a view left behind would keep the versions it was made with. No
+    // view is removed, because a robot's shell profile names the one it was prepared with. Only a collection calls this: no
+    // preparation runs beside it. Never rejects; a view whose versions cannot all be used stays as it is.
+    async _refreshShellViews() {
+        const selections = path.join(this.root, 'shell-selections');
+        const views = new Set();
+        for (const directory of [this.root, selections]) {
+            for (const entry of await fs.readdir(directory, { withFileTypes: true }).catch(() => [])) {
+                if (entry.isSymbolicLink() && /^shell(?:-|$)/u.test(entry.name)) views.add(entry.name);
+            }
+        }
+        const target = link => fs.readlink(link).then(value => path.resolve(path.dirname(link), value), () => null);
+        for (const view of views) {
+            try {
+                const selected = [await target(path.join(selections, view)), await target(path.join(this.root, view))];
+                const linked = new Set(await fs.readdir(path.join(selected[0] || selected[1], 'bin')));
+                const names = Object.keys(CODING_AGENT_PACKAGES).filter(name => linked.has(CODING_AGENT_PACKAGES[name].executable)).sort();
+                if (!names.length) continue;
+                const agents = {};
+                for (const name of names) agents[name] = await this._currentAgent(name);
+                if (selected.some(directory => directory !== this._shellGeneration(agents))) {
+                    await this._linkShellView(view, agents);
+                    this.log(`[tool-cache] shell view ${view} moved to the current versions`);
+                }
+                this.viewProblems.delete(view);
+            } catch (error) {
+                const reason = error?.code || error?.message;
+                if (this.viewProblems.get(view) !== reason) this.log(`[tool-cache] shell view ${view} stays as it is: ${reason}`);
+                this.viewProblems.set(view, reason);
+            }
+            // A remembered result of prepareShellTools names exact versions. Once the view selects others, they can be removed, so it
+            // is forgotten, also when the move failed after its last link was renamed.
+            const remembered = this.inflight.get(view);
+            if (remembered && !remembered.pending && (await remembered.promise).path !== await target(path.join(selections, view))
+                && this.inflight.get(view) === remembered) this.inflight.delete(view);
+        }
+    }
+
+    // The version `current.json` names, checked on disk like the fallback in _fallback; throws when it cannot be used.
+    async _currentAgent(name) {
+        const definition = CODING_AGENT_PACKAGES[name];
+        const unusable = reason => new Error(`the current ${name} version cannot be used: ${reason}`);
+        const read = file => fs.readFile(file, 'utf8').then(JSON.parse).catch(error => { throw unusable(`${path.basename(file)} ${error?.code || 'is invalid'}`); });
+        const bundleRoot = path.join(this.root, name);
+        const descriptor = await read(path.join(bundleRoot, 'current.json'));
+        if (descriptor?.schema !== CACHE_SCHEMA || descriptor.name !== name || !/^[0-9a-f]{64}$/u.test(descriptor.generation || '')) throw unusable('current.json is invalid');
+        const generation = path.join(bundleRoot, 'generations', descriptor.generation);
+        const stamp = await read(path.join(generation, 'stamp.json'));
+        if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) throw unusable('stamp.json is invalid');
+        if (name === 'opencode' && (stamp.identity?.package !== '@opencode/cli'
+            || !(Number(stamp.versions?.opencode?.split('.')[0]) >= 2))) throw unusable('it is not OpenCode 2');
+        if (name === 'devin') {
+            requireDevinVersion(stamp.versions?.devin);
+            if (stamp.identity?.package !== 'devin-cli') throw unusable('wrong package');
+        }
+        if (name === 'kiro') {
+            requireKiroVersion(stamp.versions?.kiro);
+            if (stamp.identity?.package !== 'kiro-cli') throw unusable('wrong package');
+        }
+        const pin = this.versionPins[name];
+        if (pin !== undefined && (descriptor.versions?.[name] !== pin || stamp.versions?.[name] !== pin)) throw unusable('another version is pinned');
+        for (const file of agentExecutables(definition)) {
+            if (!(await isExecutable(path.join(generation, 'bin', file)))) throw unusable(`${file} is missing`);
+        }
+        // Same per-agent shape as _prepare/_fallback: the agent's own generation, not the aggregate view.
+        return { path: generation, binPath: path.join(generation, 'bin'), versions: stamp.versions || descriptor.versions || {} };
+    }
+
     // Read-only, network-free view of the shell generation a long-lived service
     // already prepared. Validated from disk on every call (no freshness window);
     // returns null unless every coding-agent executable resolves inside the cache
@@ -400,34 +479,13 @@ export class ToolCache {
                 const executable = path.join(binPath, definition.executable);
                 if (!(await isExecutable(executable))) return null;
                 if (!(await fs.realpath(executable)).startsWith(realRoot + path.sep)) return null;
-                // The selection is relinked only by prepareShellTools, while current.json is
-                // also advanced per agent elsewhere; require both to name the same binary,
-                // and check descriptor, stamp and pin exactly as _fallback does.
-                const bundleRoot = path.join(this.root, name);
-                const descriptor = JSON.parse(await fs.readFile(path.join(bundleRoot, 'current.json'), 'utf8'));
-                if (descriptor?.schema !== CACHE_SCHEMA || descriptor.name !== name || !/^[0-9a-f]{64}$/u.test(descriptor.generation || '')) return null;
-                const generation = path.join(bundleRoot, 'generations', descriptor.generation);
-                const stamp = JSON.parse(await fs.readFile(path.join(generation, 'stamp.json'), 'utf8'));
-                if (stamp?.schema !== CACHE_SCHEMA || stamp.name !== name || stamp.generation !== descriptor.generation) return null;
-                if (name === 'opencode' && (stamp.identity?.package !== '@opencode/cli'
-                    || !(Number(stamp.versions?.opencode?.split('.')[0]) >= 2))) return null;
-                if (name === 'devin') {
-                    requireDevinVersion(stamp.versions?.devin);
-                    if (stamp.identity?.package !== 'devin-cli') return null;
-                }
-                if (name === 'kiro') {
-                    requireKiroVersion(stamp.versions?.kiro);
-                    if (stamp.identity?.package !== 'kiro-cli') return null;
-                }
-                const pin = this.versionPins[name];
-                if (pin !== undefined && (descriptor.versions?.[name] !== pin || stamp.versions?.[name] !== pin)) return null;
+                // current.json is also advanced per agent, and the selection follows only at the next
+                // collection; require both to name the same binary.
+                agents[name] = await this._currentAgent(name);
                 for (const file of agentExecutables(definition)) {
-                    const current = path.join(generation, 'bin', file);
                     const shared = path.join(binPath, file);
-                    if (!(await isExecutable(current)) || !(await isExecutable(shared)) || await fs.realpath(current) !== await fs.realpath(shared)) return null;
+                    if (!(await isExecutable(shared)) || await fs.realpath(path.join(agents[name].binPath, file)) !== await fs.realpath(shared)) return null;
                 }
-                // Same per-agent shape as _prepare/_fallback: the agent's own generation, not the aggregate view.
-                agents[name] = { path: generation, binPath: path.join(generation, 'bin'), versions: stamp.versions || descriptor.versions || {} };
             }
             return { root: this.root, path: directory, binPath, agents, prepared: true };
         } catch {

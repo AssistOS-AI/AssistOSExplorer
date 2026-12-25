@@ -730,7 +730,7 @@ function runRecreate(t, { recreate, registry, tree }) {
     const from = body.indexOf('BOX_STATE=present\n');
     const callText = 'qa_registry_check "Bizanso was not copied; the Box may have been started." need_box || exit 1\n';
     const slice = body.slice(from, body.indexOf(callText) + callText.length);
-    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'local-llm'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
+    const status = `Agent runtimes:\n${['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent'].map((name) => `  x [running] [ready]\n     agent: ${name}`).join('\n')}\n`;
     const prelude = `LOG="$CALLS"; ROUTER_PORT=8097
 prune_images() { :; }
 require_free_disk() { :; }
@@ -2070,6 +2070,30 @@ test('the default Explorer graph the QA deploy waits for includes UserPersisto a
     const enabled = manifest => manifest.enable.map(entry => String(typeof entry === 'string' ? entry : entry.agent).split(/\s+/)[0]);
     assert.ok(enabled(explorer).includes('userPersistoAgent'));
     assert.ok(enabled(provider).includes('emailAgent'));
+});
+
+test('QA and production do not enable the local model agent, and QA does not wait for it', () => {
+    const { enable, profiles } = JSON.parse(fs.readFileSync(path.join(ROOT, 'explorer/manifest.json'), 'utf8'));
+    const names = entries => (entries || []).filter(entry => /local-llm/.test(typeof entry === 'string' ? entry : entry.agent));
+    assert.deepEqual(names(enable), [], 'a root entry would reach every profile, qa and prod included');
+    assert.deepEqual(Object.keys(profiles).sort(), ['default', 'dev', 'prod', 'qa']);
+    // Ploinky reads the list of the active profile alone: a declared profile does not inherit the list of default.
+    for (const name of ['default', 'dev']) assert.deepEqual(names(profiles[name].enable), ['local-llms/local-llm no-wait'], name);
+    for (const name of ['qa', 'prod']) assert.deepEqual(names(profiles[name].enable), [], name);
+    for (const name of ['deploy-explorer-qa-ploinky.yml', 'deploy-explorer-qa-bizanso.yml', 'deploy-explorer-qa-scriptahub.yml']) {
+        const lists = [...read(name).matchAll(/^ *GRAPH_RUNTIMES=(.*)$/gm)].map(match => match[1]);
+        assert.ok(lists.length > 0, name);
+        for (const list of lists) assert.doesNotMatch(list, /local-llm/, name);
+    }
+});
+
+test('every profile except prod enables Data Sharing, and its repository stays installed for Marketplace', () => {
+    const { enable, profiles, repos } = JSON.parse(fs.readFileSync(path.join(ROOT, 'explorer/manifest.json'), 'utf8'));
+    const names = entries => (entries || []).filter(entry => /data-?sharing/i.test(typeof entry === 'string' ? entry : entry.agent));
+    assert.deepEqual(names(enable), [], 'a root entry would reach every profile, prod included');
+    for (const name of ['default', 'dev', 'qa']) assert.deepEqual(names(profiles[name].enable), ['data-sharing-agent/dataSharingAgent'], name);
+    assert.deepEqual(names(profiles.prod.enable), []);
+    assert.equal(repos['data-sharing-agent'], 'https://github.com/AssistOS-AI/data-sharing-agent.git');
 });
 
 test('the four QA workflows neither provision nor inspect the retired local model runtime, nor manage retired stack repositories', () => {

@@ -77,7 +77,7 @@ const SHARED = {
     node: [`${I}# BEGIN QA isolated Node runtime`, `${I}# END QA isolated Node runtime`],
     helpers: [`${I}ploinky_locked() {`, `/healthz/' >/dev/null"\n${I}}`],
     cleanup: [`${I}# BEGIN QA image cleanup`, `${I}# END QA image cleanup`],
-    graph: [`${I}GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent securityMonitorAgent local-llm'`,
+    graph: [`${I}GRAPH_RUNTIMES='explorer gitAgent userPersistoAgent emailAgent dpuAgent roboTeamAgent soul-gateway workspaceMonitorAgent securityMonitorAgent'`,
         `Timed out waiting for the graph runtimes to stay ready."\n            return 1\n${I}}`],
     extend: [`${I}GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"`, `${I}GRAPH_RUNTIMES="$GRAPH_RUNTIMES bizanso promotionScout scriptahubAgent"`],
     runinbox: [`${I}run_in_box() {`, `\n${I}}`],
@@ -159,6 +159,14 @@ function withCurrentPruneScope(baseCleanup) {
     return baseCleanup.slice(0, from) + current + baseCleanup.slice(to);
 }
 
+// QA stopped running the local model agent after the recorded base, so the runtime list is the base's without local-llm.
+// The rest of the graph block stays pinned to the base.
+function graphWithoutLocalModel(base) {
+    const start = SHARED.graph[0].replace(" securityMonitorAgent'", " securityMonitorAgent local-llm'");
+    assert.notEqual(start, SHARED.graph[0], 'the current list ends with securityMonitorAgent');
+    return slice(base, start, SHARED.graph[1]).replace(start, SHARED.graph[0]);
+}
+
 test('every shared block is byte-identical to the full deploy at the recorded base and in the working tree', () => {
     const base = showBase(`.github/workflows/${PLOINKY}`);
     for (const key of KEYS) {
@@ -166,7 +174,7 @@ test('every shared block is byte-identical to the full deploy at the recorded ba
         for (const name of SHARED_BY[key]) {
             const expected = name === 'cleanup'
                 ? withCurrentPruneScope(block(base, name).replace('# Unpacked size of the ScriptaHub robot image not shared with the RoboTeam runtime (11.2 GB, 9 of 29 layers new).', '# Reserve space for the prepared ScriptaHub agent image before pulling new layers.').replaceAll('ROBOT_IMAGE_NEW_GIB', 'SCRIPTA_AGENT_IMAGE_NEW_GIB'))
-                : block(base, name);
+                : name === 'graph' ? graphWithoutLocalModel(base) : block(base, name);
             assert.ok(expected.length > 20, name);
             assert.equal(source.split(expected).length - 1, 1, `${key}: ${name} appears exactly once, identical to ${BASE}`);
             assert.equal(block(ploinkyNow, name), expected, `${name} of the full deploy changed since ${BASE}; copy the change into both product workflows`);
@@ -374,7 +382,7 @@ test('every refusal comes before the first mutation, in the specified order', ()
 // Stub Box
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
-const GRAPH = ['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'local-llm', 'bizanso', 'promotionScout', 'scriptahubAgent'];
+const GRAPH = ['explorer', 'gitAgent', 'userPersistoAgent', 'emailAgent', 'dpuAgent', 'roboTeamAgent', 'soul-gateway', 'workspaceMonitorAgent', 'securityMonitorAgent', 'bizanso', 'promotionScout', 'scriptahubAgent'];
 const GIB_KIB = 1048576;
 const hex = (char) => char.repeat(64);
 

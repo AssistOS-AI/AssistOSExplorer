@@ -119,6 +119,7 @@ function robotSessionUrl(publicBasePath, robotId) {
 
 export class RuntimeManager {
     #taskExecutions = new Map();
+    #releasingWorkstations = new WeakSet();
 
     constructor(options = {}) {
         this.dataDir = path.resolve(options.dataDir || DATA_DIR);
@@ -354,7 +355,7 @@ export class RuntimeManager {
             }
             if (session.state !== 'running') throw Object.assign(new Error(session.error?.message || 'Robot workstation preparation failed; retry this request.'),
                 { code: session.error?.code || 'GUI_START_FAILED', statusCode: session.error?.statusCode || 409 });
-            this.sessions.set(robot.id, { robotId: robot.id, ...session });
+            this.sessions.set(robot.id, { robotId: robot.id, ...session, taskId: options.taskId });
             return session;
         });
     }
@@ -689,7 +690,7 @@ export class RuntimeManager {
             if (this.#taskExecutions.get(task.taskId) === execution) this.#taskExecutions.delete(task.taskId);
             complete();
             // Without a wrapper or a known run, this attempt never reached RoboWork.
-            if (!producerClosed && !task.runId) task.runActive = false;
+            if (!producerClosed && !task.runId) this._runExited(task);
             else void this._confirmRunExit(task);
         }
     }
@@ -704,7 +705,7 @@ export class RuntimeManager {
                 const runs = await this.roboWork.call('run_list', { robotId: task.robotId });
                 if (Array.isArray(runs) && !runs.some(run => LIVE_RUN_STATES.has(run?.state)
                     && ((task.runId && run.runId === task.runId) || run?.tag?.taskId === task.taskId))) {
-                    task.runActive = false;
+                    this._runExited(task);
                     return;
                 }
             } catch { /* RoboWork did not answer, so the run may still be going. */ }
@@ -899,6 +900,49 @@ export class RuntimeManager {
         const session = this.sessions.get(robotId);
         if (!session || session.mode !== mode || session.state !== 'running') throw new Error(`${mode} container is not running`);
         return session.sessionUrl;
+    }
+
+    // A phase can finish before its wrapper or resident run exits. Never let a late stop
+    // tear down a workstation already claimed by the next task or opened by a person.
+    releaseWorkflowSession(taskId) {
+        const task = this.tasks.get(taskId);
+        if (!task?.request?.workflowInstanceId || !GUI_MODES.has(task.type) || this.#releasingWorkstations.has(task)) return;
+        this.#releasingWorkstations.add(task);
+        if (!task.runActive) this._closeWorkflowSession(task);
+    }
+
+    _runExited(task) {
+        task.runActive = false;
+        if (this.#releasingWorkstations.has(task)) this._closeWorkflowSession(task);
+    }
+
+    _closeWorkflowSession(task) {
+        void this._releaseWorkflowSession(task).catch(() => {
+            console.warn('[roboTeamAgent] Could not close the workflow workstation for robot', task.robotId);
+        });
+    }
+
+    async _releaseWorkflowSession(task) {
+        const { robotId, taskId, type: mode } = task;
+        const ownsSession = () => !this.shuttingDown && !this.deletedRobots.has(robotId) && !this.manualControl.has(robotId)
+            && this.sessions.get(robotId)?.taskId === taskId && this.sessions.get(robotId)?.mode === mode;
+        let failures = 0;
+        for (let delay = 250; ownsSession(); delay = Math.min(delay * 2, RUN_EXIT_POLL_MAX_MS)) {
+            try {
+                await this._serialize(robotId, async () => {
+                    if (!ownsSession()) return;
+                    await this.roboWork.call('gui_stop', { robotId, mode });
+                    this.sessions.delete(robotId);
+                });
+                return;
+            } catch (error) {
+                // RoboWork refuses GUI removal while any resident run on this robot is live.
+                const runs = await this.roboWork.call('run_list', { robotId }).catch(() => null);
+                const busy = Array.isArray(runs) && runs.some(run => LIVE_RUN_STATES.has(run?.state));
+                if (!busy && ++failures >= 3) throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, delay).unref());
+        }
     }
 
     async stopContainer(robotId, mode) {

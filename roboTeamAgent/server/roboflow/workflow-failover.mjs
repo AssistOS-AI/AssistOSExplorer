@@ -28,6 +28,7 @@ export async function retryUnavailablePhase(service, flow, instance, event) {
             startedAt: null, endedAt: null, error: null, sessionUrl: null, codingAgent: null, model: null, effort: null });
     });
     if (!candidates.length) return false;
+    service._releaseWorkstation(instance);
     await service.store.writeOutput(flow.id, instance.id,
         `\nCoding agent unavailable (${failure.category}); retrying this phase on another matching robot.\n`);
     await recordWorkflowAlaFailure(service, flow, instance, event);

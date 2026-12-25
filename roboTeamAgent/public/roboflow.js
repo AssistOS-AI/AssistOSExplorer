@@ -283,7 +283,7 @@ function renderStage() {
         const status = document.createElement('div');
         status.className = 'phase-status';
         status.append(header, detail);
-        const sessionUrl = ['browser', 'desktop'].includes(instance.executionType) ? instance.sessionUrl : null;
+        const sessionUrl = phaseSessionUrl(instance);
         const tabs = document.createElement('div');
         tabs.className = 'phase-tabs';
         const panels = [];
@@ -314,6 +314,7 @@ function renderStage() {
         if (sessionUrl) {
             const frame = document.createElement('iframe');
             frame.className = 'phase-session-frame';
+            frame.setAttribute('data-workstation', sessionUrl);
             frame.title = `${instance.executionType} session`;
             addTab(instance.executionType === 'desktop' ? 'Desktop' : 'Browser', frame, sessionUrl);
         }
@@ -353,6 +354,11 @@ function renderStage() {
     delete title.dataset.signature;
     title.textContent = 'Select a phase to view its log';
     body.append(element('p', 'Pick a phase from the list, or select a task in the execution graph below.'));
+}
+
+function phaseSessionUrl(instance) {
+    if (['completed', 'failed', 'terminated'].includes(instance.state)) return null;
+    return ['browser', 'desktop'].includes(instance.executionType) ? instance.sessionUrl || null : null;
 }
 
 function renderSubflows(container, instance) {
@@ -686,6 +692,11 @@ function applyFlow(flow) {
     if (stageView === 'log') {
         const instance = flow.instances.find(item => item.id === selectedInstanceId);
         const header = document.querySelector('#stageBody .phase-view-header');
+        const workstation = document.querySelector('#stageBody [data-workstation]');
+        if (instance && header && (workstation?.getAttribute('data-workstation') || null) !== phaseSessionUrl(instance)) {
+            renderStage();
+            return;
+        }
         const detail = document.querySelector('#stageBody .phase-view-detail');
         const composer = document.querySelector('#stageBody .phase-composer');
         if (instance) renderStageTitle(instance);

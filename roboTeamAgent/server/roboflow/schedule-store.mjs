@@ -21,12 +21,15 @@ export class ScheduleStore {
     }
     // ownerPrincipal is the signed principal of this saver (null for an
     // unsigned saver): whoever last defined what runs owns its launches.
-    async save(input, createdBy, id, { ownerPrincipal = null, agentPrincipal = null, agentKey = null } = {}) {
+    async save(input, createdBy, id, { ownerPrincipal = null, agentPrincipal = null, agentKey = null, defaultTitle } = {}) {
         const previous = id ? this.getSync(id) : null;
         if (id && !previous) throw Object.assign(invalid('Cron job not found'), { statusCode: 404 });
         if (id && input.revision !== previous.revision) throw conflict('Cron job changed; reload before saving');
-        if (id && input.enabled === false && Object.keys(input).every(key => key === 'enabled' || key === 'revision')) return this.disable(id, input.revision, createdBy);
+        if (id && input.enabled === false && Object.keys(input).every(key => key === 'enabled' || key === 'revision')) {
+            return this.updateMetadata(id, input.revision, createdBy, { disable: true, defaultTitle });
+        }
         const value = { ...previous, ...input };
+        const title = textField(value.title, 'title', 160);
         const objective = textField(value.objective, 'objective', 32768);
         const privateContext = textField(value.privateContext, 'privateContext', 32768);
         const workflowTypeId = textField(value.workflowTypeId, 'workflowTypeId', 80, true);
@@ -54,7 +57,8 @@ export class ScheduleStore {
             const trustedObjective = Boolean(agentPrincipal) || (current?.untrustedObjective === false
                 && current.objective === objective && current.privateContext === privateContext);
             const record = { ...current, id: id || `cron_${crypto.randomBytes(12).toString('hex')}`, revision: (current?.revision || 0) + 1,
-                objective, privateContext, untrustedObjective: !trustedObjective, folder, workflowTypeId: graph.id,
+                ...(defaultTitle !== undefined ? { defaultTitle } : {}),
+                title, objective, privateContext, untrustedObjective: !trustedObjective, folder, workflowTypeId: graph.id,
                 ...(graph.kind === 'default' ? { executionType: value.executionType } : {}), timing, enabled,
                 ...(agentPrincipal ? { agentPrincipal, agentKey } : {}),
                 createdBy: current?.createdBy || createdBy, updatedBy: createdBy, ownerPrincipal: ownerPrincipal || null,
@@ -67,16 +71,18 @@ export class ScheduleStore {
             return this.saveSync(record);
         });
     }
-    // Turning a job off only stops future launches, so it must not depend on the
-    // workflow, folder or objective still being valid.
-    disable(id, revision, updatedBy) {
+    // Label changes and disabling must still work when a workflow or its folder has disappeared.
+    updateMetadata(id, revision, updatedBy, { disable = false, defaultTitle }) {
         return this.database.transaction(() => {
             const current = this.getSync(id);
             if (!current) throw Object.assign(invalid('Cron job not found'), { statusCode: 404 });
             if (current.revision !== revision) throw conflict('Cron job changed; reload before saving');
-            if (current.enabled === false) return current;
-            return this.saveSync({ ...current, enabled: false, nextRunAt: null, pendingLaunch: null, revision: current.revision + 1,
-                updatedBy, updatedAt: new Date(this.now()).toISOString() });
+            const turningOff = disable && current.enabled;
+            if (!turningOff && (defaultTitle === undefined || defaultTitle === current.defaultTitle)) return current;
+            return this.saveSync({ ...current,
+                ...(turningOff ? { enabled: false, nextRunAt: null, pendingLaunch: null } : {}),
+                ...(defaultTitle !== undefined ? { defaultTitle } : {}),
+                revision: current.revision + 1, updatedBy, updatedAt: new Date(this.now()).toISOString() });
         });
     }
     remove(id) {
