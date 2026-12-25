@@ -49,6 +49,15 @@
             "minLength": 1,
             "maxLength": 4000
           },
+          "i18n": {
+            "type": "object",
+            "required": ["key"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1 },
+              "params": { "type": "object" }
+            },
+            "additionalProperties": false
+          },
           "href": {
             "type": "string",
             "minLength": 1,

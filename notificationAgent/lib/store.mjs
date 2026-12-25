@@ -20,6 +20,9 @@ export function openNotificationStore(file = '/root/notifications.sqlite') {
     );
     CREATE TABLE IF NOT EXISTS app_keys (app TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
+  if (!db.prepare('PRAGMA table_info(notices)').all().some(column => column.name === 'i18n')) {
+    db.exec('ALTER TABLE notices ADD COLUMN i18n TEXT');
+  }
   return db;
 }
 
@@ -80,12 +83,18 @@ export function operation(db, app, input, now = Date.now()) {
   switch (input.action) {
     case 'publish': {
       const key = string(input.key, 512), title = string(input.title, 512), message = string(input.message ?? title, 4000);
-      db.prepare('INSERT OR IGNORE INTO notices(id,app,user,event_key,title,message,href,created) VALUES(?,?,?,?,?,?,?,?)')
-        .run(randomUUID(), app, user, key, title, message, safeLink(input.href), now);
+      const { i18n } = input;
+      if (i18n !== undefined && (typeof i18n?.key !== 'string' || !i18n.key.trim()
+          || (i18n.params !== undefined && (!i18n.params || typeof i18n.params !== 'object' || Array.isArray(i18n.params))))) throw invalid();
+      db.prepare('INSERT OR IGNORE INTO notices(id,app,user,event_key,title,message,href,created,i18n) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(randomUUID(), app, user, key, title, message, safeLink(input.href), now, i18n ? JSON.stringify({key:i18n.key, params:i18n.params}) : null);
       return { id: db.prepare('SELECT id FROM notices WHERE app=? AND user=? AND event_key=?').get(app, user, key).id };
     }
-    case 'list':
-      return { unread: unread(), items: db.prepare('SELECT id,title,message,href,created,seen FROM notices WHERE app=? AND user=? AND seen IS NULL ORDER BY seq DESC LIMIT 50').all(app,user) };
+    case 'list': {
+      const rows = db.prepare('SELECT id,title,message,href,created,seen,i18n FROM notices WHERE app=? AND user=? AND seen IS NULL ORDER BY seq DESC LIMIT 50').all(app,user);
+      return { unread: unread(), items: rows.map(({i18n, ...item}) =>
+        i18n ? { ...item, i18n: JSON.parse(i18n) } : item) };
+    }
     case 'summary': return { unread: unread() };
     case 'read':
       if (input.id) db.prepare('UPDATE notices SET seen=? WHERE app=? AND user=? AND id=? AND seen IS NULL').run(now,app,user,input.id);

@@ -90,3 +90,17 @@ test('visiting a target clears only its unread notifications within the recipien
     assert.throws(() => operation(db,app,{action:'read-target',userId,href:''}),/Invalid/);
   } finally { db.close(); }
 });
+
+test('optional translation data follows the same recipient and duplicate rules as the notice', t => {
+  const db = openNotificationStore(':memory:');
+  t.after(() => db.close());
+  const i18n = {key:'reward',params:{count:5}};
+  operation(db,app,{...event,i18n});
+  operation(db,app,{...event,i18n:{key:'other'}});
+  const list = userId => operation(db,app,{action:'list',userId}).items;
+  assert.equal(list('user:b').length,0);
+  assert.deepEqual(list(event.userId)[0].i18n,i18n);
+  assert.throws(()=>operation(db,app,{...event,i18n:{key:'bad',params:[]}}),/Invalid notification/);
+  operation(db,app,{...event,key:'without-translation'});
+  assert.equal(Object.hasOwn(list(event.userId)[0],'i18n'),false);
+});
