@@ -40,11 +40,13 @@ test('DOCX text parser refuses a document type and malformed XML', async t => {
 
 test('DOCX text reaches the scanner inside the offline sandbox', { skip: process.platform !== 'linux' }, async t => {
     const zip = await fixture(t);
-    const file = await zip([], { document: xml('Historical essay discussing gratuitous gore critically.') });
+    const file = await zip([], { document: xml('語'.repeat(6000) + ' Historical essay discussing gratuitous gore critically.') });
     const directory = path.dirname(file);
     await fs.rename(file, path.join(directory, '0'));
     await fs.writeFile(path.join(directory, 'input.json'), JSON.stringify({ fields: {}, files: [{ format: 'docx' }] }));
     const result = await scanInSandbox(directory);
     assert.equal(result.state, 'review');
+    assert.ok(result.documentMetrics[0].semantic.windows > 8, 'Dense DOCX text reaches multiple real E5 batches');
+    assert.ok(!result.findings.some(item => ['text-window-too-large', 'text-classification-unavailable'].includes(item.detail)));
     assert.ok(result.findings.some(finding => finding.index === 0 && finding.reason === 'graphic_violence'));
 });

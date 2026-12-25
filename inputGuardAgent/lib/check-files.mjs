@@ -1,8 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { editorialSignals } from './editorial-signals.mjs';
-import { readPdfText } from './pdf-text.mjs';
-import { inspectOfficeArchive, readOfficeText } from './office-document.mjs';
+import { inspectOfficeArchive } from './office-document.mjs';
 
 const exec = promisify(execFile);
 const checkOptions = { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
@@ -87,12 +85,5 @@ async function inspectWordArchive(file) {
 
 export async function inspectFile(file, format) {
     const security = format === 'pdf' ? await inspectPdf(file) : format === 'docx' ? await inspectWordArchive(file) : undefined;
-    if (security) return [security];
-    if (format === 'pdf') {
-        const text = await readPdfText(file, checkOptions.maxBuffer);
-        return text === null ? [review('inspection-incomplete', 'pdf-text-unavailable')] : editorialSignals(text);
-    }
-    if (format !== 'docx') return [];
-    const text = await readOfficeText(file, checkOptions.maxBuffer);
-    return text === null ? [review('inspection-incomplete', 'word-text-unavailable')] : editorialSignals(text);
+    return security ? [security] : [];
 }

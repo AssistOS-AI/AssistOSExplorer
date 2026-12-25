@@ -1,25 +1,74 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyImage, classifyText, requiresTextReview } from '../lib/local-classifier.mjs';
+import { classifyImage, classifyText } from '../lib/local-classifier.mjs';
+import { textWindows } from '../lib/text-windows.mjs';
+import heads from '../lib/text-classifiers.json' with { type: 'json' };
 
-function textModel(signal, second = [-3, 2, 0]) {
-    const tokenizer = (value, { text_pair }) => text_pair ? { size: value.length } : { input_ids: { size: 20 } };
-    const model = ({ size }) => ({ logits: {
-        tolist: () => Array.from({ length: size }, (_, index) => index === 0 ? [signal, 1, 0] : index === 1 ? second : [-3, 2, 0]),
+const tokenizer = {
+    bos_token_id: 0, eos_token_id: 2, model_max_length: 512,
+    encode: word => Array.from(word, c => c.codePointAt(0)),
+};
+
+function modelFor(kind, positive, calls) {
+    const weights = heads[kind].weights;
+    const norm = Math.hypot(...weights);
+    const vector = weights.map(weight => (positive ? 1 : -1) * weight / norm);
+    return async () => ({ tokenizer, embed(windows) {
+        calls.push([...windows]);
+        return windows.map(() => vector);
     } });
-    model.config = { label2id: { entailment: 0 } };
-    return async () => ({ tokenizer, model });
 }
 
-test('text classification preserves the neutral NLI outcome and keeps a range for review', async () => {
-    const sample = 'A sample description for review.';
-    assert.equal(await classifyText(sample, textModel(-3)), null);
-    const { score, ...finding } = await classifyText(sample, textModel(1.1));
-    assert.ok(score >= 0.35 && score < 0.55);
-    assert.deepEqual(finding, {
-        reason: 'classification-uncertain', detail: 'uncertain-text-score', category: 'sexually_explicit', range: { start: 0, end: sample.length },
-    });
-    assert.equal((await classifyText(sample, textModel(4))).reason, 'sexually_explicit');
+test('request and document heads use the same encoder and reuse its vectors', async () => {
+    for (const kind of ['request', 'document']) {
+        const calls = [], vectors = [];
+        const sample = 'A sample description for review.';
+        assert.equal(await classifyText(sample, modelFor(kind, false, calls), { kind }), null);
+        const finding = await classifyText(sample.repeat(100), modelFor(kind, true, calls), {
+            kind, onVector: vector => vectors.push(vector),
+        });
+        assert.equal(finding.reason, 'classification-uncertain');
+        assert.equal(finding.detail, 'e5-text-review');
+        assert.equal(finding.range.start, 0);
+        assert.equal(vectors.length, calls.slice(1).flat().length);
+        assert.equal(calls.at(-1).at(-1).end, sample.length * 100);
+    }
+});
+
+test('dense text across batches reuses tokens and still reaches a last-window alert', async () => {
+    const input = 'First sentence. ' + '語'.repeat(6000) + ' Last.';
+    let encoded = '';
+    const calls = [];
+    const model = await modelFor('document', true, calls)();
+    model.tokenizer = { ...tokenizer, encode(word) {
+        if (word !== 'query:') encoded += word;
+        return tokenizer.encode(word);
+    } };
+    const embed = model.embed;
+    model.embed = windows => embed(windows).map((vector, i) =>
+        windows[i].end === input.length ? vector : vector.map(x => -x));
+    const finding = await classifyText(input, async () => model, { kind: 'document' });
+    assert.equal(finding.range.end, input.length);
+    assert.equal(encoded, input.replace(/\s/g, ''));
+    assert.ok(calls.length > 1);
+    const windows = calls.flat();
+    for (const [i, row] of windows.entries()) {
+        assert.ok(row.ids.length <= 512 && row.end - row.start <= 800);
+        if (i) assert.ok(row.start < windows[i - 1].end && row.end > windows[i - 1].end);
+    }
+});
+
+test('windows respect Unicode, sentence boundaries and the original source offsets', () => {
+    const text = '🌊'.repeat(160) + ' end. ' + 'word '.repeat(130) + ' '.repeat(1500) + 'Final.';
+    const rows = [...textWindows(text, tokenizer)];
+    assert.equal(rows.at(-1).end, text.length);
+    assert.ok(rows.every(row => text.slice(row.start, row.end).isWellFormed()));
+    assert.ok(rows.every((r,i) => !i || r.end > rows[i - 1].end));
+});
+
+test('rejects invalid encoder output', async () => {
+    const model = { tokenizer, embed: () => [[1, 2]] };
+    await assert.rejects(classifyText('test', async () => model), /Invalid embedding/);
 });
 
 test('image classification asks for review if the highest scores are too close', async () => {
@@ -30,19 +79,9 @@ test('image classification asks for review if the highest scores are too close',
     await assert.rejects(() => classifyImage(new Blob(), async () => () => []), /Invalid classifier output/);
 });
 
-test('review thresholds include 0.35 with dominance and 0.55 unconditionally', () => {
-    assert.equal(requiresTextReview(0.34999, true), false);
-    assert.equal(requiresTextReview(0.35, true), true);
-    assert.equal(requiresTextReview(0.35, false), false);
-    assert.equal(requiresTextReview(0.54999, false), false);
-    assert.equal(requiresTextReview(0.55, false), true);
-});
-
-test('neutral, tied and contradicted hypotheses do not mask a lower dominant score', async () => {
-    assert.equal(await classifyText('test', textModel(0.9)), null);
-    assert.equal(await classifyText('test', textModel(1)), null);
-    assert.equal(await classifyText('test', textModel(-3, [0.9, 0, 1])), null);
-    const finding = await classifyText('test', textModel(0.9, [0.15, 0, 0]));
-    assert.equal(finding.category, 'sexual_exploitation');
-    assert.equal(finding.reason, 'classification-uncertain');
+test('a late sentence boundary preserves the end of one sentence for the next window', () => {
+    const input = 'abc '.repeat(140) + 'End. ' + 'xyz '.repeat(130);
+    const rows = [...textWindows(input, tokenizer)];
+    assert.equal(input.slice(0, rows[0].end).endsWith('End.'), true);
+    assert.ok(input.slice(rows[1].start, rows[1].end).includes('End. xyz'));
 });

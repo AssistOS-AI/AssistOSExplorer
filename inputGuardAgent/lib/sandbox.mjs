@@ -45,6 +45,8 @@ async function inspectSealed(directory, expectedDigest) {
             return { state: 'unavailable', findings: [] };
         }
         const { fields, files } = JSON.parse(await fs.readFile(path.join(directory, 'input.json'), 'utf8'));
+        // A failed process cannot establish that the full document text was inspected.
+        if (files.some(file => ['pdf', 'docx'].includes(file.format))) return { state: 'unavailable', findings: [] };
         const findings = [
             ...Object.keys(fields).filter(field => fields[field].trim())
                 .map(field => ({ field, state: 'review', reason: 'classification-uncertain', detail: 'classifier-unavailable' })),
@@ -54,5 +56,6 @@ async function inspectSealed(directory, expectedDigest) {
     }
     const findings = [...new Map([...technical.findings, ...editorial.findings]
         .map(finding => [JSON.stringify([finding.field, finding.index, finding.reason]), finding])).values()];
-    return { state: findings.length ? 'review' : 'passed', findings, pendingChecks: [] };
+    return { state: findings.length ? 'review' : 'passed', findings, pendingChecks: [],
+        ...(editorial.documentMetrics && { documentMetrics: editorial.documentMetrics }) };
 }

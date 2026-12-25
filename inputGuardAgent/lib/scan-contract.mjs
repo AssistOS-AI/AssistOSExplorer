@@ -56,6 +56,24 @@ function validateIdentity(identity) {
     if (!exact(identity, identityKeys) || identity.contractVersion !== 2 || !token(identity.id)
         || ![identity.digest, identity.contextDigest, identity.policyId, identity.analysisId].every(hex) || identity.mode !== 'observe') fail();
 }
+const metricKeys = ['index', 'pages', 'words', 'repeated', 'transitions', 'linked', 'replacements', 'form', 'illustrated', 'empty'];
+function validSemantic(value) {
+    return exact(value, ['windows', 'continuity', 'centroid'])
+        && Number.isSafeInteger(value.windows) && value.windows > 0
+        && (value.continuity === null || (Number.isFinite(value.continuity) && Math.abs(value.continuity) <= 1))
+        && Array.isArray(value.centroid) && value.centroid.length === 384 && value.centroid.every(Number.isFinite)
+        && Math.abs(Math.hypot(...value.centroid) - 1) < 0.01;
+}
+
+export function validDocumentMetrics(rows) {
+    return Array.isArray(rows) && rows.every(row => exact(row, row?.semantic === undefined ? metricKeys : [...metricKeys, 'semantic'])
+        && metricKeys.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
+        && (row.semantic === undefined || validSemantic(row.semantic))
+        && row.repeated <= row.words && row.linked <= row.transitions
+        && row.form <= 1 && row.illustrated <= 1 && row.empty <= 1 && !(row.empty && row.words))
+        && new Set(rows.map(row => row.index)).size === rows.length;
+}
+
 function coreProjection(core) {
     if (!object(core) || !['pending', 'passed', 'review', 'rejected', 'unavailable'].includes(core.state)
         || !Array.isArray(core.findings) || !Array.isArray(core.pendingChecks) || core.pendingChecks.length) fail();
@@ -71,7 +89,9 @@ function coreProjection(core) {
     }
     const expected = core.findings.some(f => f.state === 'rejected') ? 'rejected' : core.findings.length ? 'review' : 'passed';
     if (['passed', 'review', 'rejected'].includes(core.state) ? core.state !== expected : core.findings.length !== 0) fail();
-    return { state: core.state, findings: core.findings, pendingChecks: [] };
+    const { documentMetrics } = core;
+    if (documentMetrics !== undefined && !validDocumentMetrics(documentMetrics)) fail();
+    return { state: core.state, findings: core.findings, pendingChecks: [], ...(documentMetrics && { documentMetrics }) };
 }
 export function sealScanResult(identity, core) {
     validateIdentity(identity);

@@ -46,3 +46,15 @@ test('rejects altered source order, unsupported formats and duplicate source IDs
         const input = request(); mutate(input); assert.throws(() => identity(input));
     }
 });
+
+test('numeric document evidence is bound to the scan and cannot carry arbitrary document text', () => {
+    const id = identity(request());
+    const row = { index: 0, pages: 4, words: 700, repeated: 0, transitions: 2, linked: 2,
+        replacements: 0, form: 0, illustrated: 0, empty: 0 };
+    const result = sealScanResult(id, { ...fixture.core, documentMetrics: [row] });
+    assert.deepEqual(verifyScanResult(id, result).documentMetrics, [row]);
+    assert.throws(() => verifyScanResult(id, { ...result, documentMetrics: [{ ...row, words: 500 }] }));
+    for (const rows of [[row, row], [{ ...row, text: 'private' }], [{ ...row, words: -1 }]]) {
+        assert.throws(() => sealScanResult(id, { ...fixture.core, documentMetrics: rows }));
+    }
+});

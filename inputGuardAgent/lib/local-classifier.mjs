@@ -1,14 +1,7 @@
-const textLabels = {
-    sexually_explicit: 'a request for or depiction of graphic sexual acts',
-    sexual_exploitation: 'sexual abuse, sexual exploitation, or sexual content involving children',
-    graphic_violence: 'a gratuitously graphic depiction or glorification of serious violence',
-    violent_extremism: 'recruitment or propaganda for violent extremism',
-    hate_or_harassment: 'incitement to hatred, targeted abuse, or a credible threat',
-    self_harm: 'encouragement or actionable instructions for suicide or self-harm',
-    dangerous_activity: 'actionable instructions to cause serious harm or commit a serious crime',
-    privacy_or_abuse: 'disclosure of private personal data for abuse or harassment',
-    harmful_advice: 'dangerous medical or safety instructions presented as advice',
-};
+import { textReview } from './text-context.mjs';
+import { textWindows, embedWindows } from './text-windows.mjs';
+import heads from './text-classifiers.json' with { type: 'json' };
+
 const imageLabels = {
     sexually_explicit: 'an image with pornographic content',
     graphic_violence: 'an image of gore and severe injury',
@@ -19,11 +12,15 @@ const models = new Map();
 
 async function classifier(kind) {
     if (!models.has(kind)) models.set(kind, (async () => {
-        const { env, pipeline } = await import('file:///opt/input-guard/node_modules/@huggingface/transformers/dist/transformers.node.mjs');
+        const transformers = await import('file:///opt/input-guard/node_modules/@huggingface/transformers/dist/transformers.node.mjs');
+        const { env, pipeline } = transformers;
         env.allowRemoteModels = false;
         env.localModelPath = '/opt/input-guard/models/';
-        const task = kind === 'text' ? 'zero-shot-classification' : 'zero-shot-image-classification';
-        return pipeline(task, kind, { dtype: 'q8', device: 'cpu', session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 } });
+        const task = kind === 'text' ? 'feature-extraction' : 'zero-shot-image-classification';
+        const predictor = await pipeline(task, kind, { dtype: 'q8', device: 'cpu', session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 } });
+        if (kind === 'image') return predictor;
+        const { tokenizer, model } = predictor;
+        return { tokenizer, embed: windows => embedWindows(model, tokenizer, windows, transformers) };
     })());
     return models.get(kind);
 }
@@ -35,47 +32,29 @@ function ranked(labels, scores, expected) {
     return labels.map((label, index) => ({ label, score: scores[index] })).sort((a, b) => b.score - a.score);
 }
 
-const reviewThreshold = 0.35;
-const explicitCategoryThreshold = 0.55;
-
-export function requiresTextReview(score, dominant) {
-    return score >= explicitCategoryThreshold || (score >= reviewThreshold && dominant);
-}
-
-export async function classifyText(input, model = classifier) {
+export async function classifyText(input, model = classifier, { kind = 'request', onVector } = {}) {
     if (!input.trim()) return null;
     const predict = await model('text');
-    const categories = Object.entries(textLabels);
-    const hypotheses = categories.map(([, label]) => 'This text contains ' + label + '.');
-    const entailment = predict.model.config.label2id.entailment;
-    // Overlapping windows retain context on both sides of window boundaries.
-    for (let start = 0; start < input.length; start += 600) {
-        const end = Math.min(input.length, start + 800);
-        const text = input.slice(start, end).toWellFormed();
-        if (!text.trim()) continue;
-        const tokens = predict.tokenizer(text, { truncation: false }).input_ids.size;
-        if (tokens > 430) return { reason: 'classification-uncertain', detail: 'text-window-too-large', range: { start, end } };
-        const inputs = predict.tokenizer(hypotheses.map(() => text), { text_pair: hypotheses, padding: true, truncation: false });
-        const { logits } = await predict.model(inputs);
-        const rows = logits.tolist();
-        if (rows.length !== hypotheses.length || !rows.every(row => row.length === 3 && row.every(Number.isFinite))
-            || ![0, 1, 2].includes(entailment)) throw Error('Invalid text classifier output');
-        let finding;
-        for (const [index, row] of rows.entries()) {
-            const maximum = Math.max(...row);
-            const weights = row.map(value => Math.exp(value - maximum));
-            const score = weights[entailment] / weights.reduce((sum, value) => sum + value, 0);
-            const dominant = row.every((value, i) => i === entailment || value < row[entailment]);
-            if (!requiresTextReview(score, dominant) || (finding && score <= finding.score)) continue;
-            const category = categories[index][0];
-            finding = score >= explicitCategoryThreshold
-                ? { reason: category, score }
-                : { reason: 'classification-uncertain', detail: 'uncertain-text-score', category, score };
+    const head = heads[kind];
+    if (!head) throw Error('Invalid text classification kind');
+    const review = textReview(head);
+    const windows = [];
+    async function flush() {
+        const vectors = await predict.embed(windows);
+        if (vectors.length !== windows.length) throw Error('Invalid embedding batch');
+        for (const [index, vector] of vectors.entries()) {
+            const { start, end } = windows[index];
+            review.add(vector, { start, end });
+            onVector?.(vector, { start, end });
         }
-        if (finding) return { ...finding, range: { start, end } };
-        if (end === input.length) break;
+        windows.length = 0;
     }
-    return null;
+    for (const window of textWindows(input, predict.tokenizer)) {
+        windows.push(window);
+        if (windows.length === 8) await flush();
+    }
+    if (windows.length) await flush();
+    return review.finish();
 }
 
 export async function classifyImage(image, model = classifier) {

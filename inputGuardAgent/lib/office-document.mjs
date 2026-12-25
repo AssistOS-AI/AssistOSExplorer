@@ -56,7 +56,7 @@ async function readXml(stream, parser, remaining = Infinity) {
     parser.write(decode ? decode.decode() : decoder(prefix).decode(prefix)).close();
 }
 
-export async function readOfficeText(file, maxBytes) {
+export async function readOfficeText(file, maxBytes, onBody) {
     try {
         return await withArchive(file, async (zip, members) => {
             const chunks = [];
@@ -68,11 +68,14 @@ export async function readOfficeText(file, maxBytes) {
             };
             for (const [name, entry] of members) {
                 if (!textPart.test(name)) continue;
+                const start = chunks.length;
+                let graphics = false;
                 let paragraphs = 0;
                 let textNodes = 0;
                 const parser = new SaxesParser({ xmlns: true });
                 parser.on('doctype', () => { throw Error('Word XML cannot contain a document type'); });
                 parser.on('opentag', tag => {
+                    if (['drawing', 'pict', 'shape', 'oMath', 'graphic'].includes(tag.local)) graphics = true;
                     if (!wordNamespaces.has(tag.uri)) return;
                     if (tag.local === 'p') paragraphs++;
                     if (tag.local === 't' && paragraphs) textNodes++;
@@ -85,6 +88,9 @@ export async function readOfficeText(file, maxBytes) {
                     if (tag.local === 'p') { paragraphs--; append('\n'); }
                 });
                 await readXml(await zip.openReadStreamPromise(entry), parser);
+                if (onBody && name === 'word/document.xml') {
+                    onBody(chunks.slice(start).join(''), graphics || [...members.keys()].some(key => key.startsWith('word/media/')), chunks.slice(0, start).join('').length);
+                }
             }
             return chunks.join('');
         });

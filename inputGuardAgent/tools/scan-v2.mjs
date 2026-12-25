@@ -255,7 +255,7 @@ async function createJob(directory, job, input) {
 export function sealCore(identity, result) {
     if (!Array.isArray(result.findings) && !['pending', 'unavailable'].includes(result.state)) fail();
     const findings = (result.findings ?? []).map(({ excerpt, ...finding }) => finding);
-    return sealScanResult(identity, { state: result.state, findings, pendingChecks: result.pendingChecks ?? [] });
+    return sealScanResult(identity, { state: result.state, findings, pendingChecks: result.pendingChecks ?? [], documentMetrics: result.documentMetrics });
 }
 async function status(directory, identity) {
     const result = await scanStatus(directory, identity.digest, Date.now(), async (_directory, action) => action());

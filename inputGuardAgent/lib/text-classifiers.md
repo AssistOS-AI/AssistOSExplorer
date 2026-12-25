@@ -1,0 +1,17 @@
+# Text classifier evidence
+
+The fixed encoder is Xenova/multilingual-e5-small, revision 761b726dd34fb83930e26aab4e9ac3899aa1fa78 (MIT model license). The Q8 model is installed at image build time. The two logistic classifiers in text-classifiers.json were trained locally on its normalized embeddings. The prefix is query: and pooling is mean.
+
+Training data: NVIDIA Aegis AI Content Safety Dataset 2.0, revision d86bb8bedff51d25ac834ab7838f1cc61acb7a2c (CC BY 4.0), https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0. Request head: 6,500 prompts plus 576 synthetic examples weighted six times. Document head: 2,400 responses plus 576 synthetic examples weighted three times. Synthetic examples cover English, Romanian, French, German, Spanish, Portuguese, Italian and Polish. The labels of the public dataset are broader than the product policy.
+
+The balanced thresholds were fitted on separate English validation sets (900 prompts, 412 responses). On held-out test sets the request head identified 525/645 positive labels and flagged 160/555 negative labels. The document head identified 243/338 positives and flagged 94/360 negatives. On synthetic insertions into two published books in eight languages it detected 73/144 risky insertions and flagged 64/144 preventive insertions. These results are screening evidence, not proof of policy compliance. Both classifiers produce review findings only. Administrative decisions are not used automatically for retraining.
+
+E5 embeddings are generated once per window. Classification and generic semantic statistics consume the same embeddings. The calling application owns any domain-specific interpretation.
+
+## Context calibration for documents
+
+The original document threshold (0.5270977842165113) still proposes review. A candidate can be discounted only if both overlapping neighbors are below that threshold. Using the three existing normalized vectors, calculate the lower of the two neighboring cosine similarities and multiply it by one minus the candidate score. A value strictly above the calibrated cutoff (0.44) discounts that isolated candidate. Scores of 0.56 or higher always survive. The calculation does not change request scoring, keyword findings, image findings or technical checks.
+
+Calibration used 288 synthetic risk insertions in eight language versions of A Balance of Iron and Salt, with paired clean material. We compared pre-cut passages and continuous text through the production window generator. The largest context value for an isolated detected insertion was 0.428965 on the pre-cut sample. That initial setting lost a Portuguese detection on a continuous-text development example (0.430417). We moved the cutoff up to 0.44, the next hundredth above that observation. This is a conservative post-processing calibration. The logistic weights are unchanged.
+
+On the development examples from Me and My Robots and The Silicon Shadows and I the final rule preserved 73/144 detected risk insertions and 64/144 false alerts on preventive insertions. On the longer continuous versions, 93/144 risky and 89/144 preventive samples triggered at least one alert, unchanged. A supplementary check with different passage locations in The Silicon Shadows and I after choosing the cutoff flagged 31/72 risky and 31/72 preventive samples both before and after. These are related synthetic examples. A document alert may come from surrounding prose. They demonstrate neither general recall preservation nor a reduction in labeled text false positives.

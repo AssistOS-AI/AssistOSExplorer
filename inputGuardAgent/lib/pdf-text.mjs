@@ -83,20 +83,47 @@ export async function readPdfPageText(page, maxBytes) {
     }
 }
 
-export async function readPdfText(file, maxBytes) {
+export async function readPdfText(file, maxBytes, visit) {
     try {
         const chunks = [];
         let remaining = maxBytes;
-        const complete = await inspectPdfPages(file, async page => {
+        const complete = await inspectPdfPages(file, async (page, number) => {
             if (remaining < 1) return false;
             const text = await readPdfPageText(page, remaining - 1);
             if (text === null) return false;
             remaining -= Buffer.byteLength(text) + 1;
             chunks.push(text, '\n');
+            if (visit) await visit(page, number, text);
         });
         return complete ? chunks.join('') : null;
     } catch (error) {
         if (['InvalidPDFException', 'UnknownErrorException'].includes(error.name)) return null;
         throw error;
     }
+}
+
+// Skip CLIP only when PDF.js proves the page paints ordinary text alone.
+// A clipping path ending with endPath paints nothing. Type 3 glyphs can draw images.
+export async function isTextOnlyPage(page) {
+    const { OPS } = await import(new URL('legacy/build/pdf.mjs', distribution));
+    const textOps = new Set([
+        OPS.dependency, OPS.save, OPS.restore, OPS.transform, OPS.setLineWidth,
+        OPS.beginMarkedContent, OPS.beginMarkedContentProps, OPS.endMarkedContent,
+        OPS.clip, OPS.eoClip, OPS.endPath, OPS.setFillRGBColor, OPS.setStrokeRGBColor,
+        OPS.setFillGray, OPS.setStrokeGray, OPS.beginText, OPS.endText,
+        OPS.setCharSpacing, OPS.setWordSpacing, OPS.setHScale, OPS.setLeading,
+        OPS.setTextRise, OPS.moveText, OPS.setLeadingMoveText, OPS.setTextMatrix, OPS.nextLine,
+    ]);
+    const { fnArray, argsArray } = await page.getOperatorList();
+    let font = false, painted = false;
+    for (const [i, op] of fnArray.entries()) {
+        if (op === OPS.constructPath && argsArray[i]?.[0] === OPS.endPath) continue;
+        if (op === OPS.setFont) {
+            const id = argsArray[i][0];
+            if (!page.commonObjs.has(id) || page.commonObjs.get(id)?.isType3Font !== false) return false;
+            font = true;
+        } else if (op === OPS.showText && font) painted = true;
+        else if (!textOps.has(op)) return false;
+    }
+    return painted;
 }
